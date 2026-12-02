@@ -3,8 +3,10 @@
 The adapter has two process boundaries and one mandatory thread-affinity hop.
 
 1. The Ruby extension loads on SketchUp's UI thread, binds an ephemeral
-   `127.0.0.1` TCP listener, generates a random token, and starts the installed
-   `meshy-dcc-sketchup` console script.
+   `127.0.0.1` TCP listener, generates a random token, and starts the sidecar:
+   from `server_argv.json` when the release package was installed (the
+   package's interpreter with `-I -m meshy_dcc_sketchup`), otherwise the
+   launcher named in `server_path.txt`.
 2. The external Python sidecar hosts `meshy-dcc-core`, binds its lifecycle to the
    SketchUp PID, and sends only allowlisted command names over authenticated
    newline-delimited JSON-RPC.
@@ -27,10 +29,18 @@ The adapter has two process boundaries and one mandatory thread-affinity hop.
   carries exactly one newline-delimited request.
 - Responses echo the request ID; the sidecar rejects mismatches.
 - The extension launches one sidecar and terminates it on SketchUp shutdown.
+- `session.quit` is the only lifecycle call: it refuses an unsaved model with
+  `unsaved_changes` unless `discard_unsaved` is set, answers, and quits from a
+  one-shot UI timer so the answer leaves first.
 
 ## Mutation invariants
 
 - No command evaluates source or dispatches arbitrary methods.
+- Imports always pass `show_summary: false`; the summary dialog is modal and
+  would hold the UI timer that pumps the bridge. The Meshy import uses
+  `DefinitionList#import` where it can, because `Model#import` starts an
+  interactive placement tool; after a `Model#import` fallback the Select tool
+  ends it.
 - Every model mutation is wrapped by `start_operation`, `commit_operation`, and
   `abort_operation` on failure.
 - Persistent IDs are the public entity reference.

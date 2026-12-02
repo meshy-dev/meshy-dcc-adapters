@@ -11,6 +11,7 @@ SKILLS_ROOT = Path("src/meshy_dcc_sketchup/skills")
 def test_all_packaged_skills_pass_core_validation():
     skill_dirs = sorted(path.parent for path in SKILLS_ROOT.glob("*/SKILL.md"))
     assert [path.name for path in skill_dirs] == [
+        "meshy-sketchup",
         "sketchup-materials",
         "sketchup-modeling",
         "sketchup-scenes",
@@ -30,8 +31,10 @@ def test_tool_manifests_are_typed_and_point_to_scripts():
     for manifest_path in SKILLS_ROOT.glob("*/tools.yaml"):
         manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
         for tool in manifest["tools"]:
-            assert tool["name"] not in tool_names
-            tool_names.add(tool["name"])
+            # Tools are exposed as <skill>__<tool>, so a name is unique per skill.
+            qualified = (manifest_path.parent.name, tool["name"])
+            assert qualified not in tool_names
+            tool_names.add(qualified)
             assert tool["input_schema"]["type"] == "object"
             assert tool["output_schema"]["type"] == "object"
             assert tool["affinity"] == "main"
@@ -51,7 +54,7 @@ def test_tool_manifests_are_typed_and_point_to_scripts():
             assert isinstance(calls[0].args[0], ast.Constant)
             script_methods.add(calls[0].args[0].value)
 
-    assert len(tool_names) == 28
+    assert len(tool_names) == 30
     ruby_source = Path("src/meshy_dcc_sketchup/sketchup_plugin/commands.rb").read_text(
         encoding="utf-8"
     )
@@ -62,6 +65,9 @@ def test_tool_manifests_are_typed_and_point_to_scripts():
     # tool: `ping` backs bridge.health and `api_probe` answers the compatibility
     # matrix's required-symbol question. Neither is ever called through a skill.
     diagnostics = {"diagnostics.ping", "diagnostics.api_probe"}
-    assert ruby_methods - diagnostics == script_methods - {"bridge.health"}
+    # session.quit backs the safe stop; no skill may quit SketchUp.
+    lifecycle = {"session.quit"}
+    assert ruby_methods - diagnostics - lifecycle == script_methods - {"bridge.health"}
+    assert lifecycle <= ruby_methods
     assert diagnostics <= ruby_methods
     assert "bridge.health" in script_methods

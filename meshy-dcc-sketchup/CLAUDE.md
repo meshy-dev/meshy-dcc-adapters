@@ -14,12 +14,37 @@ shares no names with one. Keep `LICENSE` and `NOTICE` intact.
   SketchUp's UI thread; the Python sidecar owns the MCP surface, the install
   lifecycle and the compatibility matrix. They talk over an authenticated
   loopback JSON-RPC bridge that the extension opens and hands to the sidecar.
+- Install from the release package: `bin/meshy-dcc-sketchup-sidecar install
+  --dcc-path <SketchUp> --sidecar <that launcher> --files-only --yes --json`
+  copies the extension, writes `server_argv.json` (SketchUp starts the
+  package's interpreter directly, `pythonw.exe` on Windows, never the `.cmd`)
+  and a receipt with `install_mode: "package"`, and exits 0 without a live
+  host. `uninstall` follows the receipt and needs no package.
+- `meshy-sketchup` imports local `.glb`/`.usdz` only. `meshy_import.py` checks
+  the file on the sidecar first (real extension after links, GLB references
+  inside the model folder, USDZ entries and `.usda` asset paths inside the
+  archive; `.usdc` layers are not parsed); keep those checks. OBJ
+  and FBX are refused with the GLB/USDZ route. Imports always pass
+  `show_summary: false`; the Meshy import prefers `DefinitionList#import` (no
+  placement tool) and places the definition itself.
+- SketchUp 2025+ PBR material calls are guarded by `respond_to?`; an older host
+  reads `pbr.supported: false` and PBR writes are refused, never ignored.
+- The safe stop calls the Ruby `session.quit`: refused with `unsaved_changes`
+  while the model is modified unless `discard_unsaved`, then a one-shot timer
+  closes the model without saving and quits.
+- No tool runs code it is given, but the file tools read and write any path the
+  user can, limited by file type. Do not describe them as sandboxed.
 - Every mutating command reads its change back on the Ruby side, and
   `write_contract.py` rejects a mutating result without that evidence. A new
   Ruby command must be classified there.
 - `compat_matrix.json` is the single source of host support. Its evidence is
   contract level (Ruby tests against `tests/ruby/sketchup_fakes.rb`) until a
-  real SketchUp run says otherwise; do not claim more.
+  real SketchUp run says otherwise; do not claim more. The PBR symbols there
+  are `required: false`.
+- Real-host checks use an isolated `MESHY_DCC_REGISTRY_DIR`, data directory
+  and gateway port; the extension passes its environment to the sidecar.
+  Installing into the user's real `Plugins` folder needs the user's approval
+  and an uninstall afterwards.
 - Runs on the `meshy_dcc_core` wheel from meshy-dcc-core; the core range is in
   `pyproject.toml`, `install.py` and `doctor.py` (`MIN_CORE_VERSION`). Keep
   them in step.

@@ -1,0 +1,369 @@
+"""Install from the release package: ``--sidecar``, ``--files-only`` and host layouts.
+
+``meshy-dcc install`` extracts the package and runs::
+
+    bin/meshy-dcc-sketchup-sidecar install --dcc-path <SketchUp> \\
+        --sidecar <package>/bin/meshy-dcc-sketchup-sidecar --files-only --yes --json
+
+The package's own interpreter runs the installer, so there is no pip launcher
+to hash: the installer checks the given launcher and the interpreter directly,
+records how SketchUp starts the sidecar (``server_argv.json``) and exits 0 once
+the files are in place. Readiness belongs to ``start-instance``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from jsonschema import Draft202012Validator
+from meshy_dcc_core.deployment import load_install_sop_schema
+
+from meshy_dcc_sketchup import install
+
+INSTALL_SOP_VALIDATOR = Draft202012Validator(load_install_sop_schema())
+PYTHON = str(Path(sys.executable).absolute())
+
+
+@pytest.fixture
+def plugins_dir(tmp_path):
+    path = tmp_path / "Library" / "Application Support" / "SketchUp 2026" / "SketchUp" / "Plugins"
+    path.parent.mkdir(parents=True)
+    return path
+
+
+@pytest.fixture
+def launcher(tmp_path):
+    """A package-style launcher: a script that runs this interpreter on the module."""
+    path = tmp_path / "package" / "bin" / "meshy-dcc-sketchup-sidecar"
+    path.parent.mkdir(parents=True)
+    path.write_text(f'#!/bin/sh\nexec "{PYTHON}" -I -m meshy_dcc_sketchup "$@"\n', encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.fixture(autouse=True)
+def no_live_gateway(monkeypatch):
+    def not_ready(**_kwargs):
+        return {"success": False, "message": "no live SketchUp sidecar"}
+
+    monkeypatch.setattr(install, "wait_for_sidecar_ready", not_ready)
+
+
+def run(*argv):
+    report, code, _ = install.run(list(argv))
+    INSTALL_SOP_VALIDATOR.validate(report)
+    return report, code
+
+
+def owned(plugins_dir: Path) -> list[str]:
+    return sorted(
+        path.relative_to(plugins_dir).as_posix()
+        for path in plugins_dir.rglob("*")
+        if path.is_file()
+    )
+
+
+def test_files_only_package_install_exits_zero_and_records_a_direct_launch(plugins_dir, launcher):
+    report, code = run(
+        "install",
+        "--plugins-dir",
+        str(plugins_dir),
+        "--sidecar",
+        str(launcher),
+        "--files-only",
+        "--yes",
+        "--json",
+    )
+
+    assert code == install.EXIT_OK, report
+    assert report["status"] == "ok"
+    assert report["install_mode"] == "package"
+    assert report["verify"]["readiness"] == {"success": False, "skipped": True}
+    assert report["verify"]["directly_usable"] is False
+    assert report["verify"]["failure_stage"] is None
+    target = plugins_dir / install.EXTENSION_DIRECTORY
+    assert (target / "server_path.txt").read_text(encoding="utf-8") == str(launcher.absolute())
+    argv = json.loads((target / install.SERVER_ARGV_FILENAME).read_text(encoding="utf-8"))
+    assert argv == {
+        "schema_version": 1,
+        "argv": [PYTHON, "-I", "-m", "meshy_dcc_sketchup"],
+    }
+    receipt = json.loads((plugins_dir / install.RECEIPT_RELATIVE_PATH).read_text(encoding="utf-8"))
+    assert receipt["install_mode"] == "package"
+    assert receipt["server_argv"] == argv["argv"]
+    assert receipt["server_path"] == str(launcher.absolute())
+    assert (plugins_dir / install.REGISTRATION_FILENAME).is_file()
+    assert install.RECEIPT_RELATIVE_PATH.as_posix() in owned(plugins_dir)
+    assert not any(name.startswith(".meshy-dcc-sketchup-stage") for name in os.listdir(plugins_dir))
+
+
+def test_without_files_only_a_missing_live_host_rolls_the_install_back(plugins_dir, launcher):
+    report, code = run(
+        "install", "--plugins-dir", str(plugins_dir), "--sidecar", str(launcher), "--yes", "--json"
+    )
+
+    assert code == install.EXIT_VERIFY
+    assert report["verify"]["failure_stage"] == "readiness"
+    assert owned(plugins_dir) == []
+
+
+def test_files_only_still_rolls_back_when_the_installed_files_do_not_verify(
+    plugins_dir, launcher, monkeypatch
+):
+    monkeypatch.setattr(
+        install,
+        "_packaged_import_check",
+        lambda *_args: {"success": False, "reason": "adapter import failed"},
+    )
+
+    report, code = run(
+        "install",
+        "--plugins-dir",
+        str(plugins_dir),
+        "--sidecar",
+        str(launcher),
+        "--files-only",
+        "--yes",
+        "--json",
+    )
+
+    assert code == install.EXIT_VERIFY
+    assert report["verify"]["failure_stage"] == "import"
+    assert owned(plugins_dir) == []
+
+
+def test_sidecar_must_be_this_version_of_the_adapter(plugins_dir, tmp_path):
+    other = tmp_path / "other-sidecar"
+    other.write_text("#!/bin/sh\necho 9.9.9\n", encoding="utf-8")
+    other.chmod(0o755)
+    folder = tmp_path / "folder-sidecar"
+    folder.mkdir()
+    for sidecar in (other, folder, tmp_path / "missing-sidecar"):
+        report, code = run(
+            "install",
+            "--plugins-dir",
+            str(plugins_dir),
+            "--sidecar",
+            str(sidecar),
+            "--files-only",
+            "--yes",
+            "--json",
+        )
+        assert code == install.EXIT_PREFLIGHT, sidecar
+        assert report["verify"]["failure_stage"] == "sidecar"
+    assert not plugins_dir.exists() or owned(plugins_dir) == []
+
+
+def test_repeat_status_and_verify_follow_the_package_receipt(plugins_dir, launcher):
+    args = ("--plugins-dir", str(plugins_dir))
+    run("install", *args, "--sidecar", str(launcher), "--files-only", "--yes", "--json")
+    before = {name: (plugins_dir / name).read_bytes() for name in owned(plugins_dir)}
+
+    report, code = run(
+        "install", *args, "--sidecar", str(launcher), "--files-only", "--yes", "--json"
+    )
+    assert code == install.EXIT_OK
+    install_step = next(step for step in report["steps"] if step["id"] == "install")
+    assert install_step["previous_state"] == "current"
+    assert {name: (plugins_dir / name).read_bytes() for name in owned(plugins_dir)} == before
+
+    report, code = run("status", *args, "--json")
+    assert (code, report["installation_state"]) == (install.EXIT_OK, "current")
+
+    report, code = run("verify", *args, "--json")
+    assert code == install.EXIT_VERIFY
+    verification = report["verify"]
+    assert verification["failure_stage"] == "readiness"
+    for stage in ("server_path", "artifact", "import", "bootstrap"):
+        assert verification[stage]["success"] is True, stage
+
+
+def test_a_moved_package_shows_as_repair_and_reinstalls(plugins_dir, launcher, tmp_path):
+    args = ("--plugins-dir", str(plugins_dir))
+    run("install", *args, "--sidecar", str(launcher), "--files-only", "--yes", "--json")
+    moved = tmp_path / "package-0.1.0" / "bin" / launcher.name
+    moved.parent.mkdir(parents=True)
+    launcher.rename(moved)
+
+    report, code = run("status", *args, "--json")
+    assert code == install.EXIT_VERIFY
+    assert report["status"] == "partial"
+    next_commands = [step["command"] for step in report["next_steps"]]
+    assert any("--sidecar" in command for command in next_commands)
+
+    report, code = run("install", *args, "--sidecar", str(moved), "--files-only", "--yes", "--json")
+    assert code == install.EXIT_OK
+    assert (plugins_dir / install.EXTENSION_DIRECTORY / "server_path.txt").read_text() == str(moved)
+
+
+def test_uninstall_needs_no_package_and_leaves_only_foreign_files(plugins_dir, launcher):
+    args = ("--plugins-dir", str(plugins_dir))
+    run("install", *args, "--sidecar", str(launcher), "--files-only", "--yes", "--json")
+    (plugins_dir / "someone_else.rb").write_text("# another extension\n", encoding="utf-8")
+    log = plugins_dir / install.BOOTSTRAP_ERRORS_RELATIVE_PATH
+    log.parent.mkdir(parents=True)
+    log.write_text('{"stage": "startup"}\n', encoding="utf-8")
+    launcher.unlink()
+
+    report, code = run("uninstall", *args, "--yes", "--json")
+
+    assert code == install.EXIT_OK, report
+    assert report["steps"][-1] == {"id": "uninstall", "status": "removed"}
+    assert sorted(os.listdir(plugins_dir)) == ["someone_else.rb"]
+
+
+def test_uninstall_keeps_foreign_files_inside_the_state_folder(plugins_dir, launcher):
+    args = ("--plugins-dir", str(plugins_dir))
+    run("install", *args, "--sidecar", str(launcher), "--files-only", "--yes", "--json")
+    foreign = plugins_dir / ".meshy-dcc" / "receipts" / "other.json"
+    foreign.write_text("{}", encoding="utf-8")
+
+    _, code = run("uninstall", *args, "--yes", "--json")
+
+    assert code == install.EXIT_OK
+    assert owned(plugins_dir) == [".meshy-dcc/receipts/other.json"]
+
+
+def test_upgrade_of_a_package_install_reuses_its_launcher(plugins_dir, launcher):
+    args = ("--plugins-dir", str(plugins_dir))
+    run("install", *args, "--sidecar", str(launcher), "--files-only", "--yes", "--json")
+    (plugins_dir / install.EXTENSION_DIRECTORY / "main.rb").write_text("# tampered\n")
+
+    report, code = run("upgrade", *args, "--files-only", "--yes", "--json")
+
+    assert code == install.EXIT_OK, report
+    assert report["install_mode"] == "package"
+    upgrade_step = next(step for step in report["steps"] if step["id"] == "upgrade")
+    assert upgrade_step["previous_state"] == "repair"
+    assert run("status", *args, "--json")[1] == install.EXIT_OK
+
+
+def test_upgrade_after_the_package_moved_names_the_launcher_to_pass(plugins_dir, launcher):
+    args = ("--plugins-dir", str(plugins_dir))
+    run("install", *args, "--sidecar", str(launcher), "--files-only", "--yes", "--json")
+    launcher.unlink()
+
+    report, code = run("upgrade", *args, "--yes", "--json")
+
+    assert code == install.EXIT_PREFLIGHT
+    assert report["verify"]["failure_stage"] == "sidecar"
+    assert "--sidecar" in report["verify"]["failure_reason"]
+
+
+def test_package_verify_failures_point_at_the_package_not_at_pip(plugins_dir, launcher):
+    args = ("--plugins-dir", str(plugins_dir))
+    run("install", *args, "--sidecar", str(launcher), "--files-only", "--yes", "--json")
+    (plugins_dir / install.EXTENSION_DIRECTORY / "main.rb").write_text("# tampered\n")
+
+    report, code = run("verify", *args, "--json")
+
+    assert code == install.EXIT_VERIFY
+    assert report["verify"]["failure_stage"] == "artifact"
+    assert "adapter package" in report["verify"]["failure_reason"]
+    assert "--python" not in report["verify"]["failure_reason"]
+
+
+def test_files_only_is_an_install_and_upgrade_flag(plugins_dir):
+    with pytest.raises(SystemExit):
+        install.run(["verify", "--plugins-dir", str(plugins_dir), "--files-only", "--json"])
+
+
+def test_uninstall_leaves_a_linked_state_folder_alone(plugins_dir, launcher, tmp_path):
+    args = ("--plugins-dir", str(plugins_dir))
+    run("install", *args, "--sidecar", str(launcher), "--files-only", "--yes", "--json")
+    shared = tmp_path / "shared-logs"
+    shared.mkdir()
+    (shared / "sketchup-bootstrap-errors.jsonl").write_text("{}\n", encoding="utf-8")
+    (plugins_dir / ".meshy-dcc" / "logs").symlink_to(shared, target_is_directory=True)
+
+    _, code = run("uninstall", *args, "--yes", "--json")
+
+    assert code == install.EXIT_OK
+    assert (shared / "sketchup-bootstrap-errors.jsonl").is_file()
+
+
+def test_dry_run_with_sidecar_writes_nothing(plugins_dir, launcher):
+    report, code = run(
+        "install",
+        "--plugins-dir",
+        str(plugins_dir),
+        "--sidecar",
+        str(launcher),
+        "--dry-run",
+        "--json",
+    )
+
+    assert code == install.EXIT_OK
+    assert report["status"] == "planned"
+    assert report["install_mode"] == "package"
+    assert not plugins_dir.exists()
+
+
+# --- interpreter and launch command -----------------------------------------
+
+
+def test_a_venv_interpreter_link_is_kept_not_resolved(tmp_path):
+    venv_python = tmp_path / "venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.symlink_to(Path(sys.executable).resolve())
+
+    assert install._resolve_python(venv_python) == venv_python
+
+
+def test_windows_launch_prefers_the_console_less_interpreter(tmp_path, monkeypatch):
+    monkeypatch.setattr(install.sys, "platform", "win32")
+    python = tmp_path / "python" / "python.exe"
+    python.parent.mkdir()
+    python.write_bytes(b"MZ")
+
+    assert install._launch_argv(python)[0] == str(python)
+    (python.parent / "pythonw.exe").write_bytes(b"MZ")
+    assert install._launch_argv(python) == [
+        str(python.parent / "pythonw.exe"),
+        "-I",
+        "-m",
+        "meshy_dcc_sketchup",
+    ]
+
+
+def test_macos_launch_uses_the_interpreter_itself(tmp_path, monkeypatch):
+    monkeypatch.setattr(install.sys, "platform", "darwin")
+    python = tmp_path / "python" / "bin" / "python3.11"
+    python.parent.mkdir(parents=True)
+    python.write_bytes(b"\xcf\xfa\xed\xfe")
+
+    assert install._launch_argv(python) == [str(python), "-I", "-m", "meshy_dcc_sketchup"]
+
+
+# --- Windows host layouts ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [Path("SketchUp 2026") / "SketchUp" / "SketchUp.exe", Path("SketchUp 2026") / "SketchUp.exe"],
+)
+def test_windows_discovery_finds_both_install_layouts(tmp_path, monkeypatch, relative):
+    program_files = tmp_path / "Program Files"
+    host = program_files / "SketchUp" / relative
+    host.parent.mkdir(parents=True)
+    host.write_bytes(b"MZ" + b"\0" * 64)
+    monkeypatch.setattr(install.sys, "platform", "win32")
+    monkeypatch.setenv("ProgramFiles", str(program_files))
+    monkeypatch.delenv("ProgramFiles(x86)", raising=False)
+    monkeypatch.setattr(install, "_probe_sketchup_host", lambda _host, _year: "26.0.429")
+
+    assert install._discover_host_for_version(2026) == host.resolve()
+
+
+def test_an_install_folder_resolves_to_the_nested_windows_executable(tmp_path, monkeypatch):
+    folder = tmp_path / "Program Files" / "SketchUp" / "SketchUp 2026"
+    host = folder / "SketchUp" / "SketchUp.exe"
+    host.parent.mkdir(parents=True)
+    host.write_bytes(b"MZ" + b"\0" * 64)
+    monkeypatch.setattr(install, "_probe_sketchup_host", lambda _host, _year: "26.0.429")
+
+    assert install._resolve_explicit_host_path(folder) == host.resolve()

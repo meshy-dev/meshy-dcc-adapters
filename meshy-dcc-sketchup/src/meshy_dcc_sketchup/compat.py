@@ -187,6 +187,20 @@ def required_api_surface(matrix: Optional[Dict[str, Any]] = None) -> List[Dict[s
     ]
 
 
+def optional_api_surface(matrix: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Return the API symbols a feature uses when present (the SketchUp 2025+ PBR API)."""
+    return [
+        entry
+        for entry in (matrix or load_matrix()).get("api_surface") or ()
+        if entry.get("required") is not True
+    ]
+
+
+def pbr_api_surface(matrix: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Return the SketchUp 2025+ PBR material symbols (``feature: pbr``)."""
+    return [entry for entry in optional_api_surface(matrix) if entry.get("feature") == "pbr"]
+
+
 def missing_required_api(
     probe: Optional[List[Dict[str, Any]]], matrix: Optional[Dict[str, Any]] = None
 ) -> List[Dict[str, Any]]:

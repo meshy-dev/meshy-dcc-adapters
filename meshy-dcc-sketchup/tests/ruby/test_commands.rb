@@ -39,7 +39,7 @@ class CommandsTest < Minitest::Test
     assert_equal 'ok', result['status']
     assert_equal '2026.0', result['sketchup_version']
     assert_equal RUBY_VERSION, result['ruby_version']
-    assert_equal 29, result['command_count']
+    assert_equal 32, result['command_count']
     assert_equal Process.pid, result['host_pid']
     assert_equal MeshyDcc::SketchupAdapter::Commands::ADAPTER_VERSION, result['adapter_version']
     assert_equal File.expand_path('../../src/meshy_dcc_sketchup/sketchup_plugin', __dir__), result['plugin_path']
@@ -91,7 +91,7 @@ class CommandsTest < Minitest::Test
       )
 
       assert_equal path, model.import_call[0]
-      assert_equal({ units: 'model', merge_coplanar_faces: true }, model.import_call[1])
+      assert_equal({ units: 'model', merge_coplanar_faces: true, show_summary: false }, model.import_call[1])
     end
   end
 
@@ -504,7 +504,7 @@ class CommandsTest < Minitest::Test
 
   def test_every_mutating_command_returns_a_verified_block
     mutating = %w[
-      model.save_copy model.import model.export
+      model.save_copy model.import model.export meshy.import_model
       geometry.add_box geometry.add_cylinder geometry.group
       entity.rename entity.erase entity.select
       materials.create materials.remove materials.assign
@@ -515,6 +515,7 @@ class CommandsTest < Minitest::Test
     Dir.mktmpdir do |directory|
       # model.save_copy / export need a writable target; import needs a source.
       File.write(File.join(directory, 'source.dae'), '<COLLADA/>')
+      File.write(File.join(directory, 'chair.glb'), 'glTF')
       model.entities.add_group
       model.materials.add('Brick')
       model.pages.add('Shot 1')
@@ -525,6 +526,9 @@ class CommandsTest < Minitest::Test
                  when 'model.save_copy' then { 'path' => File.join(directory, 'copy.skp') }
                  when 'model.export' then { 'path' => File.join(directory, 'scene.glb') }
                  when 'model.import' then { 'path' => File.join(directory, 'source.dae') }
+                 when 'meshy.import_model'
+                   model.import_effect = ->(target) { target.entities.add_group }
+                   { 'path' => File.join(directory, 'chair.glb') }
                  when 'geometry.add_box' then box_params
                  when 'geometry.add_cylinder' then { 'radius' => 0.5, 'height' => 2.0 }
                  when 'geometry.group' then { 'entity_ids' => [model.entities.first.persistent_id] }

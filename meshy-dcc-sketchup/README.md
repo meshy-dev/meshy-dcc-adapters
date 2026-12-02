@@ -2,10 +2,22 @@
 
 SketchUp adapter for Meshy DCC. It combines a small Ruby extension inside
 SketchUp with an external Python sidecar, and exposes typed tools without
-arbitrary Ruby execution.
+arbitrary Ruby execution. The `meshy-sketchup` skill imports Meshy GLB and
+USDZ models and reads back their geometry and PBR materials.
+
+This release is verified against a stubbed SketchUp Ruby API (contract
+tests); it has not been run on a real SketchUp yet. See
+[Host support](#host-support-doctor).
 
 ## Capabilities
 
+- Import a local Meshy GLB or USDZ as a component definition without the
+  summary dialog or the interactive placement tool, place it at the origin,
+  bind PBR texture files, and read back entities, face counts, sizes, and
+  materials (`meshy-sketchup`).
+- Read and write the SketchUp 2025+ metallic-roughness PBR material channels
+  (metallic, roughness, normal, ambient occlusion); older SketchUp reads as
+  classic materials.
 - Inspect model identity, bounds, entities, selection, and validation state.
 - Save or copy `.skp` models and use installed SketchUp importers/exporters.
 - Create boxes and cylinders, group, transform, rename, select, and erase entities.
@@ -72,8 +84,11 @@ mutation is only proven once the Ruby side has read the target back. See
 ## Requirements
 
 - SketchUp Desktop 2021 or newer on Windows or macOS.
-- Python 3.9 or newer for the external sidecar.
-- `meshy-dcc-core>=0.2.0,<0.3.0`.
+- The release package brings its own Python 3.11 for the sidecar; a
+  development install needs Python 3.9 or newer.
+- `meshy-dcc-core>=0.2.0,<0.3.0` (bundled in the release package).
+- PBR materials need SketchUp 2025 or newer. SketchUp has no built-in OBJ or
+  FBX importer; Meshy models come in as GLB or USDZ.
 
 Importer and exporter availability varies by SketchUp edition, version, and
 installed extensions. The adapter reports the host error instead of claiming a
@@ -85,41 +100,66 @@ See the [Install and lifecycle runbook](install.md) for the JSON contract,
 supported host versions, verification, transactional upgrade, receipt-driven
 uninstall, and troubleshooting.
 
-Start SketchUp once so its versioned user profile exists, inspect the JSON plan,
-then install the Ruby extension:
+`meshy-dcc install --dcc-type sketchup` downloads the release package
+(`meshy-dcc-sketchup-<platform>.zip`: a pinned CPython 3.11 with this adapter
+and `meshy_dcc_core`, plus `bin/meshy-dcc-sketchup-sidecar`), extracts it, and
+runs:
 
 ```bash
-meshy-dcc-sketchup install --dcc-path "C:/Program Files/SketchUp/SketchUp 2026/SketchUp.exe" --json --dry-run
-meshy-dcc-sketchup install --dcc-path "C:/Program Files/SketchUp/SketchUp 2026/SketchUp.exe" --json --yes
+bin/meshy-dcc-sketchup-sidecar install --dcc-path "/Applications/SketchUp 2026/SketchUp.app" \
+  --sidecar "<package>/bin/meshy-dcc-sketchup-sidecar" --files-only --yes --json
 ```
 
-Use `--python` when the sidecar belongs to another Python environment. The
-installer selects the versioned profile matching `--dcc-path`, writes a receipt,
-and verifies files, importability, bootstrap state, and the live host probe.
+That copies `meshy_dcc_sketchup.rb` and `meshy_dcc_sketchup/` into the
+versioned SketchUp `Plugins` folder of the current user, writes a receipt, and
+records in `server_argv.json` how SketchUp starts the sidecar: the package's
+interpreter directly (`pythonw.exe` on Windows), never the `.cmd` launcher.
+`--files-only` exits 0 once the installed files check out; the live probe
+belongs to `meshy-dcc start-instance`. Start SketchUp once before installing,
+so its versioned profile exists.
 
 Open or restart SketchUp after installation. The extension binds an ephemeral
 loopback port, generates a random token, and launches the host-bound sidecar
 automatically. It terminates the sidecar when SketchUp exits.
 
-To update or remove only files owned by this package:
+To remove only files owned by this package:
 
 ```bash
-meshy-dcc-sketchup upgrade --dcc-path "C:/Program Files/SketchUp/SketchUp 2026/SketchUp.exe" --json --yes
-meshy-dcc-sketchup uninstall --dcc-path "C:/Program Files/SketchUp/SketchUp 2026/SketchUp.exe" --json --yes
+bin/meshy-dcc-sketchup-sidecar uninstall --dcc-path "/Applications/SketchUp 2026/SketchUp.app" --json --yes
 ```
+
+For development, `meshy-dcc-sketchup install --python <venv python>` binds the
+extension to a Python environment that has this package installed instead.
+
+## Stopping SketchUp
+
+A SketchUp started by `meshy-dcc start-instance` advertises a safe stop.
+`meshy-dcc stop-instance` is refused with `unsaved_changes` while the model
+has unsaved changes; with `--discard-unsaved` SketchUp closes the model without
+saving and quits. A SketchUp the user opened is never stopped this way.
 
 ## Skills and tools
 
 | Skill | Tools |
 | --- | --- |
+| `meshy-sketchup` | import a Meshy GLB/USDZ, inspect what arrived (geometry, materials, PBR channels) |
 | `sketchup-session` | status, inspection, root entities, save, copy, validate, import, export |
 | `sketchup-modeling` | box, cylinder, group, transform, rename, erase, select |
-| `sketchup-materials` | list, create, update, assign, remove |
+| `sketchup-materials` | list, create, update (with SketchUp 2025+ PBR channels), assign, remove |
 | `sketchup-scenes` | list/create/update/remove scenes and Tags |
 
 File paths must be absolute. Existing export and copy targets are refused unless
 `overwrite=true`. Removing a material or Tag is refused while model content uses
 it. The default Untagged Tag is never removable.
+
+`meshy-sketchup__import_model` checks the file on the sidecar before SketchUp
+sees it: a real `.glb` or `.usdz` after links, GLB buffers and images embedded
+or inside the model's own folder, USDZ entries without absolute or `..` paths,
+and asset paths in the USDZ's text (`.usda`) layers that stay inside the
+archive. Binary (`.usdc`) layers need a USD runtime to read, so their asset
+paths are not checked.
+`sketchup-session__import_model` applies the same check to GLB and USDZ; other
+formats it passes to SketchUp's importer as they are.
 
 ## Host support (doctor)
 
@@ -141,6 +181,7 @@ meshy-dcc-sketchup doctor --json
 | `checks.live_host` | A SketchUp process answered `bridge.health`; `sketchup_version` and `ruby_version` are observed, not inferred |
 | `checks.host_matrix` | The version classified against the matrix, plus `source` (`live_host` or `installed_host`) |
 | `checks.api_surface` | Which required Ruby API symbols the live host actually exposes |
+| `checks.api_surface.pbr_supported` | Whether the live host has the SketchUp 2025+ PBR material API (optional; without it materials read as classic) |
 | `verify.directly_usable` | True only when every check passed, which requires a **live** host |
 
 Exit codes follow the install lifecycle: `0` usable, `10` preflight, `40`
@@ -181,7 +222,8 @@ this package (`--no-deps -e .`) and `pytest pyyaml jsonschema` into a venv, then
 ```bash
 PYTHONPATH=src:. python -m pytest tests
 python tools/lint_skills.py
-for test in tests/ruby/test_*.rb; do ruby "$test"; done
+for test in tests/ruby/test_*.rb; do ruby "$test"; done   # Ruby 3.2, as SketchUp 2025/2026 embed
+python packaging/build_package.py --core-wheel <wheel> --platform macos-arm64 --output-dir dist
 ```
 
 ### What the Ruby tests do and do not prove
@@ -205,8 +247,22 @@ as such.
 - Random per-session bearer token with constant-time comparison.
 - Correlated request IDs, deadlines, 1 MiB request/response limits, and a bounded queue.
 - Fixed typed command allowlist; no `eval`, arbitrary Ruby, shell, or generic property access.
+  No tool runs Ruby or Python it is given, and importing a model only reads the file.
 - Sidecar is bound to one SketchUp PID and stops when that host exits.
-- Installer owns only `meshy_dcc_sketchup.rb` and the `meshy_dcc_sketchup/` directory.
+- Installer owns only `meshy_dcc_sketchup.rb`, the `meshy_dcc_sketchup/` directory and
+  its receipt and log under `.meshy-dcc/` in the Plugins folder.
+
+The file tools act with the user's own file access and are not sandboxed to a
+folder; connect only agents you trust with that:
+
+- `save_model`, `save_copy` and `export_model` write to any absolute path the
+  user can write, limited to their file types (`.skp`, or the exporter
+  formats). An existing file is replaced only with `overwrite=true`.
+- `import_model` (both skills), `create_material`/`update_material` texture
+  paths and `pbr_textures` read any absolute file the user can read, limited
+  to their file types. SketchUp's importers may follow references inside what
+  this adapter does not check: binary `.usdc` layers in a USDZ, and the other
+  import formats (for example texture paths in COLLADA).
 
 ## References
 

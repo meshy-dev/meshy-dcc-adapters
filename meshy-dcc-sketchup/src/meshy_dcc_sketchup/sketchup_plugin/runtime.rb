@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require 'pathname'
 require 'securerandom'
 require 'socket'
 require 'thread'
@@ -16,6 +17,10 @@ module MeshyDcc
     # while exactly one main-thread request remains in flight.
     REQUEST_QUEUE_SIZE = 1
     MAX_CONNECTIONS = 16
+    # Written by the installer for a packaged sidecar: the interpreter and its
+    # arguments, so SketchUp starts Python directly instead of a .cmd launcher.
+    SERVER_ARGV_FILE = 'server_argv.json'
+    MAX_SERVER_ARGV = 16
 
     Request = Struct.new(:id, :method, :params, :response_queue, :deadline, keyword_init: true)
     ConnectionState = Struct.new(
@@ -306,6 +311,8 @@ module MeshyDcc
                    @commands.execute(request.method, request.params.dup)
                  end
         { 'result' => result }
+      rescue HostRefusal => e
+        { 'error' => { 'code' => e.code, 'message' => e.message } }
       rescue VerificationFailure => e
         # The read-back payload has to survive the trip to the Python side, so
         # it is forwarded verbatim under `data` instead of being flattened into
@@ -437,10 +444,7 @@ module MeshyDcc
       end
 
       def launch_sidecar(port)
-        configured = ENV.fetch('MESHY_DCC_SKETCHUP_SERVER', '').strip
-        server = configured.empty? ? read_server_path : File.expand_path(configured)
-        raise "Meshy DCC SketchUp server not found: #{server}" unless File.file?(server)
-
+        command = sidecar_command
         env = ENV.to_h.merge(
           'MESHY_DCC_SKETCHUP_BRIDGE_HOST' => '127.0.0.1',
           'MESHY_DCC_SKETCHUP_BRIDGE_PORT' => port.to_s,
@@ -455,13 +459,51 @@ module MeshyDcc
         @log_handle = File.open(@log_path, 'a:utf-8')
         @child_pid = Process.spawn(
           env,
-          server,
+          *command,
           'serve',
           '--host-pid', Process.pid.to_s,
           '--bridge-port', port.to_s,
           out: @log_handle,
           err: [:child, :out]
         )
+      end
+
+      # The program and leading arguments that start the sidecar. A developer
+      # override wins, then the installer's server_argv.json, then the single
+      # launcher in server_path.txt.
+      def sidecar_command
+        configured = ENV.fetch('MESHY_DCC_SKETCHUP_SERVER', '').strip
+        server = if !configured.empty?
+                   File.expand_path(configured)
+                 else
+                   argv = read_server_argv
+                   return argv if argv
+
+                   read_server_path
+                 end
+        raise "Meshy DCC SketchUp server not found: #{server}" unless File.file?(server)
+
+        [server]
+      end
+
+      def read_server_argv
+        path = File.join(@plugin_dir, SERVER_ARGV_FILE)
+        return nil unless File.file?(path)
+
+        payload = JSON.parse(File.read(path, encoding: 'UTF-8'))
+        argv = payload.is_a?(Hash) ? payload['argv'] : nil
+        unless argv.is_a?(Array) && !argv.empty? && argv.length <= MAX_SERVER_ARGV &&
+               argv.all? { |item| item.is_a?(String) && !item.empty? }
+          raise "#{SERVER_ARGV_FILE} is invalid; reinstall the SketchUp extension"
+        end
+        program = argv.first
+        unless Pathname.new(program).absolute? && File.file?(program)
+          raise "#{SERVER_ARGV_FILE} names a missing program (#{program}); reinstall the SketchUp extension"
+        end
+
+        argv
+      rescue JSON::ParserError
+        raise "#{SERVER_ARGV_FILE} is not valid JSON; reinstall the SketchUp extension"
       end
 
       def read_server_path

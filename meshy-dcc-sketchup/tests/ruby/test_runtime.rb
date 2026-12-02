@@ -11,6 +11,12 @@ module Sketchup
   end
 end unless defined?(Sketchup::AppObserver)
 
+module Sketchup
+  def self.version
+    '26.0.575'
+  end
+end unless Sketchup.respond_to?(:version)
+
 require_relative '../../src/meshy_dcc_sketchup/sketchup_plugin/runtime'
 
 class RuntimeTest < Minitest::Test
@@ -394,7 +400,136 @@ class RuntimeTest < Minitest::Test
     refute_includes diagnostic, 'sensitive detail'
   end
 
+  # --- sidecar launch ----------------------------------------------------
+
+  def test_server_argv_json_launches_the_package_python_directly
+    Dir.mktmpdir do |directory|
+      python = File.join(directory, 'python', 'pythonw.exe')
+      Dir.mkdir(File.dirname(python))
+      File.write(python, 'binary')
+      File.write(
+        File.join(directory, 'server_argv.json'),
+        JSON.generate('schema_version' => 1, 'argv' => [python, '-I', '-m', 'meshy_dcc_sketchup'])
+      )
+      File.write(File.join(directory, 'server_path.txt'), File.join(directory, 'launcher.cmd'))
+      spawned = launch_with(directory)
+
+      env, *argv = spawned[:args]
+      assert_equal [python, '-I', '-m', 'meshy_dcc_sketchup', 'serve',
+                    '--host-pid', Process.pid.to_s, '--bridge-port', '4321'], argv
+      assert_equal '127.0.0.1', env['MESHY_DCC_SKETCHUP_BRIDGE_HOST']
+      assert_equal '4321', env['MESHY_DCC_SKETCHUP_BRIDGE_PORT']
+      assert_equal 'local-secret', env['MESHY_DCC_SKETCHUP_BRIDGE_TOKEN']
+      assert_equal Sketchup.version.to_s, env['MESHY_DCC_SKETCHUP_VERSION']
+      assert_equal Process.pid.to_s, env['MESHY_DCC_SKETCHUP_HOST_PID']
+      assert(env.keys.grep(/BRIDGE|HOST_PID/).all? { |key| key.start_with?('MESHY_DCC_SKETCHUP_') })
+    end
+  end
+
+  def test_launch_passes_the_isolated_meshy_dcc_environment_through
+    Dir.mktmpdir do |directory|
+      server = File.join(directory, 'sidecar')
+      File.write(server, '#!/bin/sh')
+      File.write(File.join(directory, 'server_path.txt'), server)
+      previous = ENV.to_h.slice('MESHY_DCC_GATEWAY_PORT', 'MESHY_DCC_REGISTRY_DIR')
+      ENV['MESHY_DCC_GATEWAY_PORT'] = '29769'
+      ENV['MESHY_DCC_REGISTRY_DIR'] = File.join(directory, 'registry')
+      begin
+        env, *argv = launch_with(directory)[:args]
+      ensure
+        %w[MESHY_DCC_GATEWAY_PORT MESHY_DCC_REGISTRY_DIR].each { |key| ENV[key] = previous[key] }
+      end
+
+      assert_equal server, argv.first
+      assert_equal '29769', env['MESHY_DCC_GATEWAY_PORT']
+      assert_equal File.join(directory, 'registry'), env['MESHY_DCC_REGISTRY_DIR']
+    end
+  end
+
+  def test_server_override_environment_wins_over_installed_files
+    Dir.mktmpdir do |directory|
+      override = File.join(directory, 'dev-sidecar')
+      File.write(override, '#!/bin/sh')
+      File.write(File.join(directory, 'server_argv.json'), JSON.generate('argv' => ['/nowhere/python']))
+      previous = ENV['MESHY_DCC_SKETCHUP_SERVER']
+      ENV['MESHY_DCC_SKETCHUP_SERVER'] = override
+      begin
+        argv = launch_with(directory)[:args].drop(1)
+      ensure
+        ENV['MESHY_DCC_SKETCHUP_SERVER'] = previous
+      end
+
+      assert_equal override, argv.first
+      assert_equal 'serve', argv[1]
+    end
+  end
+
+  def test_invalid_server_argv_is_refused_before_spawning
+    Dir.mktmpdir do |directory|
+      real = File.join(directory, 'python')
+      File.write(real, 'binary')
+      [
+        { 'argv' => [] },
+        { 'argv' => ['relative/python', '-I'] },
+        { 'argv' => [File.join(directory, 'missing-python')] },
+        { 'argv' => [real, 7] },
+        { 'argv' => [real] + (['-I'] * 16) },
+        ['not', 'an', 'object']
+      ].each do |payload|
+        File.write(File.join(directory, 'server_argv.json'), JSON.generate(payload))
+        error = assert_raises(RuntimeError) { launch_with(directory, expect_spawn: false) }
+        assert_match(/server_argv\.json/, error.message, payload.inspect)
+      end
+    end
+  end
+
+  def test_missing_server_files_name_the_reinstall
+    Dir.mktmpdir do |directory|
+      error = assert_raises(RuntimeError) { launch_with(directory, expect_spawn: false) }
+
+      assert_match(/reinstall/, error.message)
+    end
+  end
+
+  def test_host_refusal_keeps_its_error_code
+    commands = Object.new
+    commands.define_singleton_method(:execute) do |_method, _params|
+      raise MeshyDcc::SketchupAdapter::HostRefusal.new('unsaved_changes', 'save first')
+    end
+    @runtime.instance_variable_set(:@commands, commands)
+    request = MeshyDcc::SketchupAdapter::Request.new(id: 'd' * 32, method: 'session.quit', params: {})
+
+    response = @runtime.send(:execute_request, request)
+
+    assert_equal({ 'error' => { 'code' => 'unsaved_changes', 'message' => 'save first' } }, response)
+  end
+
+  def test_request_deadline_uses_the_meshy_dcc_field
+    deadline = ((Time.now.to_f + 30) * 1000).to_i
+    envelope = { 'method' => 'model.inspect', 'params' => { '_meshy_dcc_deadline_unix_ms' => deadline } }
+
+    assert_in_delta deadline / 1000.0, @runtime.send(:response_deadline, envelope), 0.001
+  end
+
   private
+
+  def launch_with(directory, expect_spawn: true)
+    @runtime.instance_variable_set(:@plugin_dir, directory)
+    @runtime.instance_variable_set(:@log_path, File.join(directory, 'sidecar.log'))
+    spawned = {}
+    spawn = lambda do |*args, **options|
+      flunk('spawn must not run') unless expect_spawn
+      spawned[:args] = args
+      spawned[:options] = options
+      4242
+    end
+    Process.stub(:spawn, spawn) { @runtime.send(:launch_sidecar, 4321) }
+    spawned
+  ensure
+    handle = @runtime.instance_variable_get(:@log_handle)
+    handle&.close
+    @runtime.instance_variable_set(:@log_handle, nil)
+  end
 
   def configure_runtime(directory)
     commands = Object.new

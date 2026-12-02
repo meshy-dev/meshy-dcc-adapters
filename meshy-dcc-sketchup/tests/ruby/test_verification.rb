@@ -257,4 +257,27 @@ class VerificationTest < Minitest::Test
     assert_equal 'material_texture', @checks[0]['check']
     assert_equal true, @checks[0]['actual']
   end
+
+  def test_pbr_values_read_nil_on_a_material_without_the_api
+    material = Sketchup::Material.new('Classic')
+
+    assert_nil verification.read_pbr_value(material, 'metalness_enabled')
+    assert_nil verification.read_pbr_value(material, 'metallic_texture')
+    assert_nil verification.workflow_name(material)
+  end
+
+  def test_pbr_check_compares_texture_presence_and_reports_both_values
+    material = FakePbrMaterial.new('Steel')
+    material.metallic_texture = 'C:/textures/steel_metal.png'
+
+    verification.check_material_pbr!('tool', @checks, material, 'metallic_texture' => :present)
+    error = assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
+      verification.check_material_pbr!('tool', @checks, material, 'roughness_factor' => 0.2)
+    end
+
+    assert_equal [true, true], [@checks[0]['expected'], @checks[0]['actual']]
+    assert_equal 'material_roughness_factor', error.payload['check']
+    assert_equal 0.2, error.payload['expected']
+    assert_equal 1.0, error.payload['actual']
+  end
 end

@@ -19,9 +19,23 @@
 module Sketchup
   class << self
     attr_accessor :active_model
+    attr_writer :version
 
     def version
-      '2026.0'
+      @version || '2026.0'
+    end
+
+    def quit
+      @quit_calls = quit_calls + 1
+      true
+    end
+
+    def quit_calls
+      @quit_calls || 0
+    end
+
+    def reset_quit!
+      @quit_calls = 0
     end
   end
 
@@ -37,7 +51,27 @@ module Sketchup
     end
   end
 
+  # The SketchUp 2025 PBR constants. They are defined here for every fake
+  # material, but only FakePbrMaterial answers the PBR methods, so the adapter's
+  # respond_to? guards see a pre-2025 host when a test uses the classic class.
   class Material
+    WORKFLOW_CLASSIC = 0
+    WORKFLOW_PBR_METALLIC_ROUGHNESS = 1
+    NORMAL_STYLE_OPENGL = 0
+    NORMAL_STYLE_DIRECTX = 1
+
+    class << self
+      # Test seam: while set, the class answers method_defined? for the PBR
+      # methods, which is how the adapter asks whether the host has them.
+      attr_accessor :fake_pbr_host
+
+      def method_defined?(name, *rest)
+        return true if fake_pbr_host && FakePbrMaterial.public_method_defined?(name)
+
+        super
+      end
+    end
+
     attr_accessor :name
     attr_accessor :color, :alpha
 
@@ -122,7 +156,7 @@ module Geom
       new([0, 0, 0])
     end
 
-    def initialize(translation)
+    def initialize(translation = [0, 0, 0])
       @translation = translation
     end
 
@@ -149,6 +183,185 @@ class FakeTexture
 
   def initialize(filename)
     @filename = filename
+  end
+end
+
+# A SketchUp 2025+ material: the classic surface plus the metallic-roughness
+# PBR channels. `drop_pbr_writes` is the seam that makes a setter accept a value
+# without keeping it, so the PBR read-back has something real to catch.
+class FakePbrMaterial < Sketchup::Material
+  attr_accessor :metallic_factor, :roughness_factor, :normal_scale, :normal_style, :ao_strength
+  attr_accessor :drop_pbr_writes
+
+  def initialize(name)
+    super
+    @metalness_enabled = false
+    @roughness_enabled = false
+    @normal_enabled = false
+    @ao_enabled = false
+    @metallic_factor = 0.0
+    @roughness_factor = 1.0
+    @normal_scale = 1.0
+    @normal_style = NORMAL_STYLE_OPENGL
+    @ao_strength = 1.0
+    @textures = {}
+    @drop_pbr_writes = false
+  end
+
+  def workflow
+    @metalness_enabled || @roughness_enabled ? WORKFLOW_PBR_METALLIC_ROUGHNESS : WORKFLOW_CLASSIC
+  end
+
+  %i[metalness roughness normal ao].each do |channel|
+    define_method(:"#{channel}_enabled?") { instance_variable_get(:"@#{channel}_enabled") }
+    define_method(:"#{channel}_enabled=") do |value|
+      instance_variable_set(:"@#{channel}_enabled", value ? true : false) unless @drop_pbr_writes
+    end
+  end
+
+  %i[metallic roughness normal ao].each do |channel|
+    define_method(:"#{channel}_texture") { @textures[channel] }
+    define_method(:"#{channel}_texture=") do |value|
+      next if @drop_pbr_writes
+
+      @textures[channel] = value.nil? ? nil : FakeTexture.new(value.to_s)
+    end
+  end
+end
+
+# The import seams: what an importer leaves behind is a test decision, because
+# real importers differ (geometry in the root, or only a component definition).
+class FakeEdge
+  attr_accessor :layer
+
+  def typename
+    'Edge'
+  end
+
+  def valid?
+    true
+  end
+end
+
+class FakeMeshFace
+  attr_accessor :material, :back_material, :layer
+
+  def initialize(material = nil)
+    @material = material
+    @back_material = nil
+  end
+
+  def typename
+    'Face'
+  end
+
+  def valid?
+    true
+  end
+end
+
+class FakeDefinition
+  attr_accessor :name
+  attr_reader :entities, :instances
+
+  def initialize(name)
+    @name = name
+    @entities = FakeGroupEntities.new(self)
+    @instances = []
+    @group = false
+    @image = false
+  end
+
+  def group?
+    @group
+  end
+
+  def image?
+    @image
+  end
+
+  def mark_group!
+    @group = true
+  end
+end
+
+class FakeComponentInstance
+  attr_accessor :name, :material, :layer
+  attr_reader :definition, :transformation
+
+  def initialize(definition, transformation)
+    @definition = definition
+    @transformation = transformation
+    @name = ''
+    @material = nil
+    @layer = FakeLayer.new
+    @bounds = FakeBounds.new(1, 2, 3)
+    @id = nil
+    definition.instances << self
+  end
+
+  def persistent_id
+    @id ||= FakeIds.next
+  end
+
+  def entityID
+    persistent_id + 1
+  end
+
+  def typename
+    'ComponentInstance'
+  end
+
+  def valid?
+    true
+  end
+
+  def hidden?
+    false
+  end
+
+  def locked?
+    false
+  end
+
+  def bounds
+    @bounds
+  end
+end
+
+class FakeDefinitions
+  include Enumerable
+
+  # Seam for DefinitionList#import (SketchUp 2021.1+): nil means no importer
+  # for the format, which the real API reports as ArgumentError.
+  attr_accessor :importer
+  attr_reader :import_calls
+
+  def initialize
+    @values = []
+    @importer = nil
+    @import_calls = []
+  end
+
+  def import(path, options = {})
+    raise ArgumentError, 'no suitable importer could be found' unless @importer
+
+    @import_calls << [path, options]
+    @importer.call(self, path)
+  end
+
+  def each(&block)
+    @values.each(&block)
+  end
+
+  def length
+    @values.length
+  end
+
+  def add(name)
+    definition = FakeDefinition.new(name)
+    @values << definition
+    definition
   end
 end
 
@@ -208,6 +421,8 @@ class FakeFace
 end
 
 class FakeGroupEntities
+  include Enumerable
+
   attr_reader :face
 
   def initialize(group)
@@ -237,6 +452,10 @@ class FakeGroupEntities
 
   def length
     @values.length
+  end
+
+  def each(&block)
+    @values.each(&block)
   end
 
   def to_a
@@ -377,6 +596,21 @@ class FakeEntities < FakeCollection
     @model = model
   end
 
+  def add_instance(definition, transformation)
+    instance = FakeComponentInstance.new(definition, transformation)
+    @model.register(instance)
+    @values << instance
+    instance
+  end
+
+  # Import seam: put an existing entity into the root context, as an importer
+  # that drops geometry straight into the model does.
+  def add_imported(entity)
+    @model.register(entity)
+    @values << entity
+    entity
+  end
+
   # SketckUp's Entities#add_group accepts either a variadic list or a single
   # array of entities. Flatten so both call shapes produce one member per
   # entity -- without this the member count read-back compares a nested array
@@ -405,14 +639,21 @@ end
 
 class FakeMaterials < FakeCollection
   attr_accessor :remove_result
+  attr_reader :pbr_api
 
   def initialize
     super
     @remove_result = true
+    self.pbr_api = false
+  end
+
+  def pbr_api=(value)
+    @pbr_api = value
+    Sketchup::Material.fake_pbr_host = value
   end
 
   def add(name)
-    material = Sketchup::Material.new(name)
+    material = (@pbr_api ? FakePbrMaterial : Sketchup::Material).new(name)
     @values << material
     material
   end
@@ -477,8 +718,8 @@ end
 
 class FakeModel
   attr_reader :entities, :materials, :pages, :layers, :selection, :definitions
-  attr_reader :commits, :aborts, :import_call, :export_call
-  attr_accessor :modified
+  attr_reader :commits, :aborts, :import_call, :export_call, :import_calls, :close_calls, :tool_calls
+  attr_accessor :modified, :import_effect, :import_signature, :import_result
 
   def modified?
     @modified
@@ -490,7 +731,13 @@ class FakeModel
     @pages = FakePages.new
     @layers = FakeLayers.new
     @selection = FakeSelection.new
-    @definitions = []
+    @definitions = FakeDefinitions.new
+    @import_calls = []
+    @import_effect = nil
+    @import_signature = :options
+    @import_result = true
+    @close_calls = []
+    @tool_calls = []
     @commits = 0
     @aborts = 0
     @index = {}
@@ -572,8 +819,26 @@ class FakeModel
     true
   end
 
+  # `import_signature = :legacy` models a host whose importer takes the old
+  # boolean show-summary argument and rejects an options hash.
   def import(path, options = nil)
+    if @import_signature == :legacy && options.is_a?(Hash)
+      raise TypeError, 'wrong argument type Hash (expected true or false)'
+    end
+
     @import_call = [path, options]
+    @import_calls << [path, options]
+    @import_effect&.call(self)
+    @import_result
+  end
+
+  def select_tool(tool)
+    @tool_calls << tool
+    nil
+  end
+
+  def close(ignore_changes = false)
+    @close_calls << ignore_changes
     true
   end
 
@@ -581,5 +846,36 @@ class FakeModel
     @export_call = [path, options]
     File.write(path, 'fake export payload')
     true
+  end
+end
+
+# UI.start_timer stand-in: timers are recorded, and a test fires them with
+# FakeUI.fire_timers! to see what the deferred block does.
+unless defined?(UI)
+  module UI
+    @timers = []
+
+    class << self
+      attr_reader :timers
+
+      def start_timer(interval, repeat = false, &block)
+        @timers << { interval: interval, repeat: repeat, block: block }
+        @timers.length
+      end
+
+      def stop_timer(_id)
+        nil
+      end
+
+      def fire_timers!
+        pending = @timers
+        @timers = []
+        pending.each { |timer| timer[:block].call }
+      end
+
+      def reset_timers!
+        @timers = []
+      end
+    end
   end
 end

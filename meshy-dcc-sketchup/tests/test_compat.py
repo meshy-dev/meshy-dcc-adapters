@@ -201,5 +201,25 @@ def test_matrix_is_valid_json_with_a_stable_axis():
 
     assert raw["version_axis"] == "product_year"
     assert raw["executable_names"]
-    assert raw["ruby_contract"]["ci_ruby_versions"]
+    assert raw["ruby_contract"]["contract_ruby_versions"] == ["3.2"]
     assert raw["matrix_version"]
+
+
+def test_pbr_material_api_is_declared_optional():
+    optional = {(entry["owner"], entry["symbol"]) for entry in compat.optional_api_surface()}
+
+    for symbol in (
+        "workflow",
+        "metallic_texture=",
+        "roughness_texture=",
+        "normal_texture=",
+        "ao_texture=",
+        "metalness_enabled=",
+        "metallic_factor=",
+    ):
+        assert ("Sketchup::Material", symbol) in optional
+    assert not optional & {(e["owner"], e["symbol"]) for e in compat.required_api_surface()}
+    assert {(e["owner"], e["symbol"]) for e in compat.pbr_api_surface()} <= optional
+    assert ("Sketchup::Page", "include_in_animation=") not in {
+        (e["owner"], e["symbol"]) for e in compat.pbr_api_surface()
+    }

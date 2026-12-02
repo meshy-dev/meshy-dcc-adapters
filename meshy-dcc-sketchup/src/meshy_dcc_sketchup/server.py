@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import signal
 import sys
@@ -19,10 +20,12 @@ from meshy_dcc_core.server_base import DccServerBase
 from . import bridge
 from . import install as install_lifecycle
 from .__version__ import __version__
+from ._safe_stop import attach_safe_stop
 from .dispatcher import SketchupBridgeDispatcher
 from .doctor import doctor_report
 
 _server: Optional["SketchupMcpServer"] = None
+logger = logging.getLogger(__name__)
 
 
 class SketchupMcpServer(DccServerBase):
@@ -68,13 +71,17 @@ class SketchupMcpServer(DccServerBase):
         try:
             handle = super().start(**kwargs)
             self._start_readiness_monitor()
-            return handle
         except Exception:
             try:
                 super().stop()
             finally:
                 self._host_driver.stop()
             raise
+        try:
+            attach_safe_stop(self)
+        except Exception as exc:  # the server still serves tools without a safe stop
+            logger.warning("SketchUp safe stop unavailable: %s", exc)
+        return handle
 
     def stop(self) -> None:
         self._stop_readiness_monitor()

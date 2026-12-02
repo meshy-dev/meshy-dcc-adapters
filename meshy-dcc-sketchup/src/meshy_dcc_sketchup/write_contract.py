@@ -69,6 +69,7 @@ DEFAULT_ABS_TOLERANCE = 1e-9
 
 MUTATING = "mutating"
 READ_ONLY = "read_only"
+LIFECYCLE = "lifecycle"
 
 # The check name raised when a mutating result arrived with no read-back block
 # at all. It is a distinct case from a read-back that returned a different
@@ -80,6 +81,7 @@ MUTATING_TOOLS = (
     "model.save",
     "model.save_copy",
     "model.import",
+    "meshy.import_model",
     "model.export",
     "geometry.add_box",
     "geometry.add_cylinder",
@@ -113,10 +115,16 @@ READ_ONLY_TOOLS = (
     "model.inspect",
     "model.list_entities",
     "model.validate",
+    "meshy.inspect_model",
     "materials.list",
     "scenes.list",
     "tags.list",
 )
+
+# Host lifecycle calls that are not skill tools: session.quit backs the safe
+# stop and is never exposed to an agent, so it owes no read-back and
+# skill_tools.bridge_main refuses to wrap it.
+LIFECYCLE_TOOLS = ("session.quit",)
 
 TOOL_CLASSIFICATION_ERROR = (
     "every bridge method must be listed in write_contract.MUTATING_TOOLS or "
@@ -130,7 +138,7 @@ class ToolClassificationError(AssertionError):
 
 
 def classify(method: str) -> str:
-    """Return ``MUTATING`` or ``READ_ONLY`` for a bridge method.
+    """Return ``MUTATING``, ``READ_ONLY`` or ``LIFECYCLE`` for a bridge method.
 
     Raises :class:`ToolClassificationError` for anything unlisted, so adding a
     command to the Ruby map fails the Python test suite until the author has
@@ -140,6 +148,8 @@ def classify(method: str) -> str:
         return MUTATING
     if method in READ_ONLY_TOOLS:
         return READ_ONLY
+    if method in LIFECYCLE_TOOLS:
+        return LIFECYCLE
     raise ToolClassificationError("%s: %s" % (method, TOOL_CLASSIFICATION_ERROR))
 
 
@@ -149,7 +159,7 @@ def is_mutating(method: str) -> bool:
 
 def unclassified_tools(methods: Iterable[str]) -> List[str]:
     """Return the methods from ``methods`` that appear in neither tool list."""
-    known = set(MUTATING_TOOLS) | set(READ_ONLY_TOOLS)
+    known = set(MUTATING_TOOLS) | set(READ_ONLY_TOOLS) | set(LIFECYCLE_TOOLS)
     return sorted(set(methods) - known)
 
 

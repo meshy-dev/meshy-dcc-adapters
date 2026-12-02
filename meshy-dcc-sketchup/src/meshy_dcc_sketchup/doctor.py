@@ -45,7 +45,9 @@ from .compat import (
     classify_host,
     load_matrix,
     missing_required_api,
+    optional_api_surface,
     parse_version,
+    pbr_api_surface,
     product_year,
     required_api_surface,
     supported_range_labels,
@@ -395,11 +397,16 @@ def doctor_report(verb: str = "doctor", timeout: float = 30.0) -> dict[str, Any]
 
     probe = _probe_api_surface(bridge)
     missing = missing_required_api(probe, load_matrix())
+    optional_missing = _missing_optional_api(probe)
     checks["api_surface"] = {
         "success": not missing,
         "required_count": len(required_api_surface(load_matrix())),
         "probe": probe,
         "missing": missing,
+        "optional_missing": optional_missing,
+        # The PBR material API (SketchUp 2025+) is optional: without it the
+        # adapter still works and reports materials as classic.
+        "pbr_supported": bool(probe) and not _pbr_missing(optional_missing),
     }
     if missing:
         reason = "SketchUp %s does not expose %d required Ruby API symbol(s): %s" % (
@@ -444,16 +451,17 @@ def doctor_report(verb: str = "doctor", timeout: float = 30.0) -> dict[str, Any]
 
 
 def _probe_api_surface(bridge: SketchupBridge) -> list[dict[str, Any]]:
-    """Ask the live host which required Ruby API symbols it exposes.
+    """Ask the live host which required and optional Ruby API symbols it exposes.
 
     The symbol list comes from ``compat_matrix.json`` and is sent to the host,
     so the Ruby side never owns a second copy that could drift from the matrix.
     A failed probe returns an empty list, which ``missing_required_api`` reads
     as "unverified" rather than "present".
     """
+    matrix = load_matrix()
     symbols = [
         "%s#%s" % (entry.get("owner"), entry.get("symbol"))
-        for entry in required_api_surface(load_matrix())
+        for entry in required_api_surface(matrix) + optional_api_surface(matrix)
     ]
     if not symbols:
         return []
@@ -463,3 +471,21 @@ def _probe_api_surface(bridge: SketchupBridge) -> list[dict[str, Any]]:
         return []
     probe = result.get("probe") if isinstance(result, dict) else None
     return [item for item in probe if isinstance(item, dict)] if isinstance(probe, list) else []
+
+
+def _missing_optional_api(probe: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Optional symbols the host did not report as present (all of them without a probe)."""
+    reported = {
+        (str(item.get("owner") or ""), str(item.get("symbol") or "")): item.get("present")
+        for item in probe
+    }
+    return [
+        {"owner": entry.get("owner"), "symbol": entry.get("symbol"), "present": False}
+        for entry in optional_api_surface(load_matrix())
+        if reported.get((str(entry.get("owner")), str(entry.get("symbol")))) is not True
+    ]
+
+
+def _pbr_missing(optional_missing: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    pbr = {(entry.get("owner"), entry.get("symbol")) for entry in pbr_api_surface(load_matrix())}
+    return [item for item in optional_missing if (item.get("owner"), item.get("symbol")) in pbr]

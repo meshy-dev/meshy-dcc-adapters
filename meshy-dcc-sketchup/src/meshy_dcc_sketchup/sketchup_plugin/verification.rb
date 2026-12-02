@@ -280,6 +280,53 @@ module MeshyDcc
           check!(tool, checks, 'entity_tag', tag.name.to_s, actual)
         end
 
+        # SketchUp 2025+ PBR read-back. `expected` maps an accessor name
+        # (metalness_enabled, metallic_factor, metallic_texture, normal_style...)
+        # to the value it must read back; `:present` asks only that a texture is
+        # set, for the same reason check_material_texture! ignores the path.
+        def check_material_pbr!(tool, checks, material, expected)
+          expected.each do |key, value|
+            if value == :present
+              check!(tool, checks, "material_#{key}", true, !read_pbr_value(material, key).nil?)
+            else
+              check!(tool, checks, "material_#{key}", value, read_pbr_value(material, key))
+            end
+          end
+        end
+
+        # One PBR accessor, guarded so a host without it reads nil: enable flags
+        # as booleans, scalars as floats, textures as their file name, the
+        # normal style as `opengl`/`directx`.
+        def read_pbr_value(material, key)
+          name = key.to_s
+          if name.end_with?('_enabled')
+            predicate = :"#{name}?"
+            return nil unless material.respond_to?(predicate)
+
+            return material.public_send(predicate) ? true : false
+          end
+          return nil unless material.respond_to?(name)
+
+          value = material.public_send(name)
+          return normal_style_name(value) if name == 'normal_style'
+          return (value.nil? ? nil : value.filename.to_s) if name.end_with?('_texture')
+
+          value.is_a?(Numeric) ? value.to_f : value
+        end
+
+        def workflow_name(material)
+          return nil unless material.respond_to?(:workflow)
+
+          value = material.workflow
+          if constant_value(:WORKFLOW_PBR_METALLIC_ROUGHNESS) == value
+            'pbr_metallic_roughness'
+          elsif constant_value(:WORKFLOW_CLASSIC) == value
+            'classic'
+          else
+            value.to_s
+          end
+        end
+
         def check_group_members!(tool, checks, group, expected_count)
           count = group.respond_to?(:entities) && group.entities.respond_to?(:length) ? group.entities.length : nil
           check!(tool, checks, 'group_member_count', expected_count, count)
@@ -296,6 +343,19 @@ module MeshyDcc
 
           delta = (left - right).abs
           delta <= [left.abs, right.abs].max * REL_TOLERANCE || delta <= ABS_TOLERANCE
+        end
+
+        def normal_style_name(value)
+          return 'opengl' if constant_value(:NORMAL_STYLE_OPENGL) == value
+          return 'directx' if constant_value(:NORMAL_STYLE_DIRECTX) == value
+
+          value&.to_s
+        end
+
+        def constant_value(name)
+          return nil unless defined?(Sketchup::Material) && Sketchup::Material.const_defined?(name, false)
+
+          Sketchup::Material.const_get(name, false)
         end
 
         def read_material_value(material, key)

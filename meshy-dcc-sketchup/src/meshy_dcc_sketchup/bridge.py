@@ -23,7 +23,15 @@ STATUS_TIMEOUT_SECS = 8.0
 
 
 class BridgeError(RuntimeError):
-    """Raised when the SketchUp host bridge rejects or cannot complete a call."""
+    """Raised when the SketchUp host bridge rejects or cannot complete a call.
+
+    ``code`` is the host's error code when SketchUp answered with one (for
+    example ``unsaved_changes``), and ``None`` when the bridge itself failed.
+    """
+
+    def __init__(self, message: str, code: Optional[str] = None):
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -59,7 +67,9 @@ class BridgeConfig:
         if not self.token:
             raise BridgeError("MESHY_DCC_SKETCHUP_BRIDGE_TOKEN is required")
         if not 0 < self.timeout <= 3600:
-            raise BridgeError("MESHY_DCC_SKETCHUP_BRIDGE_TIMEOUT must be between 0 and 3600 seconds")
+            raise BridgeError(
+                "MESHY_DCC_SKETCHUP_BRIDGE_TIMEOUT must be between 0 and 3600 seconds"
+            )
 
 
 class SketchupBridge:
@@ -159,7 +169,7 @@ class SketchupBridge:
                     payload = error.get("data")
                     if isinstance(payload, dict):
                         raise WriteVerificationError.from_payload(payload)
-                raise BridgeError(f"{code}: {message}")
+                raise BridgeError(f"{code}: {message}", code=code)
             raise BridgeError(str(error))
         if "result" not in envelope:
             raise BridgeError("SketchUp bridge response is missing result")

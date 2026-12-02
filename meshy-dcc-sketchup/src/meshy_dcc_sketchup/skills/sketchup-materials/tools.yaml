@@ -1,6 +1,6 @@
 tools:
   - name: list_materials
-    description: List materials with display names, RGB colors, alpha, and texture paths.
+    description: List materials with display names, RGB colors, alpha, texture paths, and SketchUp 2025+ PBR channels.
     source_file: scripts/list_materials.py
     input_schema: {type: object, properties: {}, additionalProperties: false}
     output_schema: {type: object}
@@ -11,7 +11,9 @@ tools:
     annotations: {read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false, deferred_hint: false}
 
   - name: create_material
-    description: Create a named material with optional RGB color, alpha, and texture image.
+    description: >-
+      Create a named material with optional RGB color, alpha, texture image, and SketchUp 2025+ PBR
+      metallic, roughness, normal, and ambient occlusion values or maps; older SketchUp refuses PBR values.
     source_file: scripts/create_material.py
     input_schema:
       type: object
@@ -25,6 +27,15 @@ tools:
           items: {type: integer, minimum: 0, maximum: 255}
         alpha: {type: number, minimum: 0, maximum: 1}
         texture_path: {type: string, minLength: 1}
+        metallic_factor: {type: number, minimum: 0, maximum: 1, description: "SketchUp 2025+ PBR; enables metalness"}
+        metallic_texture_path: {type: string, minLength: 1, description: "Absolute image path; SketchUp 2025+ PBR"}
+        roughness_factor: {type: number, minimum: 0, maximum: 1, description: "SketchUp 2025+ PBR; enables roughness"}
+        roughness_texture_path: {type: string, minLength: 1, description: "Absolute image path; SketchUp 2025+ PBR"}
+        normal_scale: {type: number, minimum: 0, maximum: 10, description: "SketchUp 2025+ PBR; enables the normal map"}
+        normal_texture_path: {type: string, minLength: 1, description: "Absolute image path; SketchUp 2025+ PBR"}
+        normal_style: {type: string, enum: [opengl, directx], description: "Normal map convention; SketchUp 2025+ PBR"}
+        ao_strength: {type: number, minimum: 0, maximum: 1, description: "SketchUp 2025+ PBR; enables ambient occlusion"}
+        ao_texture_path: {type: string, minLength: 1, description: "Absolute image path; SketchUp 2025+ PBR"}
       additionalProperties: false
     output_schema: {type: object}
     execution: sync
@@ -35,9 +46,13 @@ tools:
     call_examples:
       - arguments: {name: DCC_Red, color: [214, 52, 71], alpha: 1.0}
         note: Create an opaque red validation material
+      - arguments: {name: Brushed_Steel, metallic_factor: 1.0, roughness_factor: 0.35}
+        note: Create a SketchUp 2025+ PBR metal
 
   - name: update_material
-    description: Update a material name, color, alpha, or texture without arbitrary property access.
+    description: >-
+      Update a material name, color, alpha, texture, or SketchUp 2025+ PBR values and maps without
+      arbitrary property access.
     source_file: scripts/update_material.py
     input_schema:
       type: object
@@ -53,6 +68,15 @@ tools:
         alpha: {type: number, minimum: 0, maximum: 1}
         texture_path: {type: string, minLength: 1}
         clear_texture: {type: boolean, default: false}
+        metallic_factor: {type: number, minimum: 0, maximum: 1, description: "SketchUp 2025+ PBR; enables metalness"}
+        metallic_texture_path: {type: string, minLength: 1, description: "Absolute image path; SketchUp 2025+ PBR"}
+        roughness_factor: {type: number, minimum: 0, maximum: 1, description: "SketchUp 2025+ PBR; enables roughness"}
+        roughness_texture_path: {type: string, minLength: 1, description: "Absolute image path; SketchUp 2025+ PBR"}
+        normal_scale: {type: number, minimum: 0, maximum: 10, description: "SketchUp 2025+ PBR; enables the normal map"}
+        normal_texture_path: {type: string, minLength: 1, description: "Absolute image path; SketchUp 2025+ PBR"}
+        normal_style: {type: string, enum: [opengl, directx], description: "Normal map convention; SketchUp 2025+ PBR"}
+        ao_strength: {type: number, minimum: 0, maximum: 1, description: "SketchUp 2025+ PBR; enables ambient occlusion"}
+        ao_texture_path: {type: string, minLength: 1, description: "Absolute image path; SketchUp 2025+ PBR"}
       additionalProperties: false
     output_schema: {type: object}
     execution: sync

@@ -2,17 +2,42 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
-from meshy_dcc_core.skill import skill_entry, skill_success
+from meshy_dcc_core.skill import skill_entry, skill_error, skill_success
 
 from .bridge import get_bridge
 from .compat import classify_host, load_matrix
-from .write_contract import MUTATING, WriteVerificationError, classify, require_verification
+from .write_contract import (
+    LIFECYCLE,
+    MUTATING,
+    ToolClassificationError,
+    WriteVerificationError,
+    classify,
+    require_verification,
+)
+
+Prepare = Callable[[dict[str, Any]], dict[str, Any]]
 
 
-def bridge_main(method: str, message: str) -> Callable[..., dict[str, Any]]:
+class ToolInputError(ValueError):
+    """A tool argument the sidecar refuses before SketchUp sees it."""
+
+    def __init__(self, error: str, message: str, solutions: tuple = (), **context: Any):
+        super().__init__(message)
+        self.error = error
+        self.message = message
+        self.solutions = list(solutions)
+        self.context = context
+
+
+def bridge_main(
+    method: str, message: str, prepare: Optional[Prepare] = None
+) -> Callable[..., dict[str, Any]]:
     """Create a decorated tool entry point for one bounded host command.
+
+    ``prepare`` checks and rewrites the arguments on the sidecar before the
+    call; a :class:`ToolInputError` it raises becomes the tool's error result.
 
     For a mutating method the returned entry point enforces the post-write
     read-back contract: the Ruby side performs the read-back and returns the
@@ -25,9 +50,18 @@ def bridge_main(method: str, message: str) -> Callable[..., dict[str, Any]]:
     # without a read-back decision fails every skill that touches it rather
     # than silently skipping the contract.
     kind = classify(method)
+    if kind == LIFECYCLE:
+        raise ToolClassificationError("%s is a host lifecycle call, not a skill tool" % method)
 
     @skill_entry
     def main(**kwargs: Any) -> dict[str, Any]:
+        if prepare is not None:
+            try:
+                kwargs = prepare(dict(kwargs))
+            except ToolInputError as exc:
+                return skill_error(
+                    exc.message, exc.error, possible_solutions=exc.solutions or None, **exc.context
+                )
         bridge = get_bridge()
         try:
             result = bridge.call(method, **kwargs)

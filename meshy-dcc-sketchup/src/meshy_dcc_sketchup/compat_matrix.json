@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "host": "sketchup",
-  "matrix_version": "2026-09-30",
+  "matrix_version": "2026-12-02",
   "version_axis": "product_year",
   "notes": "Single source of truth for SketchUp host support. Read by meshy_dcc_sketchup.compat (host-side Python) and embedded verbatim in doctor/verify reports. A product year outside `supported_ranges` is rejected with an explicit error code; it is never silently downgraded to 'probably fine'. `version_axis` is `product_year`: SketchUp reports either '2026.0' or '26.0.575', and both normalise to product year 2026 (see compat.normalize_version).",
   "evidence_bound": {
     "level": "contract",
     "host_level": "none",
-    "reason": "The bridge is a Ruby extension loaded inside the SketchUp desktop application. GitHub-hosted runners cannot install or launch licensed SketchUp, so no host-level end-to-end evidence exists in CI.",
+    "reason": "The bridge is a Ruby extension loaded inside the licensed SketchUp desktop application. This release has not been run against a real SketchUp yet, so no host-level end-to-end evidence exists.",
     "what_contract_evidence_proves": "The Ruby command layer honours its contract: bounded command map, parameter validation, typed coercion, single undo operation per mutation, and post-write read-back. Verified against a stubbed SketchUp API, not a real host.",
     "what_contract_evidence_does_not_prove": "That the commands were executed by a real SketchUp process, or that the SketchUp Ruby API on a given product year behaves as the stubs do. Contract green is not host green."
   },
@@ -16,11 +16,10 @@
     "SketchUp"
   ],
   "ruby_contract": {
-    "ci_ruby_versions": [
-      "2.7",
+    "contract_ruby_versions": [
       "3.2"
     ],
-    "note": "Ruby syntax check plus Ruby contract tests run on these versions in CI. The Ruby version embedded in a given SketchUp build is reported by the live host through diagnostics.ping ('ruby_version') and recorded by the doctor; it is observed, never assumed from this file."
+    "note": "The Ruby contract tests run on Ruby 3.2, the Ruby SketchUp 2025 and 2026 embed. The Ruby version embedded in a given SketchUp build is reported by the live host through diagnostics.ping ('ruby_version') and recorded by the doctor; it is observed, never assumed from this file."
   },
   "supported_ranges": [
     {
@@ -29,7 +28,7 @@
       "max_version": "2021.9999",
       "status": "supported",
       "evidence_level": "contract",
-      "evidence": "Ruby contract suite green on Ruby 2.7 and 3.2 against the stubbed SketchUp 2026 API surface; no host run. Declared supported because the entire API surface listed in `api_surface` predates the 2021 baseline."
+      "evidence": "Ruby contract suite green on Ruby 3.2 against the stubbed SketchUp 2026 API surface; no host run. Declared supported because the entire API surface listed in `api_surface` predates the 2021 baseline."
     },
     {
       "id": "2022",
@@ -61,7 +60,7 @@
       "max_version": "2025.9999",
       "status": "supported",
       "evidence_level": "contract",
-      "evidence": "Same contract suite; no host run. No API surface change declared against 2024."
+      "evidence": "Same contract suite; no host run. No API surface change declared against 2024. The PBR material API (Sketchup::Material metallic-roughness channels) is used when the probe finds it; the contract tests stub it."
     },
     {
       "id": "2026",
@@ -69,7 +68,7 @@
       "max_version": "2026.9999",
       "status": "supported",
       "evidence_level": "contract",
-      "evidence": "Same contract suite; no host run. The stubbed API surface in tests/ruby is pinned to SketchUp 2026, so this is the year whose API shape the contract tests actually mirror."
+      "evidence": "Same contract suite; no host run. The stubbed API surface in tests/ruby is pinned to SketchUp 2026, so this is the year whose API shape the contract tests actually mirror. The PBR material API (Sketchup::Material metallic-roughness channels) is used when the probe finds it; the contract tests stub it."
     }
   ],
   "api_surface": [
@@ -184,6 +183,247 @@
       "required": false,
       "role": "mutation",
       "note": "Guarded by respond_to? because the accessor is absent on older builds; a missing symbol is reported by the probe instead of failing the call."
+    },
+    {
+      "owner": "Sketchup::Model",
+      "symbol": "import",
+      "used_by": [
+        "model.import",
+        "meshy.import_model"
+      ],
+      "required": true,
+      "role": "mutation",
+      "note": "Called with an options hash carrying show_summary: false so the modal summary dialog never holds the UI timer; a host that rejects the hash gets the boolean form."
+    },
+    {
+      "owner": "Sketchup::DefinitionList",
+      "symbol": "import",
+      "used_by": [
+        "meshy.import_model"
+      ],
+      "required": false,
+      "role": "mutation",
+      "note": "SketchUp 2021.1+. Imports the Meshy model as a component definition without the interactive placement tool; without it, or without an importer for the format, meshy.import_model falls back to Model#import."
+    },
+    {
+      "owner": "Sketchup::Model",
+      "symbol": "select_tool",
+      "used_by": [
+        "meshy.import_model"
+      ],
+      "required": false,
+      "role": "mutation",
+      "note": "Ends the placement tool Model#import starts, so the imported model is placed only by meshy.import_model."
+    },
+    {
+      "owner": "Sketchup::Material",
+      "symbol": "workflow",
+      "used_by": [
+        "materials.create",
+        "materials.update",
+        "materials.list",
+        "meshy.import_model",
+        "meshy.inspect_model"
+      ],
+      "required": false,
+      "role": "read-back",
+      "note": "Reports the classic or metallic-roughness workflow.",
+      "feature": "pbr"
+    },
+    {
+      "owner": "Sketchup::Material",
+      "symbol": "metalness_enabled=",
+      "used_by": [
+        "materials.create",
+        "materials.update",
+        "materials.list",
+        "meshy.import_model",
+        "meshy.inspect_model"
+      ],
+      "required": false,
+      "role": "mutation",
+      "note": "SketchUp 2025+ PBR material API. Guarded by respond_to?; on an older host PBR values are refused and materials read as pbr.supported false.",
+      "feature": "pbr"
+    },
+    {
+      "owner": "Sketchup::Material",
+      "symbol": "metallic_factor=",
+      "used_by": [
+        "materials.create",
+        "materials.update",
+        "materials.list",
+        "meshy.import_model",
+        "meshy.inspect_model"
+      ],
+      "required": false,
+      "role": "mutation",
+      "note": "SketchUp 2025+ PBR material API. Guarded by respond_to?; on an older host PBR values are refused and materials read as pbr.supported false.",
+      "feature": "pbr"
+    },
+    {
+      "owner": "Sketchup::Material",
+      "symbol": "metallic_texture=",
+      "used_by": [
+        "materials.create",
+        "materials.update",
+        "materials.list",
+        "meshy.import_model",
+        "meshy.inspect_model"
+      ],
+      "required": false,
+      "role": "mutation",
+      "note": "SketchUp 2025+ PBR material API. Guarded by respond_to?; on an older host PBR values are refused and materials read as pbr.supported false.",
+      "feature": "pbr"
+    },
+    {
+      "owner": "Sketchup::Material",
+      "symbol": "roughness_enabled=",
+      "used_by": [
+        "materials.create",
+        "materials.update",
+        "materials.list",
+        "meshy.import_model",
+        "meshy.inspect_model"
+      ],
+      "required": false,
+      "role": "mutation",
+      "note": "SketchUp 2025+ PBR material API. Guarded by respond_to?; on an older host PBR values are refused and materials read as pbr.supported false.",
+      "feature": "pbr"
+    },
+    {
+      "owner": "Sketchup::Material",
+      "symbol": "roughness_factor=",
+      "used_by": [
+        "materials.create",
+        "materials.update",
+        "materials.list",
+        "meshy.import_model",
+        "meshy.inspect_model"
+      ],
+      "required": false,
+      "role": "mutation",
+      "note": "SketchUp 2025+ PBR material API. Guarded by respond_to?; on an older host PBR values are refused and materials read as pbr.supported false.",
+      "feature": "pbr"
+    },
+    {
+      "owner": "Sketchup::Material",
+      "symbol": "roughness_texture=",
+      "used_by": [
+        "materials.create",
+        "materials.update",
+        "materials.list",
+        "meshy.import_model",
+        "meshy.inspect_model"
+      ],
+      "required": false,
+      "role": "mutation",
+      "note": "SketchUp 2025+ PBR material API. Guarded by respond_to?; on an older host PBR values are refused and materials read as pbr.supported false.",
+      "feature": "pbr"
+    },
+    {
+      "owner": "Sketchup::Material",
+      "symbol": "normal_enabled=",
+      "used_by": [
+        "materials.create",
+        "materials.update",
+        "materials.list",
+        "meshy.import_model",
+        "meshy.inspect_model"
+      ],
+      "required": false,
+      "role": "mutation",
+      "note": "SketchUp 2025+ PBR material API. Guarded by respond_to?; on an older host PBR values are refused and materials read as pbr.supported false.",
+      "feature": "pbr"
+    },
+    {
+      "owner": "Sketchup::Material",
+      "symbol": "normal_scale=",
+      "used_by": [
+        "materials.create",
+        "materials.update",
+        "materials.list",
+        "meshy.import_model",
+        "meshy.inspect_model"
+      ],
+      "required": false,
+      "role": "mutation",
+      "note": "SketchUp 2025+ PBR material API. Guarded by respond_to?; on an older host PBR values are refused and materials read as pbr.supported false.",
+      "feature": "pbr"
+    },
+    {
+      "owner": "Sketchup::Material",
+      "symbol": "normal_style=",
+      "used_by": [
+        "materials.create",
+        "materials.update",
+        "materials.list",
+        "meshy.import_model",
+        "meshy.inspect_model"
+      ],
+      "required": false,
+      "role": "mutation",
+      "note": "SketchUp 2025+ PBR material API. Guarded by respond_to?; on an older host PBR values are refused and materials read as pbr.supported false.",
+      "feature": "pbr"
+    },
+    {
+      "owner": "Sketchup::Material",
+      "symbol": "normal_texture=",
+      "used_by": [
+        "materials.create",
+        "materials.update",
+        "materials.list",
+        "meshy.import_model",
+        "meshy.inspect_model"
+      ],
+      "required": false,
+      "role": "mutation",
+      "note": "SketchUp 2025+ PBR material API. Guarded by respond_to?; on an older host PBR values are refused and materials read as pbr.supported false.",
+      "feature": "pbr"
+    },
+    {
+      "owner": "Sketchup::Material",
+      "symbol": "ao_enabled=",
+      "used_by": [
+        "materials.create",
+        "materials.update",
+        "materials.list",
+        "meshy.import_model",
+        "meshy.inspect_model"
+      ],
+      "required": false,
+      "role": "mutation",
+      "note": "SketchUp 2025+ PBR material API. Guarded by respond_to?; on an older host PBR values are refused and materials read as pbr.supported false.",
+      "feature": "pbr"
+    },
+    {
+      "owner": "Sketchup::Material",
+      "symbol": "ao_strength=",
+      "used_by": [
+        "materials.create",
+        "materials.update",
+        "materials.list",
+        "meshy.import_model",
+        "meshy.inspect_model"
+      ],
+      "required": false,
+      "role": "mutation",
+      "note": "SketchUp 2025+ PBR material API. Guarded by respond_to?; on an older host PBR values are refused and materials read as pbr.supported false.",
+      "feature": "pbr"
+    },
+    {
+      "owner": "Sketchup::Material",
+      "symbol": "ao_texture=",
+      "used_by": [
+        "materials.create",
+        "materials.update",
+        "materials.list",
+        "meshy.import_model",
+        "meshy.inspect_model"
+      ],
+      "required": false,
+      "role": "mutation",
+      "note": "SketchUp 2025+ PBR material API. Guarded by respond_to?; on an older host PBR values are refused and materials read as pbr.supported false.",
+      "feature": "pbr"
     }
   ],
   "breaking_changes": [

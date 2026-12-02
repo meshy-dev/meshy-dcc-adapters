@@ -46,8 +46,18 @@ EXTENSION_DIRECTORY = "meshy_dcc_sketchup"
 REGISTRATION_FILENAME = "meshy_dcc_sketchup.rb"
 MIN_SKETCHUP_VERSION = 2021
 MIN_CORE_VERSION = "0.2.0"
-RECEIPT_RELATIVE_PATH = Path(".meshy-dcc") / "receipts" / "sketchup.json"
-BOOTSTRAP_ERRORS_RELATIVE_PATH = Path(".meshy-dcc") / "logs" / "sketchup-bootstrap-errors.jsonl"
+STATE_DIRECTORY = ".meshy-dcc"
+RECEIPT_RELATIVE_PATH = Path(STATE_DIRECTORY) / "receipts" / "sketchup.json"
+BOOTSTRAP_ERRORS_RELATIVE_PATH = Path(STATE_DIRECTORY) / "logs" / "sketchup-bootstrap-errors.jsonl"
+# How SketchUp starts a packaged sidecar: the interpreter and its arguments,
+# read by sketchup_plugin/runtime.rb before server_path.txt.
+SERVER_ARGV_FILENAME = "server_argv.json"
+SIDECAR_MODULE = "meshy_dcc_sketchup"
+# `package`: installed from the release package with --sidecar; the package's
+# own interpreter runs the sidecar. `environment`: a Python environment that
+# pip-installed the adapter (development).
+INSTALL_MODE_PACKAGE = "package"
+INSTALL_MODE_ENVIRONMENT = "environment"
 EXIT_OK = INSTALL_EXIT_OK
 EXIT_PREFLIGHT = INSTALL_EXIT_PREFLIGHT
 EXIT_ACQUIRE = INSTALL_EXIT_ACQUIRE
@@ -284,7 +294,9 @@ def _resolve_python(value: Optional[Path]) -> Path:
     configured = value
     if configured is None and os.environ.get("MESHY_DCC_INSTALL_PYTHON"):
         configured = Path(os.environ["MESHY_DCC_INSTALL_PYTHON"])
-    python = (configured or Path(sys.executable)).expanduser().resolve()
+    # absolute(), not resolve(): a venv interpreter is a link to the base
+    # interpreter, and resolving it would leave the venv's packages behind.
+    python = (configured or Path(sys.executable)).expanduser().absolute()
     if not python.is_file():
         raise InstallFailure(EXIT_PREFLIGHT, "python", f"Python interpreter not found: {python}")
     return python
@@ -551,6 +563,151 @@ def _target_server_executable(environment: dict[str, Any]) -> Path:
     return executable
 
 
+def _launch_argv(python: Path) -> list[str]:
+    """The command SketchUp runs for a packaged sidecar (before ``serve ...``).
+
+    The interpreter is started directly, never through the ``.cmd`` launcher,
+    which Windows would hand to cmd.exe with a console window and its own
+    quoting. On Windows the console-less ``pythonw.exe`` is preferred.
+    """
+    program = python
+    if sys.platform == "win32":
+        windowless = python.with_name("pythonw.exe")
+        if windowless.is_file():
+            program = windowless
+    return [str(program), "-I", "-m", SIDECAR_MODULE]
+
+
+def _packaged_environment(python: Path) -> dict[str, Any]:
+    """Import the adapter and core in the package interpreter (isolated) and identify them."""
+    code = """
+import json
+import sys
+import meshy_dcc_core as c
+import meshy_dcc_sketchup as p
+import meshy_dcc_sketchup.server as s
+print(json.dumps({
+    "python": sys.executable,
+    "core_version": c.__version__,
+    "module_version": p.__version__,
+    "module_file": p.__file__,
+    "server_file": s.__file__,
+}))
+""".strip()
+    completed = _run_bounded_command([str(python), "-I", "-c", code], timeout=15)
+    if not completed.get("success") or completed.get("truncated"):
+        error_lines = str(completed.get("stderr") or "").strip().splitlines()
+        reason = (
+            error_lines[-1]
+            if error_lines
+            else "the package interpreter could not import the adapter"
+        )
+        raise InstallFailure(EXIT_PREFLIGHT, "python", reason)
+    try:
+        environment = json.loads(str(completed.get("stdout") or "").strip())
+    except json.JSONDecodeError as exc:
+        raise InstallFailure(
+            EXIT_PREFLIGHT, "python", "the package interpreter returned invalid metadata"
+        ) from exc
+    if not isinstance(environment, dict):
+        raise InstallFailure(
+            EXIT_PREFLIGHT, "python", "the package interpreter returned invalid metadata"
+        )
+    core = _version_tuple(environment.get("core_version"))
+    floor = _version_tuple(MIN_CORE_VERSION)
+    if core is None or floor is None or core < floor:
+        raise InstallFailure(
+            EXIT_PREFLIGHT,
+            "core",
+            f"meshy-dcc-core {environment.get('core_version')} is unsupported; "
+            f"version {MIN_CORE_VERSION} or newer is required",
+        )
+    module_file = Path(str(environment.get("module_file") or "")).resolve()
+    server_file = Path(str(environment.get("server_file") or "")).resolve()
+    if (
+        environment.get("module_version") != __version__
+        or module_file.name != "__init__.py"
+        or server_file.name != "server.py"
+        or module_file.parent != server_file.parent
+        or module_file.parent.name != "meshy_dcc_sketchup"
+    ):
+        raise InstallFailure(
+            EXIT_PREFLIGHT,
+            "python",
+            f"the package interpreter has meshy-dcc-sketchup {environment.get('module_version')}; "
+            f"this installer is {__version__}",
+        )
+    environment["adapter_version"] = environment["module_version"]
+    environment["distribution_identity"] = {
+        "distribution": "meshy-dcc-sketchup",
+        "distribution_version": str(environment["module_version"]),
+        "module_file": str(module_file),
+        "server_file": str(server_file),
+        "association": INSTALL_MODE_PACKAGE,
+    }
+    return environment
+
+
+def _package_sidecar(value: Path) -> Path:
+    """Check the package launcher given with --sidecar: present, bounded, this version."""
+    sidecar = value.expanduser().absolute()
+    if not sidecar.is_file():
+        raise InstallFailure(
+            EXIT_PREFLIGHT,
+            "sidecar",
+            f"sidecar launcher not found: {sidecar}; pass --sidecar with the launcher of the "
+            "package to install",
+        )
+    _sidecar_manifest(sidecar)
+    probe = _run_bounded_command([str(sidecar), "--version"])
+    version = str(probe.get("stdout") or "").strip()
+    if not probe.get("success") or probe.get("truncated") or version != __version__:
+        raise InstallFailure(
+            EXIT_PREFLIGHT,
+            "sidecar",
+            f"sidecar launcher reports {version or 'no version'}; this installer is {__version__}",
+        )
+    return sidecar
+
+
+def _packaged_import_check(python: Path, expected_identity: object) -> dict[str, Any]:
+    try:
+        environment = _packaged_environment(python)
+    except InstallFailure as exc:
+        return {"success": False, "reason": exc.reason}
+    identity = environment["distribution_identity"]
+    if not isinstance(expected_identity, dict) or identity != expected_identity:
+        return {
+            "success": False,
+            "version": environment.get("module_version"),
+            "expected_version": __version__,
+            "distribution": identity,
+            "reason": "the package interpreter's adapter differs from the install receipt",
+        }
+    return {
+        "success": True,
+        "importable": True,
+        "version": environment["module_version"],
+        "distribution": identity,
+    }
+
+
+def _read_server_argv(target: Path) -> Optional[list[str]]:
+    path = target / SERVER_ARGV_FILENAME
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    argv = payload.get("argv") if isinstance(payload, dict) else None
+    if (
+        not isinstance(argv, list)
+        or not argv
+        or not all(isinstance(item, str) and item for item in argv)
+    ):
+        return None
+    return argv
+
+
 def _files_manifest(root: Path) -> list[dict[str, Any]]:
     result = []
     for path in sorted(item for item in root.rglob("*") if item.is_file()):
@@ -634,6 +791,10 @@ def _installation_state(
         return "repair"
     except InstallFailure:
         return "repair"
+    if receipt.get("install_mode") == INSTALL_MODE_PACKAGE:
+        argv = _read_server_argv(target)
+        if argv is None or argv != receipt.get("server_argv") or not Path(argv[0]).is_file():
+            return "repair"
     if (
         not configured_server
         or not Path(configured_server).is_file()
@@ -673,6 +834,7 @@ def _resolve_explicit_host_path(value: Path) -> Path:
     if host.is_dir():
         choices = (
             host / "SketchUp.exe",
+            host / "SketchUp" / "SketchUp.exe",
             host / "Contents" / "MacOS" / "SketchUp",
             host / "SketchUp.app" / "Contents" / "MacOS" / "SketchUp",
         )
@@ -862,11 +1024,13 @@ def _macos_bundle_version(host: Path) -> str:
 def _discover_host_for_version(version: int) -> Optional[Path]:
     candidates = []
     if sys.platform == "win32":
+        # SketchUp installs as `SketchUp <year>/SketchUp/SketchUp.exe` on current
+        # releases and as `SketchUp <year>/SketchUp.exe` on older ones.
         for variable in ("ProgramFiles", "ProgramFiles(x86)"):
             if os.environ.get(variable):
-                candidates.append(
-                    Path(os.environ[variable]) / "SketchUp" / f"SketchUp {version}" / "SketchUp.exe"
-                )
+                folder = Path(os.environ[variable]) / "SketchUp" / f"SketchUp {version}"
+                candidates.append(folder / "SketchUp" / "SketchUp.exe")
+                candidates.append(folder / "SketchUp.exe")
     elif sys.platform == "darwin":
         candidates.append(
             Path("/Applications")
@@ -937,6 +1101,7 @@ def plan(
     dcc_path: Optional[Path],
     instance_id: Optional[str] = None,
     host_pid: Optional[int] = None,
+    sidecar_value: Optional[Path] = None,
 ) -> dict[str, Any]:
     plugins_dir, host_path = _resolve_host_and_plugins(plugins_value, dcc_path)
     writable_root = plugins_dir if plugins_dir.exists() else plugins_dir.parent
@@ -945,6 +1110,28 @@ def plan(
             EXIT_PREFLIGHT,
             "permissions",
             f"SketchUp profile is not writable: {writable_root}",
+        )
+    receipt = _read_receipt(plugins_dir)
+    package_receipt = receipt is not None and receipt.get("install_mode") == INSTALL_MODE_PACKAGE
+    if (
+        package_receipt
+        and sidecar_value is None
+        and python_value is None
+        and verb in {"install", "upgrade"}
+    ):
+        # Repair or upgrade a package install with the launcher it was installed from;
+        # --python switches to a development environment instead.
+        sidecar_value = Path(str(receipt.get("server_path") or ""))
+    if sidecar_value is not None or (verb in {"status", "verify", "uninstall"} and package_receipt):
+        return _package_plan(
+            verb,
+            plugins_dir,
+            host_path,
+            python_value,
+            sidecar_value,
+            receipt,
+            instance_id,
+            host_pid,
         )
     python = _resolve_python(python_value)
     environment = _target_environment(python)
@@ -975,21 +1162,119 @@ def plan(
     server_manifest = _sidecar_manifest(server)
     source_digest = _source_digest()
     state = _installation_state(plugins_dir, source_digest, server, python)
+    return _plan_report(
+        verb,
+        plugins_dir,
+        host_path,
+        python=python,
+        core_version=environment["core_version"],
+        target_adapter_version=environment["adapter_version"],
+        python_distribution=environment["distribution_identity"],
+        server=server,
+        server_manifest=server_manifest,
+        server_argv=None,
+        mode=INSTALL_MODE_ENVIRONMENT,
+        state=state,
+        instance_id=instance_id,
+        host_pid=host_pid,
+    )
+
+
+def _package_plan(
+    verb: str,
+    plugins_dir: Path,
+    host_path: Optional[Path],
+    python_value: Optional[Path],
+    sidecar_value: Optional[Path],
+    receipt: Optional[dict[str, Any]],
+    instance_id: Optional[str],
+    host_pid: Optional[int],
+) -> dict[str, Any]:
+    """Plan for the release package: the package's interpreter runs the sidecar.
+
+    install/upgrade check the given launcher and interpreter now. status,
+    verify and uninstall work from the receipt and probe nothing here, so a
+    package that moved or was deleted still shows as ``repair`` and still
+    uninstalls; verify checks the files and the interpreter itself.
+    """
+    if verb in {"install", "upgrade"}:
+        python = _resolve_python(python_value)
+        server = _package_sidecar(sidecar_value)
+        environment = _packaged_environment(python)
+        server_argv = _launch_argv(python)
+        server_manifest = _sidecar_manifest(server)
+        core_version = environment["core_version"]
+        distribution = environment["distribution_identity"]
+    else:
+        receipt = receipt or {}
+        if python_value is not None:
+            python = python_value.expanduser().absolute()
+        else:
+            python = Path(str(receipt.get("python") or sys.executable))
+        if sidecar_value is not None:
+            server = sidecar_value.expanduser().absolute()
+        else:
+            server = Path(str(receipt.get("server_path") or ""))
+        server_argv = receipt.get("server_argv")
+        try:
+            server_manifest = _sidecar_manifest(server) if server.is_file() else None
+        except InstallFailure:
+            server_manifest = None
+        core_version = str(receipt.get("core_version") or running_core_version or "unknown")
+        distribution = receipt.get("python_distribution")
+    state = _installation_state(plugins_dir, _source_digest(), server, python)
+    return _plan_report(
+        verb,
+        plugins_dir,
+        host_path,
+        python=python,
+        core_version=core_version,
+        target_adapter_version=__version__,
+        python_distribution=distribution,
+        server=server,
+        server_manifest=server_manifest,
+        server_argv=server_argv,
+        mode=INSTALL_MODE_PACKAGE,
+        state=state,
+        instance_id=instance_id,
+        host_pid=host_pid,
+    )
+
+
+def _plan_report(
+    verb: str,
+    plugins_dir: Path,
+    host_path: Optional[Path],
+    *,
+    python: Path,
+    core_version: str,
+    target_adapter_version: str,
+    python_distribution: Any,
+    server: Path,
+    server_manifest: Optional[dict[str, Any]],
+    server_argv: Optional[list[str]],
+    mode: str,
+    state: str,
+    instance_id: Optional[str],
+    host_pid: Optional[int],
+) -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
         "status": "planned",
         "dcc_type": "sketchup",
         "verb": verb,
         "adapter_version": __version__,
-        "core_version": environment["core_version"],
-        "target_adapter_version": environment["adapter_version"],
+        "core_version": core_version,
+        "target_adapter_version": target_adapter_version,
         "sketchup_version": str(_plugin_dir_version(plugins_dir)),
         "dcc_path": str(host_path) if host_path else None,
         "plugins_dir": str(plugins_dir),
+        "install_mode": mode,
         "python": str(python),
-        "python_distribution": environment["distribution_identity"],
+        "python_distribution": python_distribution,
         "server_path": str(server),
         "server": server_manifest,
+        "server_argv": server_argv,
         "instance_id": instance_id,
         "host_pid": host_pid,
         "installation_state": state,
@@ -1023,6 +1308,17 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--dry-run", action="store_true")
         command.add_argument("--dcc-path", type=Path)
         command.add_argument("--python", type=Path)
+        command.add_argument(
+            "--sidecar",
+            type=Path,
+            help="Launcher of the release package; its interpreter runs the sidecar.",
+        )
+        if verb in {"install", "upgrade"}:
+            command.add_argument(
+                "--files-only",
+                action="store_true",
+                help="Succeed once the installed files check out; start-instance checks readiness.",
+            )
         command.add_argument("--plugins-dir", type=Path, help=argparse.SUPPRESS)
         command.add_argument("--ready-timeout", type=float, default=0.0, help=argparse.SUPPRESS)
         command.add_argument("--instance-id", help=argparse.SUPPRESS)
@@ -1065,13 +1361,16 @@ def run(argv: Sequence[str]) -> tuple[dict[str, Any], int, bool]:
             args.dcc_path,
             args.instance_id,
             args.host_pid,
+            args.sidecar,
         )
         if args.dry_run or (mutating and not args.yes):
             return report, EXIT_OK, args.as_json
         if args.verb in {"install", "upgrade"}:
             if args.verb == "upgrade" and report["installation_state"] == "fresh":
                 raise InstallFailure(EXIT_PREFLIGHT, "upgrade", "nothing is installed; use install")
-            report, code = _execute_install(report, max(0.0, args.ready_timeout))
+            report, code = _execute_install(
+                report, max(0.0, args.ready_timeout), files_only=getattr(args, "files_only", False)
+            )
         elif args.verb == "uninstall":
             report, code = _execute_uninstall(report)
         elif args.verb == "status":
@@ -1181,7 +1480,9 @@ def install_extension(
     return target
 
 
-def _stage_extension(root: Path, executable: Path) -> tuple[Path, Path, Path]:
+def _stage_extension(
+    root: Path, executable: Path, server_argv: Optional[list[str]] = None
+) -> tuple[Path, Path, Path]:
     source = Path(__file__).resolve().parent / "sketchup_plugin"
     staging_root = Path(tempfile.mkdtemp(prefix=".meshy-dcc-sketchup-stage-", dir=root))
     staged_target = staging_root / EXTENSION_DIRECTORY
@@ -1195,6 +1496,11 @@ def _stage_extension(root: Path, executable: Path) -> tuple[Path, Path, Path]:
         shutil.copy2(staged_target / "registration.rb", staged_registration)
         (staged_target / "registration.rb").unlink()
         (staged_target / "server_path.txt").write_text(str(executable), encoding="utf-8")
+        if server_argv:
+            (staged_target / SERVER_ARGV_FILENAME).write_text(
+                json.dumps({"schema_version": 1, "argv": server_argv}, indent=2) + "\n",
+                encoding="utf-8",
+            )
     except BaseException:
         safe_remove_tree(staging_root)
         raise
@@ -1406,8 +1712,10 @@ def _receipt_payload(report: dict[str, Any]) -> dict[str, Any]:
         "plugins_dir": str(plugins_dir),
         "python": report["python"],
         "python_distribution": report.get("python_distribution"),
+        "install_mode": report.get("install_mode", INSTALL_MODE_ENVIRONMENT),
         "server_path": report["server_path"],
         "server": report["server"],
+        "server_argv": report.get("server_argv"),
         "extension_path": str(target),
         "registration_path": str(registration),
         "source_digest": _source_digest(),
@@ -1433,8 +1741,31 @@ def _selector_arguments(report: dict[str, Any]) -> list[str]:
 
 def _next_steps(report: dict[str, Any]) -> list[dict[str, Any]]:
     selector = _selector_arguments(report)
-    python_args = ["--python", report["python"]]
     verification = report.get("verify") or {}
+    package = report.get("install_mode") == INSTALL_MODE_PACKAGE
+    if package:
+        launcher = report["server_path"]
+        command = [launcher]
+        repair = [
+            launcher,
+            "install",
+            *selector,
+            "--sidecar",
+            launcher,
+            "--files-only",
+            "--yes",
+            "--json",
+        ]
+        repair_description = (
+            "Reinstall the extension from the adapter package (meshy-dcc install does this)."
+        )
+        verify_args: list[str] = []
+    else:
+        command = ["meshy-dcc-sketchup"]
+        python_args = ["--python", report["python"]]
+        repair = [*command, "upgrade", *selector, *python_args, "--json", "--yes"]
+        repair_description = "Transactionally repair the extension and its sidecar binding."
+        verify_args = python_args
     steps = []
     if verification.get("failure_stage") in {
         "artifact",
@@ -1442,19 +1773,12 @@ def _next_steps(report: dict[str, Any]) -> list[dict[str, Any]]:
         "interpreter",
         "import",
         "bootstrap",
-    }:
+    } or report.get("installation_state") in {"partial", "repair", "upgrade"}:
         steps.append(
             {
                 "id": "repair-extension",
-                "description": "Transactionally repair the extension and its sidecar binding.",
-                "command": [
-                    "meshy-dcc-sketchup",
-                    "upgrade",
-                    *selector,
-                    *python_args,
-                    "--json",
-                    "--yes",
-                ],
+                "description": repair_description,
+                "command": repair,
                 "why": "Installed files or interpreter binding did not pass verification.",
             }
         )
@@ -1471,13 +1795,7 @@ def _next_steps(report: dict[str, Any]) -> list[dict[str, Any]]:
         {
             "id": "verify-ready",
             "description": "Verify receipt integrity, interpreter import, and live host readiness.",
-            "command": [
-                "meshy-dcc-sketchup",
-                "verify",
-                *selector,
-                *python_args,
-                "--json",
-            ],
+            "command": [*command, "verify", *selector, *verify_args, "--json"],
             "why": "Copied files are not usable until the live SketchUp probe succeeds.",
         }
     )
@@ -1507,6 +1825,7 @@ def _install_from_report(
     staging_root, staged_target, staged_registration = _stage_extension(
         plugins_dir,
         Path(report["server_path"]),
+        report.get("server_argv"),
     )
     try:
         return _commit_staged_extension(
@@ -1613,8 +1932,14 @@ def verify_install(
     *,
     instance_id: Optional[str] = None,
     host_pid: Optional[int] = None,
+    skip_readiness: bool = False,
 ) -> dict[str, Any]:
-    """Verify receipt integrity, interpreter import, bootstrap, and live host readiness."""
+    """Verify receipt integrity, interpreter import, bootstrap, and live host readiness.
+
+    ``skip_readiness`` (install --files-only) stops after the static checks and
+    reports readiness as skipped: ``directly_usable`` stays false, and no
+    failure stage is set when everything checked passed.
+    """
     target = plugins_dir / EXTENSION_DIRECTORY
     registration = plugins_dir / REGISTRATION_FILENAME
     receipt = _read_receipt(plugins_dir)
@@ -1645,13 +1970,20 @@ def verify_install(
             failure_reason="receipt paths do not match this SketchUp profile",
         )
         return result
+    package = receipt.get("install_mode") == INSTALL_MODE_PACKAGE
+    repair = (
+        "reinstall from the adapter package (meshy-dcc install, or the package launcher's "
+        "install --sidecar)"
+        if package
+        else "run upgrade --yes with the intended --python interpreter"
+    )
     receipt_python = Path(str(receipt.get("python", ""))).resolve()
     if receipt_python != python.resolve():
         result.update(
             failure_stage="interpreter",
             failure_reason=(
                 f"selected interpreter {python.resolve()} differs from receipt {receipt_python}; "
-                "run upgrade --yes with the intended --python interpreter"
+                f"{repair}"
             ),
         )
         return result
@@ -1668,7 +2000,7 @@ def verify_install(
     if not server_path_file.is_file():
         result.update(
             failure_stage="server_path",
-            failure_reason="server_path.txt is missing; run upgrade --yes to repair the extension",
+            failure_reason=f"server_path.txt is missing; {repair}",
         )
         return result
     configured_server = server_path_file.read_text(encoding="utf-8").strip()
@@ -1678,7 +2010,7 @@ def verify_install(
             failure_stage="server_path",
             failure_reason=(
                 f"server_path.txt points to a missing sidecar: {configured_server or '<empty>'}; "
-                "run upgrade --yes with the intended --python interpreter"
+                f"{repair}"
             ),
         )
         return result
@@ -1691,10 +2023,7 @@ def verify_install(
         }
         result.update(
             failure_stage="server_path",
-            failure_reason=(
-                "server_path.txt differs from the install receipt; "
-                "run upgrade --yes with the intended --python interpreter"
-            ),
+            failure_reason=(f"server_path.txt differs from the install receipt; {repair}"),
         )
         return result
     try:
@@ -1714,8 +2043,27 @@ def verify_install(
             failure_reason="installed sidecar bytes differ from the receipt; reinstall the package",
         )
         return result
+    if package:
+        argv = _read_server_argv(target)
+        if argv is None or argv != receipt.get("server_argv") or not Path(argv[0]).is_file():
+            result["server_path"] = {
+                "success": False,
+                "path": configured_server,
+                "server_argv": argv,
+            }
+            result.update(
+                failure_stage="server_path",
+                failure_reason=(
+                    f"{SERVER_ARGV_FILENAME} is missing, differs from the receipt, or names a "
+                    "missing interpreter; reinstall from the adapter package"
+                ),
+            )
+            return result
     executable_probe = _run_bounded_command([configured_server, "--version"])
-    module_probe = _run_bounded_command([str(python), "-m", "meshy_dcc_sketchup.server", "--version"])
+    # The package runs `-I -m meshy_dcc_sketchup` (server_argv.json); a
+    # development environment runs the console script, i.e. the server module.
+    module = ["-I", "-m", SIDECAR_MODULE] if package else ["-m", "meshy_dcc_sketchup.server"]
+    module_probe = _run_bounded_command([str(python), *module, "--version"])
     if (
         not executable_probe.get("success")
         or executable_probe.get("truncated")
@@ -1754,11 +2102,14 @@ def verify_install(
     if not artifact_ok:
         result.update(
             failure_stage="artifact",
-            failure_reason="installed extension files differ from the receipt; run upgrade --yes",
+            failure_reason=f"installed extension files differ from the receipt; {repair}",
         )
         return result
 
-    result["import"] = _python_import_check(python, receipt.get("python_distribution"))
+    if package:
+        result["import"] = _packaged_import_check(python, receipt.get("python_distribution"))
+    else:
+        result["import"] = _python_import_check(python, receipt.get("python_distribution"))
     if not result["import"].get("success"):
         result.update(
             failure_stage="import",
@@ -1779,6 +2130,9 @@ def verify_install(
         )
         return result
     result["bootstrap"] = {"success": True, "path": str(bootstrap_path)}
+    if skip_readiness:
+        result["readiness"] = {"success": False, "skipped": True}
+        return result
 
     readiness = wait_for_sidecar_ready(
         dcc_type="sketchup",
@@ -1976,7 +2330,9 @@ def _last_bootstrap_error(path: Path) -> Optional[dict[str, Any]]:
     return payload
 
 
-def _execute_install(report: dict[str, Any], timeout: float) -> tuple[dict[str, Any], int]:
+def _execute_install(
+    report: dict[str, Any], timeout: float, *, files_only: bool = False
+) -> tuple[dict[str, Any], int]:
     plugins_dir = Path(report["plugins_dir"])
     state = report["installation_state"]
     transaction: Optional[_CommittedInstall] = None
@@ -1994,16 +2350,24 @@ def _execute_install(report: dict[str, Any], timeout: float) -> tuple[dict[str, 
             timeout,
             instance_id=report.get("instance_id"),
             host_pid=report.get("host_pid"),
+            skip_readiness=files_only,
         )
     except BaseException:
         if transaction is not None:
             transaction.rollback()
             transaction.finalize()
         raise
-    if report["verify"]["directly_usable"]:
+    files_verified = files_only and report["verify"]["failure_stage"] is None
+    if report["verify"]["directly_usable"] or files_verified:
         if transaction is not None:
             transaction.finalize()
         report["status"] = "ok"
+        if files_verified:
+            # The files check out; the live probe belongs to start-instance.
+            report["steps"].append({"id": "verify", "status": "skipped"})
+            report["next_steps"] = [
+                step for step in _next_steps(report) if step["id"] != "repair-extension"
+            ]
         return report, EXIT_OK
     if transaction is not None:
         transaction.rollback()
@@ -2046,9 +2410,31 @@ def _execute_uninstall(report: dict[str, Any]) -> tuple[dict[str, Any], int]:
             ),
         )
     _transactional_uninstall(plugins_dir, receipt)
+    _remove_state_leftovers(plugins_dir)
     report["status"] = "ok"
     report["steps"][-1] = {"id": "uninstall", "status": "removed"}
     return report, EXIT_OK
+
+
+def _remove_state_leftovers(plugins_dir: Path) -> None:
+    """Remove the bootstrap log and the state folders this extension left empty.
+
+    Only the bootstrap log is deleted by name; a folder goes only when empty,
+    so another tool's files in ``.meshy-dcc`` stay. Nothing is touched when the
+    state folder, the log folder or the log is a link.
+    """
+    state = plugins_dir / STATE_DIRECTORY
+    log = plugins_dir / BOOTSTRAP_ERRORS_RELATIVE_PATH
+    if any(_is_link_or_junction(path) for path in (state, log.parent, log)):
+        return
+    log.unlink(missing_ok=True)
+    for folder in (
+        (plugins_dir / BOOTSTRAP_ERRORS_RELATIVE_PATH).parent,
+        (plugins_dir / RECEIPT_RELATIVE_PATH).parent,
+        state,
+    ):
+        if folder.is_dir() and not _is_link_or_junction(folder) and not any(folder.iterdir()):
+            folder.rmdir()
 
 
 def _commit_staged_extension(
@@ -2131,6 +2517,7 @@ def uninstall_extension(plugins_dir: Path) -> bool:
     if receipt is None:
         raise RuntimeError("refusing to remove an unreceipted SketchUp extension")
     _transactional_uninstall(root, receipt)
+    _remove_state_leftovers(root)
     return True
 
 

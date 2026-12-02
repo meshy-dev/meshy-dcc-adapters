@@ -6,15 +6,15 @@ default and uses stable exit codes: `0` success, `10` preflight, `20` acquire, `
 
 ## Requirements
 
-- SketchUp Desktop 2021 or newer on Windows or macOS.
-- Python 3.9 or newer containing `meshy-dcc-sketchup` and
-  `meshy-dcc-core>=0.2.0,<0.3.0`.
+- SketchUp Desktop 2021 or newer on Windows or macOS (PBR materials need 2025 or newer).
+- The release package, which brings CPython 3.11 with `meshy-dcc-sketchup` and
+  `meshy-dcc-core>=0.2.0,<0.3.0`; or, for development, a Python 3.9+ environment with both.
 - A versioned per-user SketchUp profile created by starting the selected SketchUp version once.
 
 SketchUp Desktop is supported on Windows and macOS. Linux is not a supported SketchUp host
 platform; on Linux only the installer plan, receipt, and package contracts are tested.
 Interpreter selection is `--python`, then `MESHY_DCC_INSTALL_PYTHON`, then the interpreter running
-the command.
+the command. A venv interpreter is used as given, not resolved to the interpreter it links to.
 
 ## Supported versions
 
@@ -88,7 +88,25 @@ readiness check remains the gate.
 
 ## Agent quick path
 
-Audit the adapter plan, then execute it non-interactively:
+`meshy-dcc install --dcc-type sketchup` extracts the release package and runs its launcher:
+
+```bash
+<package>/bin/meshy-dcc-sketchup-sidecar install --dcc-path /path/to/SketchUp \
+  --sidecar <package>/bin/meshy-dcc-sketchup-sidecar --files-only --yes --json
+```
+
+`--sidecar` names the package launcher. The installer checks that it reports this version and
+that the package interpreter imports the adapter, writes `server_path.txt` (the launcher) and
+`server_argv.json` (the interpreter and `-I -m meshy_dcc_sketchup`, `pythonw.exe` on
+Windows), and records `install_mode: "package"` in the receipt. SketchUp starts the sidecar from
+`server_argv.json`, so it never goes through the `.cmd` launcher. `--files-only` exits `0` once
+the installed files, the launcher, the interpreter import and the bootstrap log check out, and
+reports `verify.readiness.skipped`; `meshy-dcc start-instance` checks the live host. Without
+`--files-only` a missing live SketchUp rolls the install back and exits `40`. `status`, `verify`
+and `uninstall` follow the receipt and need no `--sidecar`; uninstall works even after the
+package folder was deleted.
+
+For a development environment, review the adapter plan, then execute it non-interactively:
 
 ```bash
 meshy-dcc-sketchup install --dcc-path /path/to/SketchUp --json --dry-run
@@ -113,8 +131,8 @@ receipt remain recoverable until the new receipt is durable. Re-running `install
 an already-current install and repairs partial state.
 
 The receipt is stored at `.meshy-dcc/receipts/sketchup.json` under the selected Plugins directory.
-It records file hashes, adapter/Core/host versions, the target interpreter, `server_path.txt`, and
-the exact host paths touched.
+It records file hashes, adapter/Core/host versions, the target interpreter, the install mode,
+`server_path.txt`, `server_argv.json`, and the exact host paths touched.
 
 ## Verify
 
@@ -147,17 +165,23 @@ meshy-dcc-sketchup uninstall --dcc-path /path/to/SketchUp --json --yes
 ```
 
 Uninstall consumes the receipt and removes only the recorded extension directory and registration
-file. It refuses to delete an unreceipted payload and is idempotent when all owned paths are absent.
-It never closes SketchUp or the user's model.
+file, then the receipt, the bootstrap log, and the `.meshy-dcc` folders it leaves empty. It
+refuses to delete an unreceipted payload and is idempotent when all owned paths are absent. It
+never closes SketchUp or the user's model.
 
 ## Troubleshooting
 
 - **Exit `10`, host/profile:** start the intended SketchUp version once, or pass its executable
-  with `--dcc-path`. The host and profile versions must match.
+  with `--dcc-path`. The host and profile versions must match. Windows installs are found under
+  both `SketchUp <year>/SketchUp/SketchUp.exe` and `SketchUp <year>/SketchUp.exe`.
+- **Exit `10`, sidecar:** the `--sidecar` launcher is missing or reports another version; run the
+  launcher of the package being installed.
 - **Exit `10`, interpreter/Core:** pass the Python environment containing this adapter and Core
   with `--python`; inspect the recorded interpreter and versions in the JSON plan.
-- **Exit `40`, stale `server_path.txt`:** the recorded environment moved or was recreated. Run
-  `meshy-dcc-sketchup upgrade --dcc-path /path/to/SketchUp --python /path/to/python --json --yes`.
+- **Exit `40`, stale `server_path.txt` or `server_argv.json`:** the recorded package or environment
+  moved or was recreated. Reinstall from the current package (`meshy-dcc install` does this), or
+  run `meshy-dcc-sketchup upgrade --dcc-path /path/to/SketchUp --python /path/to/python --json --yes`
+  for a development environment.
 - **Exit `40`, artifact/import:** run `status --json`, then use `upgrade --yes` to repair the exact
   selected profile.
 - **Exit `40`, readiness:** open SketchUp, let the extension start, inspect `meshy-dcc list`, and

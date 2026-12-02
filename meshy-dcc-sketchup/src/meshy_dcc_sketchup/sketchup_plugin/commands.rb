@@ -5,6 +5,17 @@ require_relative 'verification'
 
 module MeshyDcc
   module SketchupAdapter
+    # A command the host declined for a reason the caller can act on. The
+    # runtime forwards `code` as the bridge error code instead of host_error.
+    class HostRefusal < StandardError
+      attr_reader :code
+
+      def initialize(code, message)
+        @code = code
+        super(message)
+      end
+    end
+
     class Commands
       MAX_LIST_ITEMS = 500
       MAX_OPTION_KEYS = 64
@@ -12,7 +23,34 @@ module MeshyDcc
       ADAPTER_VERSION = '0.1.0'
       OPTION_KEY_PATTERN = /\A[a-z][a-z0-9_]{0,63}\z/.freeze
       PROBE_ENTRY_PATTERN = /\A[A-Z][A-Za-z0-9]*(?:::[A-Z][A-Za-z0-9]*)*[#.][A-Za-z_][A-Za-z0-9_]*[?!=]?\z/.freeze
-      IMPORT_EXTENSIONS = %w[.3ds .dae .dwg .dxf .ifc .kmz .obj .skp .stl].freeze
+      IMPORT_EXTENSIONS = %w[.3ds .dae .dwg .dxf .glb .ifc .kmz .skp .stl .usdz].freeze
+      MESHY_IMPORT_EXTENSIONS = %w[.glb .usdz].freeze
+      # Formats a Meshy model may come in that SketchUp cannot import itself.
+      IMPORT_FORMAT_HINTS = {
+        '.obj' => 'SketchUp has no built-in OBJ importer.',
+        '.fbx' => 'SketchUp has no built-in FBX importer.',
+        '.gltf' => 'SketchUp imports glTF only as a single binary .glb file.'
+      }.freeze
+      IMPORT_ROUTE = 'Download the model from Meshy as GLB or USDZ and import that file.'
+      TEXTURE_EXTENSIONS = %w[.bmp .jpg .jpeg .png .tif .tiff].freeze
+      # SketchUp 2025 metallic-roughness channels: the enable flag, the scalar
+      # and the texture accessor of each. Every call is guarded by respond_to?,
+      # so a pre-2025 host reads as `supported: false` instead of raising.
+      PBR_CHANNELS = {
+        'metallic' => { 'enabled' => 'metalness_enabled', 'factor' => 'metallic_factor', 'texture' => 'metallic_texture', 'max' => 1.0 },
+        'roughness' => { 'enabled' => 'roughness_enabled', 'factor' => 'roughness_factor', 'texture' => 'roughness_texture', 'max' => 1.0 },
+        'normal' => { 'enabled' => 'normal_enabled', 'factor' => 'normal_scale', 'texture' => 'normal_texture', 'max' => 10.0 },
+        'ao' => { 'enabled' => 'ao_enabled', 'factor' => 'ao_strength', 'texture' => 'ao_texture', 'max' => 1.0 }
+      }.freeze
+      PBR_TEXTURE_CHANNELS = (['basecolor'] + PBR_CHANNELS.keys).freeze
+      NORMAL_STYLES = { 'opengl' => :NORMAL_STYLE_OPENGL, 'directx' => :NORMAL_STYLE_DIRECTX }.freeze
+      MATERIAL_PBR_KEYS = (
+        PBR_CHANNELS.flat_map { |_channel, names| [names['factor'], "#{names['texture']}_path"] } + ['normal_style']
+      ).freeze
+      PBR_REQUIRED = 'PBR materials need SketchUp 2025 or newer; this SketchUp has no PBR material API'
+      MAX_INSPECT_NODES = 200_000
+      MAX_INSPECT_DEPTH = 32
+      QUIT_DELAY_SECS = 0.5
       EXPORT_EXTENSIONS = %w[.3ds .dae .dwg .dxf .fbx .glb .ifc .kmz .obj .pdf .usdz .wrl .xsi].freeze
       UNIT_FACTORS = {
         'inches' => 1.0,
@@ -32,6 +70,9 @@ module MeshyDcc
           'model.save_copy' => method(:save_copy),
           'model.validate' => method(:validate_model),
           'model.import' => method(:import_model),
+          'meshy.import_model' => method(:meshy_import_model),
+          'meshy.inspect_model' => method(:meshy_inspect_model),
+          'session.quit' => method(:quit_session),
           'model.export' => method(:export_model),
           'geometry.add_box' => method(:add_box),
           'geometry.add_cylinder' => method(:add_cylinder),
@@ -54,6 +95,7 @@ module MeshyDcc
           'tags.assign' => method(:assign_tag),
           'tags.remove' => method(:remove_tag)
         }.freeze
+        @last_import_ids = nil
       end
 
       def execute(command_name, params)
@@ -184,23 +226,134 @@ module MeshyDcc
 
       def import_model(params)
         require_keys(params, %w[path options], %w[path])
-        path = input_file(params['path'], 'path', IMPORT_EXTENSIONS)
-        options = symbol_keyed_options(params.fetch('options', {}), 'options')
-        before_count = model.entities.length
-        result = options.empty? ? model.import(path) : model.import(path, options)
-        raise "SketchUp import failed: #{path}" unless result
+        path = import_file(params['path'], IMPORT_EXTENSIONS)
+        options = import_options(params.fetch('options', {}))
+        before = import_snapshot
+        run_import(path, options)
 
         after_count = model.entities.length
+        added = import_diff(before)
         checks = []
         # Import must not remove geometry. A count increase is the expected
         # outcome but is not asserted, because a legitimate import can add
         # nothing to the root context (for example a file that imports entirely
         # into a definition). Losing entities, however, is never legitimate.
-        Verification.check_count_not_decreased!('model.import', checks, before_count, after_count)
+        Verification.check_count_not_decreased!('model.import', checks, before[:count], after_count)
         Verification.check!('model.import', checks, 'source_file_readable', true, File.file?(path))
         {
-          'path' => path, 'imported' => true, 'root_entity_count' => after_count
+          'path' => path, 'imported' => true, 'root_entity_count' => after_count,
+          'imported_entities' => added[:entities].first(MAX_LIST_ITEMS).map { |item| entity_summary(item) },
+          'imported_materials' => added[:materials].first(MAX_LIST_ITEMS).map { |item| material_summary(item) }
         }.merge(Verification.verified('model.import', checks))
+      end
+
+      # Import one Meshy GLB or USDZ, place what the importer left only as a
+      # definition, optionally bind PBR texture files, and read the result back.
+      # The importer runs its own undo step; placement and binding are one more
+      # each. DefinitionList#import (SketchUp 2021.1+) is preferred because it
+      # imports a component definition without the interactive placement tool
+      # that Model#import starts.
+      def meshy_import_model(params)
+        require_keys(params, %w[path pbr_textures material place], %w[path])
+        path = import_file(params['path'], MESHY_IMPORT_EXTENSIONS, 'Meshy import accepts .glb or .usdz')
+        textures = params.key?('pbr_textures') ? pbr_texture_files(params['pbr_textures']) : {}
+        material_name = params.key?('material') ? non_empty_string(params['material'], 'material') : nil
+        place = params.key?('place') ? boolean(params['place'], 'place') : true
+        pbr_channels = textures.keys - ['basecolor']
+        if pbr_channels.any? && !pbr_host?
+          raise ArgumentError, "#{PBR_REQUIRED}; pbr_textures #{pbr_channels.sort.join(', ')} cannot be bound"
+        end
+
+        before = import_snapshot
+        imported, route = import_definition(path, { show_summary: false })
+        added = import_diff(before)
+        if imported && !added[:definitions].include?(imported) && !added[:entities].include?(imported)
+          added[:definitions] << imported
+        end
+        checks = []
+        Verification.check!('meshy.import_model', checks, 'source_file_readable', true, File.file?(path))
+        Verification.check!(
+          'meshy.import_model', checks, 'imported_content_present', true,
+          added[:entities].any? || added[:definitions].any? || added[:materials].any?
+        )
+        roots = added[:entities]
+        unplaced = added[:definitions].select { |definition| definition.instances.empty? }
+        placed = []
+        # Placement commits on its own, so a texture binding that fails below
+        # never takes the placed model with it.
+        if place && roots.empty? && unplaced.any?
+          with_operation('Meshy DCC Place Imported Model') do
+            unplaced.each do |definition|
+              instance = model.entities.add_instance(definition, Geom::Transformation.new)
+              Verification.check_entity_present!('meshy.import_model', checks, model, persistent_id(instance))
+              placed << definition
+              roots << instance
+            end
+          end
+          unplaced = []
+        end
+        @last_import_ids = roots.map { |item| persistent_id(item) }
+        target = nil
+        bound = []
+        unless textures.empty?
+          with_operation('Meshy DCC Bind PBR Textures') do
+            target = pbr_target_material(material_name, added[:materials], roots, path)
+            bound = bind_pbr_textures(target, textures, checks)
+          end
+        end
+
+        Verification.check_count_not_decreased!('meshy.import_model', checks, before[:count], model.entities.length)
+        materials = import_diff(before)[:materials]
+        {
+          'path' => path,
+          'import_route' => route,
+          'imported_entities' => roots.first(MAX_LIST_ITEMS).map { |item| entity_summary(item) },
+          'imported_materials' => materials.first(MAX_LIST_ITEMS).map { |item| material_summary(item) },
+          'placed_definitions' => placed.map { |definition| definition.name.to_s },
+          'unplaced_definitions' => unplaced.map { |definition| definition.name.to_s },
+          'pbr_material' => target&.name&.to_s,
+          'pbr_bound' => bound.sort,
+          'readback' => inspect_entities(roots)
+        }.merge(Verification.verified('meshy.import_model', checks))
+      end
+
+      def meshy_inspect_model(params)
+        require_keys(params, %w[entity_ids])
+        ids = params.key?('entity_ids') ? entity_id_array(params['entity_ids']) : @last_import_ids
+        if ids.nil? || ids.empty?
+          raise ArgumentError, 'entity_ids is required until meshy.import_model has imported something in this session'
+        end
+
+        inspect_entities(ids.map { |id| entity(id) })
+      end
+
+      # The safe stop's quit. An unsaved model is refused unless the caller
+      # agreed to lose it; the quit itself runs from a one-shot timer so the
+      # reply leaves before SketchUp starts shutting down.
+      def quit_session(params)
+        require_keys(params, %w[discard_unsaved])
+        discard = params.key?('discard_unsaved') ? boolean(params['discard_unsaved'], 'discard_unsaved') : false
+        current = Sketchup.active_model
+        modified = current ? current.modified? == true : false
+        if modified && !discard
+          raise HostRefusal.new(
+            'unsaved_changes',
+            'The SketchUp model has unsaved changes. Save it, or stop with discard_unsaved once the user agrees to lose them.'
+          )
+        end
+
+        fired = false
+        timer = nil
+        timer = UI.start_timer(QUIT_DELAY_SECS, false) do
+          # A timer whose block opens a modal dialog can fire again; quit once.
+          next if fired
+
+          fired = true
+          UI.stop_timer(timer) if timer
+          current.close(true) if modified && discard && current.respond_to?(:close)
+          Sketchup.quit
+        end
+        { 'quitting' => true, 'modified' => modified, 'discard_unsaved' => discard }
       end
 
       def export_model(params)
@@ -414,21 +567,25 @@ module MeshyDcc
       end
 
       def create_material(params)
-        require_keys(params, %w[name color alpha texture_path], %w[name])
+        require_keys(params, %w[name color alpha texture_path] + MATERIAL_PBR_KEYS, %w[name])
         name = non_empty_string(params['name'], 'name')
         raise ArgumentError, "material already exists: #{name}" if find_material(name, false)
+
+        pbr = material_pbr_values(params)
 
         created = nil
         checks = []
         with_operation('Meshy DCC Create Material') do
           created = model.materials.add(name)
           apply_material_values(created, params)
+          apply_pbr_values(created, pbr)
           Verification.check_material!(
             'materials.create', checks, model, name, material_expectations(params)
           )
           if params.key?('texture_path')
             Verification.check_material_texture!('materials.create', checks, model, name)
           end
+          Verification.check_material_pbr!('materials.create', checks, created, pbr_expectations(pbr))
         end
         { 'material' => material_summary(created) }
           .merge(Verification.verified('materials.create', checks))
@@ -447,10 +604,11 @@ module MeshyDcc
       def update_material(params)
         require_keys(
           params,
-          %w[name new_name color alpha texture_path clear_texture],
+          %w[name new_name color alpha texture_path clear_texture] + MATERIAL_PBR_KEYS,
           %w[name]
         )
         material = find_material(params['name'])
+        pbr = material_pbr_values(params)
         expected_name = params.key?('new_name') ? non_empty_string(params['new_name'], 'new_name') : material.name.to_s
         checks = []
         with_operation('Meshy DCC Update Material') do
@@ -465,9 +623,11 @@ module MeshyDcc
             material.texture = nil
           end
           apply_material_values(material, params)
+          apply_pbr_values(material, pbr)
           Verification.check_material!(
             'materials.update', checks, model, expected_name, material_expectations(params)
           )
+          Verification.check_material_pbr!('materials.update', checks, material, pbr_expectations(pbr))
           if params.key?('clear_texture') && boolean(params['clear_texture'], 'clear_texture')
             Verification.check_material_texture!(
               'materials.update', checks, model, expected_name, false
@@ -642,6 +802,206 @@ module MeshyDcc
           .merge(Verification.verified('tags.remove', checks))
       end
 
+      def import_file(value, extensions, refusal = nil)
+        path = absolute_path(value, 'path')
+        extension = File.extname(path).downcase
+        if IMPORT_FORMAT_HINTS.key?(extension)
+          raise ArgumentError, "#{IMPORT_FORMAT_HINTS[extension]} #{IMPORT_ROUTE}"
+        end
+        unless extensions.include?(extension)
+          prefix = refusal || "path must use one of: #{extensions.sort.join(', ')}"
+          raise ArgumentError, "#{prefix}. #{IMPORT_ROUTE}"
+        end
+        raise ArgumentError, 'path must be an existing file' unless File.file?(path)
+
+        path
+      end
+
+      # The importer options always carry show_summary: false unless the caller
+      # set it, because the summary dialog is modal and would hold the UI timer
+      # that pumps the bridge.
+      def import_options(value)
+        options = symbol_keyed_options(value, 'options')
+        options[:show_summary] = false unless options.key?(:show_summary)
+        options
+      end
+
+      # SketchUp before 2018 took a boolean show_summary instead of a hash. Fall
+      # back only when that boolean is all the caller asked for.
+      def run_import(path, options)
+        result = begin
+          model.import(path, options)
+        rescue ArgumentError, TypeError
+          unless (options.keys - [:show_summary]).empty?
+            raise ArgumentError, 'this SketchUp does not accept importer options; import without options'
+          end
+
+          model.import(path, options.fetch(:show_summary, false) ? true : false)
+        end
+        raise "SketchUp import failed: #{path}" unless result
+
+        result
+      end
+
+      # [definition, 'definition'] from DefinitionList#import, or [nil, 'model']
+      # after Model#import when this SketchUp has no definition importer for the
+      # format. Model#import leaves its placement tool active; switching to the
+      # Select tool ends it so the model is placed only by this command.
+      def import_definition(path, options)
+        definitions = model.definitions
+        if definitions.respond_to?(:import)
+          begin
+            definition = definitions.import(path, options)
+            return [definition, 'definition'] if definition
+          rescue ArgumentError
+            nil # no definition importer for this format here
+          end
+        end
+        run_import(path, options)
+        model.select_tool(nil) if model.respond_to?(:select_tool)
+        [nil, 'model']
+      end
+
+      def import_snapshot
+        {
+          count: model.entities.length,
+          entities: model.entities.map { |item| persistent_id(item) },
+          materials: model.materials.map { |item| item.name.to_s },
+          definitions: model.definitions.map { |item| item.name.to_s }
+        }
+      end
+
+      def import_diff(before)
+        {
+          entities: model.entities.reject { |item| before[:entities].include?(persistent_id(item)) },
+          materials: model.materials.reject { |item| before[:materials].include?(item.name.to_s) },
+          definitions: model.definitions.reject do |item|
+            before[:definitions].include?(item.name.to_s) ||
+              (item.respond_to?(:group?) && item.group?) ||
+              (item.respond_to?(:image?) && item.image?)
+          end
+        }
+      end
+
+      def pbr_texture_files(value)
+        raise ArgumentError, 'pbr_textures must be an object' unless value.is_a?(Hash)
+
+        value.each_with_object({}) do |(channel, path), files|
+          unless PBR_TEXTURE_CHANNELS.include?(channel)
+            raise ArgumentError, "pbr_textures channel must be one of: #{PBR_TEXTURE_CHANNELS.join(', ')}"
+          end
+
+          files[channel] = input_file(path, "pbr_textures.#{channel}", TEXTURE_EXTENSIONS)
+        end
+      end
+
+      # The material pbr_textures go to. Raised errors say the model itself was
+      # imported (and placed), so a caller fixes the binding instead of importing again.
+      def pbr_target_material(name, imported, roots, path)
+        kept = 'the model was imported and stays in the model; pbr_textures were not bound'
+        if name
+          found = find_material(name, false)
+          raise ArgumentError, "#{kept}: material was not found: #{name}" unless found
+
+          return found
+        end
+        return imported.first if imported.length == 1
+
+        if imported.length > 1
+          names = imported.map { |item| item.name.to_s }.sort.join(', ')
+          raise ArgumentError,
+                "#{kept}: it brought several materials (#{names}); " \
+                'pass material to choose one, or use materials.update on the imported material'
+        end
+        if roots.empty?
+          raise ArgumentError,
+                "#{kept}: it brought no material and nothing was placed to bind one to; " \
+                'import with place: true, or pass material'
+        end
+
+        base = File.basename(path, File.extname(path))
+        created = model.materials.add("#{base} PBR")
+        roots.each { |item| item.material = created if item.respond_to?(:material=) }
+        created
+      end
+
+      def bind_pbr_textures(material, textures, checks)
+        tool = 'meshy.import_model'
+        if textures.key?('basecolor')
+          material.texture = textures['basecolor']
+          Verification.check!(tool, checks, 'material_texture', true, !material.texture.nil?)
+        end
+        channels = textures.reject { |channel, _path| channel == 'basecolor' }
+        values = channels.to_h { |channel, file| [channel, { 'texture' => file }] }
+        apply_pbr_values(material, values)
+        Verification.check_material_pbr!(tool, checks, material, pbr_expectations(values))
+        textures.keys
+      end
+
+      def inspect_entities(items)
+        materials = {}
+        totals = { faces: 0, edges: 0, truncated: false }
+        entries = items.map do |item|
+          stats = { faces: 0, edges: 0, instances: 0, nodes: 0, materials: {}, truncated: false }
+          walk_entity(item, 0, stats)
+          stats[:materials].each { |name, material| materials[name] ||= material }
+          totals[:faces] += stats[:faces]
+          totals[:edges] += stats[:edges]
+          totals[:truncated] ||= stats[:truncated]
+          entity_summary(item).merge(
+            'definition_name' => item.respond_to?(:definition) ? item.definition.name.to_s : nil,
+            'size' => size_summary(item),
+            'face_count' => stats[:faces],
+            'edge_count' => stats[:edges],
+            'nested_instance_count' => stats[:instances],
+            'material_names' => stats[:materials].keys.sort,
+            'truncated' => stats[:truncated]
+          )
+        end
+        {
+          'entities' => entries,
+          'materials' => materials.keys.sort.map { |name| material_summary(materials[name]) },
+          'face_count' => totals[:faces],
+          'edge_count' => totals[:edges],
+          'truncated' => totals[:truncated],
+          'complete' => totals[:faces].positive? && !totals[:truncated]
+        }
+      end
+
+      def walk_entity(item, depth, stats)
+        if stats[:nodes] >= MAX_INSPECT_NODES || depth > MAX_INSPECT_DEPTH
+          stats[:truncated] = true
+          return
+        end
+
+        stats[:nodes] += 1
+        note_material(stats, item.material) if item.respond_to?(:material)
+        case item.typename.to_s
+        when 'Face'
+          stats[:faces] += 1
+          note_material(stats, item.back_material) if item.respond_to?(:back_material)
+        when 'Edge'
+          stats[:edges] += 1
+        when 'Group'
+          stats[:instances] += 1 if depth.positive?
+          item.entities.each { |child| walk_entity(child, depth + 1, stats) }
+        when 'ComponentInstance'
+          stats[:instances] += 1 if depth.positive?
+          item.definition.entities.each { |child| walk_entity(child, depth + 1, stats) }
+        end
+      end
+
+      def note_material(stats, material)
+        stats[:materials][material.name.to_s] ||= material if material
+      end
+
+      def size_summary(item)
+        return nil unless item.respond_to?(:bounds)
+
+        bounds = item.bounds
+        { 'width' => bounds.width.to_f, 'height' => bounds.height.to_f, 'depth' => bounds.depth.to_f, 'unit' => 'inches' }
+      end
+
       def model
         Sketchup.active_model || raise('No active SketchUp model')
       end
@@ -727,8 +1087,85 @@ module MeshyDcc
           'display_name' => material.display_name.to_s,
           'color' => [color.red, color.green, color.blue],
           'alpha' => material.alpha.to_f,
-          'texture_path' => material.texture ? material.texture.filename.to_s : nil
+          'texture_path' => material.texture ? material.texture.filename.to_s : nil,
+          'pbr' => pbr_summary(material)
         }
+      end
+
+      def pbr_api?(material)
+        material.respond_to?(:workflow) && material.respond_to?(:metallic_texture=)
+      end
+
+      # Whether this SketchUp's materials carry the PBR API (SketchUp 2025+).
+      def pbr_host?
+        Sketchup::Material.method_defined?(:metallic_texture=)
+      end
+
+      def pbr_summary(material)
+        return { 'supported' => false } unless pbr_api?(material)
+
+        values = { 'supported' => true, 'workflow' => Verification.workflow_name(material) }
+        PBR_CHANNELS.each_value do |names|
+          values[names['enabled']] = Verification.read_pbr_value(material, names['enabled'])
+          values[names['factor']] = Verification.read_pbr_value(material, names['factor'])
+          values[names['texture']] = Verification.read_pbr_value(material, names['texture'])
+        end
+        values['normal_style'] = Verification.read_pbr_value(material, 'normal_style')
+        values
+      end
+
+      # Parse the PBR keys of materials.create/update before any operation starts.
+      def material_pbr_values(params)
+        values = {}
+        PBR_CHANNELS.each do |channel, names|
+          entry = {}
+          factor_key = names['factor']
+          texture_key = "#{names['texture']}_path"
+          entry['factor'] = number(params[factor_key], factor_key, 0, names['max']) if params.key?(factor_key)
+          entry['texture'] = input_file(params[texture_key], texture_key, TEXTURE_EXTENSIONS) if params.key?(texture_key)
+          values[channel] = entry unless entry.empty?
+        end
+        if params.key?('normal_style')
+          style = params['normal_style']
+          unless NORMAL_STYLES.key?(style)
+            raise ArgumentError, "normal_style must be one of: #{NORMAL_STYLES.keys.join(', ')}"
+          end
+
+          values['normal_style'] = style
+        end
+        values
+      end
+
+      def apply_pbr_values(material, values)
+        return if values.empty?
+        raise ArgumentError, PBR_REQUIRED unless pbr_api?(material)
+
+        PBR_CHANNELS.each do |channel, names|
+          entry = values[channel]
+          next unless entry
+
+          material.public_send(:"#{names['enabled']}=", true)
+          material.public_send(:"#{names['factor']}=", entry['factor']) if entry.key?('factor')
+          material.public_send(:"#{names['texture']}=", entry['texture']) if entry.key?('texture')
+        end
+        return unless values.key?('normal_style')
+
+        material.normal_enabled = true if material.respond_to?(:normal_enabled=)
+        material.normal_style = Sketchup::Material.const_get(NORMAL_STYLES.fetch(values['normal_style']))
+      end
+
+      def pbr_expectations(values)
+        expected = {}
+        PBR_CHANNELS.each do |channel, names|
+          entry = values[channel]
+          next unless entry
+
+          expected[names['enabled']] = true
+          expected[names['factor']] = entry['factor'] if entry.key?('factor')
+          expected[names['texture']] = :present if entry.key?('texture')
+        end
+        expected['normal_style'] = values['normal_style'] if values.key?('normal_style')
+        expected
       end
 
       def apply_material_values(material, params)

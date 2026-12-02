@@ -5,6 +5,7 @@ from importlib.resources import files
 from pathlib import Path
 
 import pytest
+from jsonschema import Draft202012Validator
 from meshy_dcc_core.deployment import (
     INSTALL_EXIT_ACQUIRE,
     INSTALL_EXIT_INSTALL,
@@ -14,7 +15,6 @@ from meshy_dcc_core.deployment import (
     INSTALL_EXIT_VERIFY,
     load_install_sop_schema,
 )
-from jsonschema import Draft202012Validator
 
 from meshy_dcc_sketchup import install
 from meshy_dcc_sketchup import server as server_module
@@ -45,9 +45,10 @@ def test_install_reports_use_the_published_core_schema_and_constants():
     schema_bytes = schema_resource.read_bytes()
 
     # The byte length and digest of the packaged schema are a fingerprint of one
-    # specific core release, so they are not pinned here. What this test owns is the invariant the adapter actually depends on: the
-    # schema core publishes, the schema the adapter validates against, and the
-    # version the adapter stamps into its reports must all agree.
+    # specific core release, so they are not pinned here. What this test owns is
+    # the invariant the adapter actually depends on: the schema core publishes,
+    # the schema the adapter validates against, and the version the adapter
+    # stamps into its reports must all agree.
     assert b"\r\n" not in schema_bytes
     assert load_install_sop_schema() == json.loads(schema_bytes)
     assert INSTALL_SOP_SCHEMA == load_install_sop_schema()
@@ -524,7 +525,7 @@ def test_target_environment_rejects_pythonpath_shadow_modules(tmp_path, monkeypa
     monkeypatch.setenv("PYTHONPATH", pythonpath)
 
     with pytest.raises(install.InstallFailure, match="distribution") as raised:
-        install._target_environment(Path(sys.executable).resolve())
+        install._target_environment(Path(sys.executable).absolute())
 
     assert raised.value.exit_code == install.EXIT_PREFLIGHT
     assert raised.value.stage == "python"

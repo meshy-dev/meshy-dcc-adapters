@@ -84,7 +84,7 @@ def _live(version: str = LIVE_VERSION):
         },
         probe=[
             {"owner": entry["owner"], "symbol": entry["symbol"], "present": True}
-            for entry in compat.required_api_surface()
+            for entry in compat.load_matrix()["api_surface"]
         ],
     )
 
@@ -289,3 +289,54 @@ def test_module_import_is_not_required_for_the_matrix_to_ship():
 
     assert matrix["host"] == "sketchup"
     assert importlib.util.find_spec("meshy_dcc_sketchup.compat") is not None
+
+
+def test_doctor_probes_the_optional_pbr_symbols_too(monkeypatch):
+    sent = []
+    _live()
+    original = _FakeBridge.call
+
+    def record(self, method, **params):
+        sent.extend(params["symbols"])
+        return original(self, method, **params)
+
+    monkeypatch.setattr(_FakeBridge, "call", record)
+
+    report = doctor.doctor_report("doctor")
+
+    assert "Sketchup::Material#metallic_texture=" in sent
+    assert "Sketchup::Model#find_entity_by_persistent_id" in sent
+    assert report["checks"]["api_surface"]["pbr_supported"] is True
+
+
+def test_a_host_without_pbr_is_usable_and_says_so():
+    _live("2024.0")
+    pbr = {(entry["owner"], entry["symbol"]) for entry in compat.optional_api_surface()}
+    _BRIDGE_STATE["probe"] = [
+        dict(item, present=(item["owner"], item["symbol"]) not in pbr)
+        for item in _BRIDGE_STATE["probe"]
+    ]
+
+    report = doctor.doctor_report("doctor")
+
+    assert report["_exit_code"] == doctor.EXIT_OK
+    surface = report["checks"]["api_surface"]
+    assert surface["pbr_supported"] is False
+    assert surface["missing"] == []
+    assert {item["symbol"] for item in surface["optional_missing"]} >= {
+        "metallic_texture=",
+        "workflow",
+    }
+
+
+def test_a_missing_non_pbr_optional_symbol_does_not_hide_pbr():
+    _live()
+    _BRIDGE_STATE["probe"] = [
+        dict(item, present=item["symbol"] != "include_in_animation=")
+        for item in _BRIDGE_STATE["probe"]
+    ]
+
+    surface = doctor.doctor_report("doctor")["checks"]["api_surface"]
+
+    assert surface["pbr_supported"] is True
+    assert [item["symbol"] for item in surface["optional_missing"]] == ["include_in_animation="]

@@ -228,7 +228,7 @@ def test_every_skill_script_imports_and_classifies():
     import sys
 
     scripts = sorted((ROOT / "src" / "meshy_dcc_sketchup" / "skills").glob("*/scripts/*.py"))
-    assert len(scripts) == 28
+    assert len(scripts) == 30
 
     src = str(ROOT / "src")
     added = src not in sys.path
@@ -245,3 +245,17 @@ def test_every_skill_script_imports_and_classifies():
     finally:
         if added:
             sys.path.remove(src)
+
+
+def test_meshy_import_owes_a_read_back_and_meshy_inspect_does_not():
+    assert write_contract.classify("meshy.import_model") == write_contract.MUTATING
+    assert write_contract.classify("meshy.inspect_model") == write_contract.READ_ONLY
+
+
+def test_session_quit_is_a_lifecycle_method_no_skill_can_wrap():
+    from meshy_dcc_sketchup.skill_tools import bridge_main
+
+    assert write_contract.classify("session.quit") == write_contract.LIFECYCLE
+    assert write_contract.unclassified_tools(["session.quit"]) == []
+    with pytest.raises(write_contract.ToolClassificationError):
+        bridge_main("session.quit", "SketchUp quit.")
