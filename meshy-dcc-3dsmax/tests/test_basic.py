@@ -1129,6 +1129,67 @@ class TestMenuIntegration:
         assert "deleteFile" in script
         assert "callbacks.removeScripts" in script
 
+    @pytest.mark.parametrize("new_menu", [False, True])
+    def test_menu_rebuild_removes_saved_menu_and_keeps_shutdown_cleanup(self, monkeypatch, new_menu):
+        """An upgrade rebuilds the saved menu, so a retired Stop Server item cannot survive."""
+        from meshy_dcc_3dsmax import menu
+
+        scripts = []
+        runtime = types.SimpleNamespace(execute=scripts.append)
+        monkeypatch.setattr(menu, "_runtime", lambda: runtime)
+        monkeypatch.setattr(menu, "_uses_new_menu_system", lambda: new_menu)
+
+        assert menu.install_menu() is True
+
+        assert len(scripts) == 3
+        assert 'macros.delete "MeshyDcc3dsmax_StopSidecar"' in scripts[0]
+        assert "MeshyDcc3dsmax_StopSidecar" not in scripts[1]
+        assert "Stop Server" not in scripts[1]
+        assert "MeshyDcc3dsmax_StartSidecar" in scripts[1]
+        assert "#preSystemShutdown" in scripts[2]
+        assert "stop_sidecar_bridge" in scripts[2]
+
+    @pytest.mark.parametrize("new_menu", [False, True])
+    @pytest.mark.parametrize("failure_step", [0, 1])
+    def test_failed_menu_rebuild_still_installs_shutdown_cleanup(self, monkeypatch, new_menu, failure_step):
+        """remove_menu drops the shutdown callback, so a failed rebuild must put it back."""
+        from meshy_dcc_3dsmax import menu
+
+        scripts = []
+
+        def execute(script):
+            scripts.append(script)
+            if len(scripts) == failure_step + 1:
+                raise RuntimeError("menu rebuild failed")
+
+        runtime = types.SimpleNamespace(execute=execute)
+        monkeypatch.setattr(menu, "_runtime", lambda: runtime)
+        monkeypatch.setattr(menu, "_uses_new_menu_system", lambda: new_menu)
+
+        with pytest.raises(RuntimeError, match="menu rebuild failed"):
+            menu.install_menu()
+
+        assert "#preSystemShutdown" in scripts[-1]
+        assert "stop_sidecar_bridge" in scripts[-1]
+
+    def test_new_menu_reloads_the_current_configuration_after_registering(self):
+        """3ds Max 2025+ only builds the menu when the CUI configuration is reloaded."""
+        from meshy_dcc_3dsmax.menu import _menu_script_2025
+
+        script = "\n".join(line for line in _menu_script_2025().splitlines() if not line.strip().startswith("--"))
+        assert script.index("callbacks.addScript #cuiRegisterMenus") < script.index("cuiMenuMgr.LoadConfiguration")
+        assert "if cuiMenuMgr != undefined" in script
+        assert 'currentConfig != ""' in script
+
+    def test_legacy_menu_is_detached_and_unregistered_before_reinstall(self):
+        """The legacy menu is removed by identity and unregistered, so findMenu cannot reuse it."""
+        from meshy_dcc_3dsmax.menu import _remove_menu_script_legacy
+
+        script = _remove_menu_script_legacy()
+        assert "item.getSubMenu() == dccMenu" in script
+        assert script.index("mainMenuBar.removeItemByPosition i") < script.index("menuMan.unRegisterMenu dccMenu")
+        assert "mainMenuBar.removeItem i" not in script
+
 
 class TestSkillMetadata:
     """Test bundled skills follow the meshy-dcc-core 0.17 authoring contract."""

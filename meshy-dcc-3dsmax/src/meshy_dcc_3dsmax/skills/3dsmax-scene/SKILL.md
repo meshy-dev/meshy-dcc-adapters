@@ -216,21 +216,46 @@ scene.
 
 `delta` is stateless: it requires a `baseline` snapshot and refuses to guess
 one. Run `query_scene` with `include_snapshot` true and pass the returned
-`snapshot` back as `baseline`. Pass `snapshot` itself rather than the whole
-result object: `overview` and `delta` return an empty `nodes` list, and handing
-their result back would read as an empty baseline and report the whole scene as
-added. When a result object is passed anyway, a non-empty `snapshot` wins over an
-empty `nodes`, and a baseline that still resolves to nothing is named in
-`warnings`. Nodes are matched by `object_id` when the baseline carries one and by
-name otherwise, which is what makes a rename visible instead of looking like a
-removal plus an addition.
+`snapshot` back as `baseline`. The inner `result["data"]` object is accepted
+too; the outer result object with `success`, `message`, and `data` is not
+unwrapped. `overview` and `delta` return an empty `nodes` list, so a non-empty
+`snapshot` wins over an empty `nodes`, and a baseline that still resolves to
+nothing is named in `warnings`. Nodes are matched by `object_id` when the
+baseline carries one and by name otherwise, which is what makes a rename visible
+instead of looking like a removal plus an addition.
+
+A snapshot records the filters it was taken under in `snapshot_scope`, so a
+`delta` can tell a whole-scene baseline from one a `name_filter` narrowed to a
+few nodes. Both report the nodes outside them as `added`; a baseline captured
+under a narrower scope than the comparison is also named in `warnings`, because
+those entries are additions relative to the baseline, not necessarily new to the
+scene. The `added` list itself is never filtered: the warning explains it.
+
+`snapshot` is a plain array and cannot carry its scope across a serialization
+boundary, so pass `result["data"]["snapshot_scope"]` back as `baseline_scope`
+alongside `result["data"]["snapshot"]`, or pass the inner `result["data"]`
+object as `baseline`. Delta always compares the whole scene, so the check
+compares the baseline against the whole scene, not against the filters on the
+current call: reusing the same `name_filter` does not silence it. A snapshot
+taken in `delta` mode records a whole-scene scope, because delta ignores those
+filters. A hand-written list of names records no scope and is treated as
+whole-scene.
+
+Selection snapshots record `selection_only: true`. When the inner result of a
+`class` or filtered `property` query is passed as `baseline` and its `nodes` list
+is not empty, that list is used and its class filter or `property_filtered: true`
+(inferred from `expected_value`, including `0` or `false`) is recognized too.
+Without snapshot metadata only these known restrictions are inferred, not shared
+name or visibility filters. Class and property-value filters do not narrow the
+separate `snapshot` array.
 
 Pass `property_name` to compare one property as well. The `snapshot` returned by
-`include_snapshot` carries no property values, so comparing a property needs a
-baseline taken from `property` mode, whose nodes carry a `value`. A baseline that
-carries no value for the property is reported in `warnings` instead of being read
-as "nothing changed", and a node that could not be read goes to `unreadable`
-rather than being counted as changed.
+`include_snapshot` carries no property values, so comparing a property needs the
+inner result of a `property` query, whose nodes carry a `value`; passing that
+object also keeps its property-filter scope. A baseline that carries no value
+for the property is reported in `warnings` instead of being read as "nothing
+changed", and a node that could not be read goes to `unreadable` rather than
+being counted as changed.
 
 In `property` mode a node the host refused to read is listed in `skipped` with
 the reason, not treated as a node that lacks the property. Both `skipped` and the

@@ -2908,7 +2908,12 @@ tools:
       host could not answer. Delta compares the whole scene: name_filter and
       include_hidden do not narrow it, because a baseline captured without a
       filter is a statement about the whole scene and narrowing only the current
-      side would report filtered-out nodes as removed.
+      side would report filtered-out nodes as removed. A snapshot records the
+      filters it was taken under as snapshot_scope; a snapshot is a plain array,
+      so that scope travels back as baseline_scope or on the inner result.data
+      object passed as baseline. A baseline captured under a narrower scope than
+      the whole-scene comparison is named in warnings: its added entries are
+      additions relative to the baseline, not necessarily new to the scene.
     source_file: action_query_scene.py
     execution: sync
     affinity: main
@@ -2956,16 +2961,33 @@ tools:
             Required in mode delta. A node snapshot to compare against: an array
             of node names, or an array of objects carrying node_name, object_id,
             and optionally value or values. Pass the snapshot field returned when
-            include_snapshot is true rather than the whole result object -
-            overview and delta return an empty nodes list, which is not a
-            baseline. Property comparison needs a baseline from property mode,
-            whose nodes carry a value.
+            include_snapshot is true, or the inner result.data object; the outer
+            success/message/data object is not unwrapped. Overview and delta
+            return an empty nodes list, so a non-empty snapshot is used when
+            present. Property comparison needs the inner property-mode
+            result.data, whose nodes carry a value and whose expected_value
+            (including zero or false) keeps its property filter in the scope
+            check.
+        baseline_scope:
+          description: >-
+            In mode delta, the snapshot_scope object returned by the call that
+            captured the baseline snapshot. A snapshot is a plain array and
+            cannot carry its own scope across a serialization boundary, so pass
+            it here alongside snapshot (or pass the inner result.data object as
+            baseline) to have a narrower-than-comparison baseline named in
+            warnings. Selection snapshots record selection_only; an inner
+            class-mode or filtered property-mode result with a non-empty nodes
+            list records class_name or property_filtered. These markers never
+            change the added entries. Ignored outside mode delta.
         include_snapshot:
           type: boolean
           default: false
           description: >-
-            Return a snapshot of the matched nodes so it can be passed back as
-            the baseline of a later delta query.
+            Return an identity-only snapshot and its snapshot_scope for a later
+            delta. Shared name and visibility filters apply; selection mode also
+            records selection_only. Class and property-value filters do not
+            narrow this separate snapshot array; pass the inner property-mode
+            result.data as baseline to keep its values and property filter.
         limit:
           type: integer
           minimum: 1

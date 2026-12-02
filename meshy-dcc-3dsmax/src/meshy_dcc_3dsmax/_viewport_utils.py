@@ -411,6 +411,8 @@ def rects_match(requested: Mapping[str, int], actual: Mapping[str, int], toleran
 # ---------------------------------------------------------------------------
 
 MULTI_VIEWS = ("front", "back", "left", "right", "top", "bottom", "perspective", "orthographic", "iso", "user")
+# Requested view names that 3ds Max reports under another view type.
+VIEW_ALIASES = {"perspective": "persp_user", "orthographic": "iso_user", "iso": "iso_user", "user": "iso_user"}
 VIEW_SETTERS = ("setView", "setType", "setViewType", "setViewportType")
 VIEW_GETTERS = ("getView", "getType", "getViewType", "getViewportType")
 TM_GETTERS = ("getTM", "getViewTM", "getViewTransform", "GetTM")
@@ -429,6 +431,14 @@ def active_viewport(runtime: Any) -> Any:
 def viewport_state(runtime: Any, viewport: Any) -> Dict[str, Any]:
     """Snapshot the current view so it can be restored and verified."""
     state: Dict[str, Any] = {"view": None, "view_contract": None, "tm": None, "tm_contract": None, "readable": False}
+    # 3ds Max updates the view transform and FOV lazily; settle the view before reading it.
+    redraw = _safe_getattr(runtime, "completeRedraw")
+    if callable(redraw):
+        try:
+            redraw()
+        except Exception:  # noqa: BLE001 - an unsettled view is not a usable snapshot.
+            state["snapshot_error"] = "Viewport redraw failed"
+            return state
     for name in VIEW_GETTERS:
         func = _safe_getattr(viewport, name)
         if not callable(func):
@@ -501,7 +511,7 @@ def capture_multi_view(
     errors: List[Dict[str, Any]] = []
     for view in views:
         name = view.lower()
-        switched, switch_error = set_viewport_view(viewport, name)
+        switched, switch_error = set_viewport_view(runtime, viewport, name)
         if switch_error is not None:
             errors.append({"view": name, "error": switch_error})
             break
@@ -593,7 +603,7 @@ def _capture_tile(shooter: Callable[..., Any], tile_path: Path) -> Tuple[Optiona
     return {"path": str(tile_path), "artifact": artifact_info(tile_path)}, None
 
 
-def set_viewport_view(viewport: Any, view: str) -> Tuple[bool, Optional[str]]:
+def set_viewport_view(runtime: Any, viewport: Any, view: str) -> Tuple[bool, Optional[str]]:
     """Switch the viewport to a standard view and verify the switch."""
     warnings: List[str] = []
     for name in VIEW_SETTERS:
@@ -601,7 +611,8 @@ def set_viewport_view(viewport: Any, view: str) -> Tuple[bool, Optional[str]]:
         if not callable(func):
             continue
         try:
-            func(view)
+            # pymxs viewport.setType takes a view type Name (#view_front), not a string.
+            func(runtime.Name("view_" + _view_token(view)) if name == "setType" else view)
         except Exception as exc:  # noqa: BLE001 - try the next contract.
             warnings.append("{} failed: {}".format(name, exc))
             continue
@@ -622,12 +633,17 @@ def restore_viewport_view(
 ) -> Tuple[bool, List[str], Optional[str]]:
     """Restore a snapshotted view and verify the restore by readback.
 
-    Both halves of the snapshot are written back -- the transform and the view
-    token -- and the restore only counts when reading the viewport back shows
-    the state the caller started from. A host that restores one half but not
-    the other would otherwise leave the user looking through a changed view.
+    Both halves of the snapshot are written back -- the view token, then the
+    transform -- and the restore only counts when reading the viewport back
+    shows the state the caller started from. A host that restores one half but
+    not the other would otherwise leave the user looking through a changed view.
     """
     warnings: List[str] = []
+    # Switching the view type resets the view transform, so the type goes first.
+    if state.get("view") is not None:
+        _switched, error = set_viewport_view(runtime, viewport, _view_token(state["view"]))
+        if error is not None:
+            warnings.append(error)
     if state.get("tm") is not None:
         for name in TM_SETTERS:
             func = _safe_getattr(viewport, name)
@@ -641,10 +657,6 @@ def restore_viewport_view(
                 continue
         else:
             warnings.append("No transform restore contract (probed: {})".format(", ".join(TM_SETTERS)))
-    if state.get("view") is not None:
-        _switched, error = set_viewport_view(viewport, _view_token(state["view"]))
-        if error is not None:
-            warnings.append(error)
     after = viewport_state(runtime, viewport)
     if not after.get("readable"):
         return False, warnings, "The active view could not be read back to verify the restore"
@@ -686,7 +698,7 @@ def _view_token(value: Any) -> str:
     for prefix in ("view_", "viewport_", "type_"):
         if text.startswith(prefix):
             text = text[len(prefix) :]
-    return text
+    return VIEW_ALIASES.get(text, text)
 
 
 def _view_matches(readback: Any, view: str) -> bool:
@@ -879,6 +891,8 @@ def ensure_agent_viewport(
     """
     active = active_viewport(runtime)
     before = viewport_state(runtime, active) if active is not None else None
+    if before is not None and before.get("snapshot_error"):
+        return render_error(before["snapshot_error"], name=name)
     existing = find_agent_viewport(runtime, name)
     created = False
     warnings: List[str] = []
