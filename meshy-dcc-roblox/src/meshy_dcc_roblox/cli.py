@@ -14,6 +14,28 @@ from . import install
 STUDIO_ENV = "MESHY_DCC_ROBLOX_STUDIO"
 
 
+def _default_local_app_data() -> Optional[Path]:
+    try:
+        return Path.home() / "AppData" / "Local"
+    except RuntimeError:  # no home folder either; the system-wide folders still count
+        return None
+
+
+def _windows_studio_roots() -> list:
+    """Windows folders Studio installs into: per user, then system-wide 64- and 32-bit."""
+    # ``or`` rather than a get() default: an empty value would make the root
+    # relative and scan the working directory.
+    roots = [
+        os.environ.get("LOCALAPPDATA") or _default_local_app_data(),
+        os.environ.get("ProgramFiles") or r"C:\Program Files",
+        # The 64-bit folder even for a 32-bit Python, whose ProgramFiles is the (x86) one.
+        os.environ.get("ProgramW6432") or r"C:\Program Files",
+        os.environ.get("ProgramFiles(x86)") or r"C:\Program Files (x86)",
+    ]
+    # Most of these variables name the same folder twice.
+    return list(dict.fromkeys(Path(root) / "Roblox" / "Versions" for root in roots if root))
+
+
 def find_studio() -> Path:
     """Roblox Studio's executable (``MESHY_DCC_ROBLOX_STUDIO`` overrides)."""
     override = os.environ.get(STUDIO_ENV)
@@ -24,10 +46,7 @@ def find_studio() -> Path:
         candidates = [Path("/Applications") / app, Path.home() / "Applications" / app]
     elif os.name == "nt":
         # Every Studio update installs into a new Versions/version-<hash> folder.
-        roots = [
-            Path(os.environ.get("LOCALAPPDATA", "")) / "Roblox" / "Versions",
-            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Roblox" / "Versions",
-        ]
+        roots = _windows_studio_roots()
         found = [path for root in roots for path in root.glob("*/RobloxStudioBeta.exe")]
         candidates = sorted(found, key=lambda path: path.stat().st_mtime, reverse=True)
     else:
