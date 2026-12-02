@@ -213,7 +213,15 @@ def evaluate(operation: str, config: dict[str, Any]) -> dict[str, Any]:
                 {
                     # meshy_dcc_core is not on PyPI; the Meshy DCC package carries a matching one.
                     "action": "upgrade_core",
-                    "command": ["meshy-dcc", "install", "--dcc-type", "openusd", "--project", "<project>", "--execute"],
+                    "command": [
+                        "meshy-dcc",
+                        "install",
+                        "--dcc-type",
+                        "openusd",
+                        "--project",
+                        str(config.get("project_dir") or "<project>"),
+                        "--execute",
+                    ],
                 }
             ],
         )

@@ -130,3 +130,32 @@ def test_without_pxr_the_registry_says_text_fallback(monkeypatch):
     monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
 
     assert server.openusd_version() == "text-fallback"
+
+
+def test_install_project_keeps_an_existing_gitignore(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=True, version="0.26.8"))
+    proj = tmp_path / "usd-project"
+    (proj / ".meshy-dcc").mkdir(parents=True)
+    (proj / ".meshy-dcc" / ".gitignore").write_text("receipts/\n", encoding="utf-8")
+
+    code, report, proj, _ = _install(tmp_path, capsys, make_project=False)
+
+    assert code == 0, report
+    assert (proj / ".meshy-dcc" / ".gitignore").read_text(encoding="utf-8") == "receipts/\n"
+
+
+def test_daemon_serve_also_enters_the_project(tmp_path, monkeypatch):
+    proj = tmp_path / "usd-project"
+    proj.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(project.ROOTS_ENV, raising=False)
+    seen = {}
+
+    def fake_run_daemon(args):
+        seen.update(project_dir=args.project_dir, roots=os.environ[project.ROOTS_ENV])
+        return 0
+
+    monkeypatch.setattr(cli, "_run_daemon", fake_run_daemon)
+
+    assert cli.main(["serve", "--daemon", "--project", str(proj)]) == 0
+    assert seen == {"project_dir": str(proj), "roots": str(proj)}

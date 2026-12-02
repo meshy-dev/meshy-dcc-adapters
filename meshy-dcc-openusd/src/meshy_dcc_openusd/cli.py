@@ -60,11 +60,6 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return int(report["exit_code"])
 
-    # ── daemon mode ────────────────────────────────────────────────────
-    if args.daemon:
-        return _run_daemon(args)
-
-    # ── foreground mode ────────────────────────────────────────────────
     if args.project_dir:
         from meshy_dcc_openusd.project import enter_project
 
@@ -73,6 +68,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         except ValueError as exc:
             print(exc, file=sys.stderr)
             return 1
+
+    # ── daemon mode ────────────────────────────────────────────────────
+    if args.daemon:
+        return _run_daemon(args)
+
+    # ── foreground mode ────────────────────────────────────────────────
     server = _build_server(args)
     server.start()
 
@@ -224,6 +225,10 @@ def _run_daemon(args: argparse.Namespace) -> int:
         daemon = Daemon(pidfile=pidfile)
         logger.info("Daemonizing meshy-dcc-openusd (pidfile=%s)", pidfile)
         daemon.daemonize()
+        project_dir = getattr(args, "project_dir", None)
+        if project_dir:
+            # Daemonizing changes directory; relative tool paths resolve against the project.
+            os.chdir(project_dir)
 
         # Now running as the detached daemon child.
         server = _build_server(args)

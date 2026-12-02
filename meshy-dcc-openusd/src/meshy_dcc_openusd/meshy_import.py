@@ -19,10 +19,10 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from meshy_dcc_openusd.runtime import (
     OpenUsdError,
+    _reuse_xform_op,
     create_stage,
     package_usdz,
     require_pxr,
-    set_transform,
     validate_stage,
 )
 
@@ -55,9 +55,12 @@ class MeshyOpenUsdError(OpenUsdError):
 
 
 def allowed_roots() -> List[Path]:
-    """The configured workspace roots, else the working directory."""
+    """The configured workspace roots, else the working directory unless it is a filesystem root."""
     configured = [item.strip() for item in os.environ.get(ROOTS_ENV, "").split(os.pathsep) if item.strip()]
-    return [Path(item).expanduser().resolve() for item in configured] or [Path.cwd().resolve()]
+    if configured:
+        return [Path(item).expanduser().resolve() for item in configured]
+    cwd = Path.cwd().resolve()
+    return [] if cwd == Path(cwd.anchor) else [cwd]
 
 
 def writable_path(value: str, what: str) -> Path:
@@ -67,7 +70,7 @@ def writable_path(value: str, what: str) -> Path:
     if any(path == root or root in path.parents for root in roots):
         return path
     raise MeshyOpenUsdError(
-        f"{what} {path} is outside the workspace roots: {', '.join(str(root) for root in roots)}",
+        f"{what} {path} is outside the workspace roots: {', '.join(str(root) for root in roots) or 'none configured'}",
         "path_outside_roots",
         [f"Write inside the project, or add a root with {ROOTS_ENV}."],
     )
@@ -97,6 +100,9 @@ def import_model(
         raise MeshyOpenUsdError(f"Model file not found: {source}", "model_not_found")
     if arc not in ("reference", "payload"):
         raise MeshyOpenUsdError("arc must be 'reference' or 'payload'", "invalid_arguments")
+    for label, value in (("translate", translate), ("rotate", rotate), ("scale", scale)):
+        if value is not None and len(value) != 3:
+            raise MeshyOpenUsdError(f"{label} must hold exactly 3 numbers", "invalid_arguments")
     require_pxr("Importing a Meshy model")
     from pxr import Sdf, Usd, UsdGeom  # type: ignore
 
@@ -126,31 +132,46 @@ def import_model(
                 "prim_exists",
                 ["Pass a different prim_name."],
             )
-    _place_asset(source, asset)
+    asset_created = _place_asset(source, asset)
     if stage_created:
         create_stage(str(stage_path), name=stage_path.stem, up_axis=model_up_axis, meters_per_unit=model_meters)
     stage = Usd.Stage.Open(str(stage_path))
-    parent = stage.GetDefaultPrim()
-    if not parent:
-        parent = stage.DefinePrim("/World", "Xform")
-        stage.SetDefaultPrim(parent)
-    prim_path = parent.GetPath().AppendChild(name)
-    if stage.GetPrimAtPath(prim_path):
-        raise MeshyOpenUsdError(
-            f"{prim_path} already exists in {stage_path}", "prim_exists", ["Pass a different prim_name."]
-        )
-
-    prim = stage.DefinePrim(prim_path, "Xform")
+    layer = stage.GetRootLayer()
     asset_path = "./" + asset.relative_to(stage_path.parent).as_posix()
-    # A model without a defaultPrim is referenced through its first root prim.
-    target = Sdf.Path() if model.GetRootLayer().defaultPrim else model_root.GetPath()
-    if arc == "payload":
-        prim.GetPayloads().AddPayload(asset_path, target)
-    else:
-        prim.GetReferences().AddReference(asset_path, target)
-    stage.GetRootLayer().Save()
-    if translate or rotate or scale:
-        set_transform(str(stage_path), str(prim_path), translate=translate, rotate=rotate, scale=scale)
+    # Every edit stays in memory until one save at the end; a failure leaves the
+    # project as it was.
+    try:
+        parent = stage.GetDefaultPrim()
+        if not parent:
+            parent = stage.DefinePrim("/World", "Xform")
+            stage.SetDefaultPrim(parent)
+        prim_path = parent.GetPath().AppendChild(name)
+        if stage.GetPrimAtPath(prim_path):
+            raise MeshyOpenUsdError(
+                f"{prim_path} already exists in {stage_path}", "prim_exists", ["Pass a different prim_name."]
+            )
+        prim = stage.DefinePrim(prim_path, "Xform")
+        # A model without a defaultPrim is referenced through its first root prim.
+        target = Sdf.Path() if model.GetRootLayer().defaultPrim else model_root.GetPath()
+        if arc == "payload":
+            prim.GetPayloads().AddPayload(asset_path, target)
+        else:
+            prim.GetReferences().AddReference(asset_path, target)
+        if not any(descendant.IsA(UsdGeom.Mesh) for descendant in Usd.PrimRange(prim)):
+            raise MeshyOpenUsdError(
+                f"{prim_path} composed no meshes from {asset_path}",
+                "import_not_composed",
+                ["Check that the model has a mesh under its default prim."],
+            )
+        _place(prim, translate, rotate, scale)
+        layer.Save()
+    except Exception:
+        layer.Reload()
+        if stage_created:
+            stage_path.unlink()
+        if asset_created:
+            asset.unlink()
+        raise
 
     warnings = []
     stage_up_axis = str(UsdGeom.GetStageUpAxis(stage))
@@ -163,13 +184,6 @@ def import_model(
         )
 
     readback = inspect_model(str(stage_path), str(prim_path))
-    if readback["mesh_count"] == 0:
-        raise MeshyOpenUsdError(
-            f"{prim_path} composed no meshes from {asset_path}",
-            "import_not_composed",
-            ["Check that the model has a mesh under its default prim."],
-            readback=readback,
-        )
     return {
         "stage_file": str(stage_path),
         "stage_created": stage_created,
@@ -279,7 +293,12 @@ def validate_and_package(
 
     packaged = package_usdz(str(path), str(target))
     after = inspect_model(str(target))
-    if not after["complete"] or after["mesh_count"] != before["mesh_count"]:
+    if (
+        after["mesh_count"] != before["mesh_count"]
+        or after["texture_count"] != before["texture_count"]
+        or after["problems"]["unresolved_textures"]
+    ):
+        target.unlink()
         raise MeshyOpenUsdError(
             f"The package at {target} did not read back like the stage",
             "package_readback_failed",
@@ -299,10 +318,13 @@ def validate_and_package(
     }
 
 
-def _place_asset(source: Path, asset: Path) -> None:
-    """Put a self-contained USDZ of *source* at *asset*, reusing an identical copy."""
+def _place_asset(source: Path, asset: Path) -> bool:
+    """Put a self-contained USDZ of *source* at *asset*, reusing an identical copy.
+
+    Returns whether a new file was written.
+    """
     if source == asset:
-        return
+        return False
     asset.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".import-", dir=str(asset.parent)) as directory:
         staged = Path(directory) / asset.name
@@ -312,13 +334,27 @@ def _place_asset(source: Path, asset: Path) -> None:
             package_usdz(str(source), str(staged))
         if asset.exists():
             if filecmp.cmp(str(staged), str(asset), shallow=False):
-                return
+                return False
             raise MeshyOpenUsdError(
                 f"{asset} already holds a different model",
                 "asset_exists",
                 ["Rename the model file before importing it, or remove the old asset."],
             )
         os.replace(str(staged), str(asset))
+    return True
+
+
+def _place(prim: Any, translate: Any, rotate: Any, scale: Any) -> None:
+    """Author translate / rotate (XYZ degrees) / scale, keeping ops the model already has."""
+    from pxr import Gf, UsdGeom  # type: ignore
+
+    xform = UsdGeom.Xformable(prim)
+    if translate:
+        _reuse_xform_op(xform, "Translate").Set(Gf.Vec3d(*[float(v) for v in translate]))
+    if rotate:
+        _reuse_xform_op(xform, "RotateXYZ").Set(Gf.Vec3f(*[float(v) for v in rotate]))
+    if scale:
+        _reuse_xform_op(xform, "Scale").Set(Gf.Vec3f(*[float(v) for v in scale]))
 
 
 def _identifier(value: str) -> str:
@@ -416,6 +452,7 @@ def _json_value(value: Any) -> Any:
         return value
     if hasattr(value, "path") and hasattr(value, "resolvedPath"):
         return value.path
-    if isinstance(value, Iterable):
-        return [_json_value(item) for item in value]
+    # Gf vectors and matrices index and size like sequences but are not registered as Iterable.
+    if isinstance(value, Iterable) or (hasattr(value, "__len__") and hasattr(value, "__getitem__")):
+        return [_json_value(value[index]) for index in range(len(value))]
     return str(value)

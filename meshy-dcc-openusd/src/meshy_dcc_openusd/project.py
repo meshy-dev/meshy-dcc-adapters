@@ -47,7 +47,9 @@ def install_project(argv: Sequence[str]) -> int:
         }
         folder = project / LAUNCH_PLAN.parent
         folder.mkdir(exist_ok=True)
-        (folder / ".gitignore").write_text("*\n", encoding="utf-8")
+        ignore = folder / ".gitignore"
+        if not ignore.exists():
+            ignore.write_text("*\n", encoding="utf-8")
         staged = folder / (LAUNCH_PLAN.name + ".tmp")
         staged.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
         os.replace(str(staged), str(project / LAUNCH_PLAN))

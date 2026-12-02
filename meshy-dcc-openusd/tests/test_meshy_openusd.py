@@ -52,6 +52,7 @@ def _assert_full_material(readback: dict) -> None:
     (material,) = readback["materials"]
     assert material["surface"] == "UsdPreviewSurface"
     assert material["parameters"]["opacity"] == pytest.approx(1.0)
+    assert material["parameters"]["emissiveColor"] == pytest.approx([0.25, 0.5, 0.75])
     channels = {texture["inputs"][0]: texture for texture in material["textures"]}
     assert set(channels) == {surface_input for surface_input, _, _ in CHANNELS.values()}
     for texture_name, (surface_input, output, _) in CHANNELS.items():
@@ -232,3 +233,48 @@ def test_inspect_reports_a_missing_prim_and_a_missing_stage(project, download):
     missing_stage = _tool("inspect_model")(stage_file="nope.usda")
     assert missing_stage["success"] is False
     assert missing_stage["error"] == "stage_not_found"
+
+
+def test_a_model_without_meshes_leaves_the_project_untouched(project, tmp_path, download):
+    from pxr import Usd, UsdGeom
+
+    empty = tmp_path / "empty.usda"
+    stage = Usd.Stage.CreateNew(str(empty))
+    stage.SetDefaultPrim(UsdGeom.Xform.Define(stage, "/Empty").GetPrim())
+    stage.GetRootLayer().Save()
+
+    result = _tool("import_model")(model_path=str(empty), prim_name="Robot")
+
+    assert result["success"] is False
+    assert result["error"] == "import_not_composed"
+    assert list(project.iterdir()) == [project / "assets"] and list((project / "assets").iterdir()) == []
+
+    assert _tool("import_model")(model_path=str(download), prim_name="Robot")["success"] is True
+    again = _tool("import_model")(model_path=str(empty), prim_name="Empty")
+    assert again["error"] == "import_not_composed"
+    reopened = Usd.Stage.Open(str(project / "scene.usda"))
+    assert not reopened.GetPrimAtPath("/World/Empty")
+    assert sorted(path.name for path in (project / "assets").iterdir()) == ["meshy_robot.usdz"]
+
+
+def test_an_untextured_model_packages(project, tmp_path):
+    layer = write_model_layer(tmp_path / "plain", "plain", textured=False)
+    assert _tool("import_model")(model_path=str(layer))["success"] is True
+
+    result = _tool("validate_and_package")()
+
+    assert result["success"] is True, result
+    readback = result["context"]["readback"]
+    assert readback["mesh_count"] == 1
+    assert readback["problems"]["meshes_without_uv"] == ["/World/plain/Geometry/Body"]
+    assert readback["complete"] is False
+
+
+def test_without_configured_roots_the_filesystem_root_is_not_a_workspace(monkeypatch, download):
+    monkeypatch.delenv(ROOTS_ENV, raising=False)
+    monkeypatch.chdir("/")
+
+    result = _tool("import_model")(model_path=str(download))
+
+    assert result["success"] is False
+    assert result["error"] == "path_outside_roots"

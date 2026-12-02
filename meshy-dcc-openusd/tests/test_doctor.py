@@ -49,6 +49,15 @@ def test_doctor_rejects_core_below_the_supported_floor(monkeypatch, capsys) -> N
     assert report["next_steps"][0]["command"][:4] == ["meshy-dcc", "install", "--dcc-type", "openusd"]
 
 
+def test_the_core_next_step_names_the_configured_project(monkeypatch, capsys, tmp_path) -> None:
+    monkeypatch.setattr(doctor, "core_version", "0.1.9")
+
+    main(["doctor", "--json", "--project", str(tmp_path)])
+
+    command = json.loads(capsys.readouterr().out)["next_steps"][0]["command"]
+    assert command[command.index("--project") + 1] == str(tmp_path)
+
+
 def test_verify_rejects_an_unsupported_pxr_distribution(monkeypatch, capsys) -> None:
     monkeypatch.setattr(doctor, "detect_runtime", lambda: RuntimeInfo(True, "0.23.11"))
     monkeypatch.setattr(doctor, "version", lambda _name: "23.11")
