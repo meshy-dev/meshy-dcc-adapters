@@ -188,8 +188,14 @@ def _append_record(path: Path, record: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(record, ensure_ascii=False, sort_keys=True)
     # Rotate on what the file is about to become, as ``maya/userSetup.py`` does.
-    if path.exists() and path.stat().st_size + len(payload.encode("utf-8")) + 1 > BOOTSTRAP_ERROR_MAX_BYTES:
-        rotate_bootstrap_log(path)
+    # Rotation is best-effort: no file yet, the other writer rotating it first,
+    # or a generation locked on Windows must not cost this record; a later
+    # append rotates instead.
+    try:
+        if path.stat().st_size + len(payload.encode("utf-8")) + 1 > BOOTSTRAP_ERROR_MAX_BYTES:
+            rotate_bootstrap_log(path)
+    except OSError:
+        pass
     # ``newline=""``: this file is shared with ``maya/userSetup.py``, which
     # appends the ``failed`` records to the very same
     # ``userSetup-<YYYYMMDD>.jsonl``. Default text mode would rewrite the

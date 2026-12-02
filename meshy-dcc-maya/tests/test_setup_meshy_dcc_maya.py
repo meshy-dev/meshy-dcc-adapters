@@ -114,6 +114,19 @@ def test_verify_import_enforces_canonical_core_requirement(monkeypatch, core_ver
             exec(commands[0][2], {})
 
 
+def test_verify_import_explains_an_adapter_older_than_the_script(monkeypatch):
+    commands = []
+    monkeypatch.setattr(setup_meshy_dcc_maya, "run", lambda command, cwd=None: commands.append(command))
+    setup_meshy_dcc_maya.verify_import(Path("mayapy"))
+
+    monkeypatch.setitem(sys.modules, "meshy_dcc_maya", SimpleNamespace(__version__="0.1.2"))
+    monkeypatch.setitem(sys.modules, "meshy_dcc_maya._version_contract", None)
+    monkeypatch.setitem(sys.modules, "meshy_dcc_core", SimpleNamespace(__version__="0.2.4"))
+
+    with pytest.raises(SystemExit, match="older than this setup script"):
+        exec(commands[0][2], {})
+
+
 def test_skip_install_core_failure_stops_before_writing_snippets(monkeypatch, tmp_path):
     mayapy = tmp_path / "mayapy"
     monkeypatch.setattr(

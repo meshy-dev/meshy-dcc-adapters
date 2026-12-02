@@ -604,3 +604,19 @@ def test_user_setup_rotates_with_its_own_copy_when_the_adapter_is_missing(monkey
     paths = _generations(watch.bootstrap_log_path())
     assert len(paths) == module.BOOTSTRAP_ERROR_BACKUP_COUNT + 1, [path.name for path in paths]
     assert all(path.stat().st_size <= 1024 for path in paths)
+
+
+def test_a_failed_rotation_does_not_lose_the_record(monkeypatch, tmp_path) -> None:
+    """A generation locked by another process (Windows) must not cost the receipt."""
+    _isolate(monkeypatch, tmp_path)
+    live = watch.bootstrap_log_path()
+    live.write_text("x" * watch.BOOTSTRAP_ERROR_MAX_BYTES + "\n", encoding="utf-8")
+
+    def locked(_path, _backup_count=None):
+        raise PermissionError("the process cannot access the file")
+
+    monkeypatch.setattr(watch, "rotate_bootstrap_log", locked)
+
+    watch.record_bootstrap_finished(None, run_id="run-locked")
+
+    assert json.loads(live.read_text(encoding="utf-8").splitlines()[-1])["run_id"] == "run-locked"

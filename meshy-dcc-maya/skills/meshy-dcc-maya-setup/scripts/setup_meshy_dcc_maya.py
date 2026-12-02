@@ -115,8 +115,11 @@ def verify_import(mayapy: Path) -> None:
         """\
 import meshy_dcc_core
 import meshy_dcc_maya
-from meshy_dcc_maya._version_contract import InvalidVersion, Version
-from meshy_dcc_maya.install import CORE_VERSION_REQUIREMENT, _core_version_specifier
+try:
+    from meshy_dcc_maya._version_contract import InvalidVersion, Version
+    from meshy_dcc_maya.install import CORE_VERSION_REQUIREMENT, _core_version_specifier
+except ImportError as exc:
+    raise SystemExit("meshy-dcc-maya %%s is older than this setup script; reinstall it (%%s)" %% (meshy_dcc_maya.__version__, exc))
 
 expected = %r
 if CORE_VERSION_REQUIREMENT != expected:

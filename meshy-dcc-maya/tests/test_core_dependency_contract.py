@@ -238,7 +238,8 @@ def _declared_core_bounds(operator):
     from meshy_dcc_maya._version_contract import Version
 
     clauses = CORE_DECLARATION.fullmatch(_core_dependency()).group("spec").split(",")
-    return [Version(clause.strip()[len(operator) :]) for clause in clauses if clause.strip().startswith(operator)]
+    parsed = [re.fullmatch(r"\s*(>=|<=|==|~=|!=|<|>)\s*(\S+)\s*", clause).groups() for clause in clauses]
+    return [Version(version) for clause_operator, version in parsed if clause_operator == operator]
 
 
 def test_installer_core_dependency_contract_matches_package_metadata() -> None:
