@@ -115,7 +115,9 @@ def _check_uris(document: Any, model: Path) -> None:
             relative = urllib.parse.unquote(uri)
             if (
                 urllib.parse.urlsplit(uri).scheme
-                or relative.startswith(("/", "\\"))
+                # A loader may treat a backslash as a separator; glTF URIs use "/" only.
+                or "\\" in relative
+                or relative.startswith("/")
                 or re.match(r"^[A-Za-z]:", relative)
                 or not _inside(folder, str(folder / relative))
             ):

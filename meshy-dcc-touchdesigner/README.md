@@ -38,8 +38,12 @@ project:
 | `meshy_touchdesigner__inspect_model` | Reads back the Geometry COMPs and their SOP/POP meshes, each MAT's texture maps (`basecolormap`, `normalmap`, `roughnessmap`, `metallicmap`, ...) with the TOP and resolution they resolve to, and whether the material wiring is complete |
 
 Only local files are imported and nothing in a model runs. A glTF/GLB whose
-buffers or images point outside its own folder is refused, as is a USDZ with
-entries outside the package. GLB from Meshy is the recommended format.
+buffers or images point outside its own folder (including through `..`, a
+backslash, a link or an absolute path) is refused, as is a USDZ with entries
+outside the package. FBX and loose USD files (`.usd`, `.usda`, `.usdc`) are
+not checked: TouchDesigner resolves the texture and layer paths inside them
+as it finds them, wherever they point. GLB from Meshy is the recommended
+format.
 
 ## Operator graph tools (`touchdesigner-scripting`)
 
@@ -62,11 +66,11 @@ entries outside the package. GLB from Meshy is the recommended format.
 | `save_project` | Save the current project to an explicit `.toe` path | File write |
 | `delete_operator` | Delete one explicitly addressed non-root operator | Destructive |
 
-All 19 tools have JSON input/output contracts and are dispatched on TouchDesigner's main thread. File-writing tools require an explicit absolute path and reject accidental overwrite unless `overwrite=true` is supplied. Root deletion and executable-DAT mutation are always rejected. No tool runs Python or evaluates an expression it is given.
+All 19 tools have JSON input/output contracts and are dispatched on TouchDesigner's main thread. `capture_top` and `save_project` require an explicit absolute path and reject accidental overwrite unless `overwrite=true` is supplied. Deleting `/` is rejected. `set_dat_content` edits only Text and Table DATs, which limits that one tool and nothing else: see Security controls. No tool runs Python or evaluates an expression it is given.
 
 ## Security controls
 
-No tool takes Python or an expression to run. The graph tools can still build operators that TouchDesigner scripts itself, such as a Script CHOP with its callbacks Text DAT, or a component extension, so they are not a sandbox: an agent that can call them can make TouchDesigner run Python. Connect only agents you trust, as with the TouchDesigner Textport. Recursive graph, parameter, connector, JSON, and DAT operations are bounded; DAT writes use optional SHA-256 optimistic concurrency and only target Text/Table DATs. DAT text is treated as arbitrary Unicode data rather than a finite language list: RTL text, combining marks, ZWJ sequences, and non-BMP characters are preserved without language detection or normalization. Operator and parameter identifiers still follow TouchDesigner's own naming rules. The adapter binds to loopback by default. Do not expose the per-instance port directly to an untrusted network. Use the Meshy DCC gateway when multiple instances or attributable agent sessions are required.
+No tool takes Python or an expression to run, but the graph tools are not a sandbox. They create any operator type and set or pulse any parameter, so they can build operators that TouchDesigner scripts itself, such as a Script CHOP with its callbacks Text DAT, an Execute DAT whose `file` parameter names a script on disk, or a component extension: an agent that can call them can make TouchDesigner run Python. Reading and writing files and reaching the network need no Script operator at all: ordinary operators such as File In DAT, File Out DAT and Web Client DAT do it. `create_operator`, `set_op_parameter`, `pulse_op_parameter` and `set_dat_content` are marked destructive and open-world for that reason. Connect only agents you trust, as with the TouchDesigner Textport. Recursive graph, parameter, connector, JSON, and DAT operations are bounded; DAT writes use optional SHA-256 optimistic concurrency and only target Text/Table DATs. DAT text is treated as arbitrary Unicode data rather than a finite language list: RTL text, combining marks, ZWJ sequences, and non-BMP characters are preserved without language detection or normalization. Operator and parameter identifiers still follow TouchDesigner's own naming rules. The adapter binds to loopback by default. Do not expose the per-instance port directly to an untrusted network. Use the Meshy DCC gateway when multiple instances or attributable agent sessions are required.
 
 ## Runtime configuration
 

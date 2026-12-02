@@ -333,6 +333,41 @@ def test_a_gltf_that_reaches_outside_its_folder_is_refused(fake_td, tmp_path, ur
     assert fake_td.op("/project1/model") is None
 
 
+@pytest.mark.parametrize(
+    "uri",
+    ["..\\outside.bin", "..%5Coutside.bin", "sub\\model.bin", "..%2Foutside.bin", "%2E%2E%2Foutside.bin"],
+)
+def test_backslashes_and_encoded_separators_are_refused(fake_td, tmp_path, uri):
+    from meshy_dcc_touchdesigner.meshy_ops import MeshyModelError, import_meshy_model
+
+    folder = tmp_path / "model"
+    (folder / "sub").mkdir(parents=True)
+    (folder / "sub" / "model.bin").write_bytes(b"\0" * 4)
+    model = folder / "model.gltf"
+    model.write_text(json.dumps({"asset": {"version": "2.0"}, "buffers": [{"uri": uri}]}), encoding="utf-8")
+
+    with pytest.raises(MeshyModelError) as raised:
+        import_meshy_model(str(model))
+    assert raised.value.code == "external_reference"
+    assert fake_td.op("/project1/model") is None
+
+
+def test_buffers_are_checked_as_well_as_images(fake_td, tmp_path):
+    from meshy_dcc_touchdesigner.meshy_ops import MeshyModelError, import_meshy_model
+
+    folder = tmp_path / "model"
+    folder.mkdir()
+    (tmp_path / "outside.bin").write_bytes(b"\0" * 4)
+    model = folder / "model.gltf"
+    document = {"asset": {"version": "2.0"}, "buffers": [{"uri": "../outside.bin", "byteLength": 4}], "images": []}
+    model.write_text(json.dumps(document), encoding="utf-8")
+
+    with pytest.raises(MeshyModelError) as raised:
+        import_meshy_model(str(model))
+    assert raised.value.code == "external_reference"
+    assert "outside.bin" in str(raised.value)
+
+
 def test_a_glb_whose_json_points_outside_its_folder_is_refused(fake_td, tmp_path):
     from meshy_dcc_touchdesigner.meshy_ops import MeshyModelError, import_meshy_model
 

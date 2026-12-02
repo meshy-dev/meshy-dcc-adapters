@@ -136,7 +136,9 @@ of a package folder. `MESHY_DCC_TOUCHDESIGNER_INTEGRATION_ROOT` moves the
 - `No module named td` in a terminal is expected; the `td` module exists only
   inside TouchDesigner.
 - No tool runs Python it is given: use the typed operator, parameter, DAT,
-  timeline and import tools.
+  timeline and import tools. They are not a sandbox, though: they can build
+  operators that run Python, read and write files or use the network. See
+  [Security controls](README.md#security-controls) before connecting an agent.
 
 TouchDesigner references: [Execute DAT](https://docs.derivative.ca/Execute_DAT),
 [glTF In COMP](https://docs.derivative.ca/GlTF_In_COMP),

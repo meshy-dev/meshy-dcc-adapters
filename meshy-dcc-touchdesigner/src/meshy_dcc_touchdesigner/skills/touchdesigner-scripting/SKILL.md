@@ -41,11 +41,16 @@ never access TouchDesigner operators from a background thread.
 - `/` cannot be deleted.
 - Recursive graph, parameter, connector, JSON, and DAT results have explicit
   size/count limits.
-- DAT mutation is restricted to Text DAT and Table DAT; executable DAT types
-  are rejected.
+- `set_dat_content` edits only Text DAT and Table DAT. That limits this one
+  tool, not the graph: an Execute DAT can still be created and pointed at a
+  script file with `set_op_parameter`.
 - DAT text is opaque Unicode data: never detect a language, normalize content,
   or assume LTR layout. TouchDesigner still owns identifier naming rules.
-- No tool runs Python or evaluates an expression it is given. Operators that
-  TouchDesigner scripts itself (Script operators and their callbacks DAT,
-  component extensions) can still be authored with these tools, so do not
-  build them unless the user asked for that.
+- No tool runs Python or evaluates an expression it is given, but these tools
+  are not a sandbox. Operators that TouchDesigner scripts itself (Script
+  operators and their callbacks DAT, Execute DATs, component extensions) can
+  be authored with them, and ordinary operators (File In/Out DAT, Web Client
+  DAT) read and write files and use the network. `create_operator`,
+  `set_op_parameter`, `pulse_op_parameter` and `set_dat_content` are marked
+  destructive and open-world. Do not build such operators unless the user
+  asked for that.

@@ -108,7 +108,8 @@ tools:
     tags: [touchdesigner, operator, parameter, inspect]
 
   - name: create_operator
-    description: Create an operator inside a component using a documented TouchDesigner type name such as noiseTOP.
+    description: Create an operator inside a component using a documented TouchDesigner type name such as noiseTOP. Any type is accepted, including Script, Execute, File Out and Web Client operators that run Python, write files or use the network.
+    risk: host_script_execution
     source_file: scripts/create_operator.py
     execution: sync
     job_strategy: monolithic
@@ -135,9 +136,9 @@ tools:
           additionalProperties: true
     annotations:
       read_only_hint: false
-      destructive_hint: false
+      destructive_hint: true
       idempotent_hint: false
-      open_world_hint: false
+      open_world_hint: true
     tags: [touchdesigner, operator, create, node-graph]
 
   - name: connect_operators
@@ -175,7 +176,8 @@ tools:
     tags: [touchdesigner, operator, connect, node-graph]
 
   - name: set_op_parameter
-    description: Set one TouchDesigner parameter and return its evaluated value for read-back verification.
+    description: Set one TouchDesigner parameter and return its evaluated value for read-back verification. Parameters such as file, callbacks, url and extension objects can make TouchDesigner read or write files, use the network or run Python.
+    risk: host_script_execution
     source_file: scripts/set_op_parameter.py
     execution: sync
     job_strategy: monolithic
@@ -202,9 +204,9 @@ tools:
           additionalProperties: true
     annotations:
       read_only_hint: false
-      destructive_hint: false
+      destructive_hint: true
       idempotent_hint: true
-      open_world_hint: false
+      open_world_hint: true
     tags: [touchdesigner, operator, parameter, edit]
 
   - name: capture_top
@@ -398,7 +400,8 @@ tools:
     tags: [touchdesigner, operator, connector, disconnect]
 
   - name: pulse_op_parameter
-    description: Pulse one exact parameter using bounded value, frame, or second duration arguments.
+    description: Pulse one exact parameter using bounded value, frame, or second duration arguments. Pulses such as write, request, setuppars and reinitextensions can write files, send requests or run Python.
+    risk: host_script_execution
     source_file: scripts/pulse_op_parameter.py
     execution: sync
     job_strategy: monolithic
@@ -427,9 +430,9 @@ tools:
           additionalProperties: true
     annotations:
       read_only_hint: false
-      destructive_hint: false
+      destructive_hint: true
       idempotent_hint: false
-      open_world_hint: false
+      open_world_hint: true
     tags: [touchdesigner, operator, parameter, pulse]
 
   - name: set_operator_flags
@@ -542,7 +545,8 @@ tools:
     tags: [touchdesigner, dat, text, inspect]
 
   - name: set_dat_content
-    description: Replace one Text or Table DAT using bounded Unicode and optional SHA-256 optimistic concurrency.
+    description: Replace one Text or Table DAT using bounded Unicode and optional SHA-256 optimistic concurrency. A Text DAT can be the Python that a Script operator or an extension runs.
+    risk: host_script_execution
     source_file: scripts/set_dat_content.py
     execution: sync
     job_strategy: monolithic
@@ -569,9 +573,9 @@ tools:
           additionalProperties: true
     annotations:
       read_only_hint: false
-      destructive_hint: false
+      destructive_hint: true
       idempotent_hint: true
-      open_world_hint: false
+      open_world_hint: true
     tags: [touchdesigner, dat, text, unicode, edit]
 
   - name: get_timeline_state

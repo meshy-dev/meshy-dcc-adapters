@@ -35,4 +35,8 @@ upstream and shares no names with one. Keep `LICENSE` and `NOTICE` intact.
 Tests: install the `meshy_dcc_core` wheel (`--no-deps`), this package
 (`--no-deps -e .`) and `pytest pyyaml jsonschema` into a venv, then
 `PYTHONPATH=src:. python -m pytest tests` and `python tools/lint_skills.py`.
+`tests/conftest.py` drops every `MESHY_DCC_*` variable passed in and points
+home, data, registry, gateway port and the integration folder at temporary
+folders before any test imports the adapter; keep it that way (constructing a
+server writes logs, a jobs database and a skills folder under home).
 Local commits only; do not push or publish unless the user asks.

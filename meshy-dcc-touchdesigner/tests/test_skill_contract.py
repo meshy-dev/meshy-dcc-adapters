@@ -108,3 +108,36 @@ def test_the_skill_lint_script_checks_every_bundled_skill():
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert "validated 2 bundled skills" in completed.stdout
+
+
+SCRIPT_CAPABLE = ("create_operator", "set_op_parameter", "pulse_op_parameter", "set_dat_content")
+
+
+def test_tools_that_can_make_touchdesigner_run_scripts_are_labelled_so():
+    tools = yaml.safe_load((SKILL_ROOT / "tools.yaml").read_text(encoding="utf-8"))["tools"]
+    by_name = {tool["name"]: tool for tool in tools}
+
+    for name in SCRIPT_CAPABLE:
+        tool = by_name[name]
+        assert tool["annotations"]["destructive_hint"] is True, name
+        assert tool["annotations"]["open_world_hint"] is True, name
+        assert tool["annotations"]["read_only_hint"] is False, name
+        assert tool["risk"] == "host_script_execution", name
+        assert "Python" in tool["description"], name
+    report = validate_skill(str(SKILL_ROOT))
+    assert not report.issues, report.issues
+
+
+def test_the_docs_do_not_present_the_graph_tools_as_a_sandbox():
+    root = Path(__file__).parents[1]
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    skill = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
+    install = (root / "install.md").read_text(encoding="utf-8")
+
+    for text in (readme, skill):
+        assert "executable-DAT mutation are always rejected" not in text
+        assert "executable DAT types are rejected" not in text
+    assert "not a sandbox" in readme and "not a sandbox" in skill and "not a sandbox" in install
+    assert "README.md#security-controls" in install
+    assert "File In" in readme and "Web Client" in readme
+    assert "FBX" in readme and "loose USD" in readme
