@@ -36,17 +36,21 @@ tools:
             required when several ZBrush processes run and that is unknown.
         output_dir:
           type: string
-          description: Optional existing directory for the PNG screenshot (default is the system temp directory).
+          description: >-
+            Optional directory for the PNG screenshot. It must already exist
+            (OUTPUT_DIR_MISSING otherwise). Default: one rolling file in the
+            system temp directory.
         probe_timeout_secs:
           type: number
           minimum: 0.5
           maximum: 30
           default: 3
           description: Seconds to wait for the bridge ping before ZBrush counts as blocked.
+    # Only sidecar tools: a main-thread tool would wait behind the note.
     next-tools:
       on-success:
         - zbrush_dialog__click_dialog_button
-        - zbrush_scene__get_scene_info
+        - zbrush_dialog__get_active_dialog
   - name: click_dialog_button
     description: >-
       Click one labelled button (for example OK, Cancel, Yes, No) on the modal
@@ -96,7 +100,10 @@ tools:
             required when several ZBrush processes run and that is unknown.
         output_dir:
           type: string
-          description: Optional existing directory for the PNG screenshot taken before the click.
+          description: >-
+            Optional directory for the PNG screenshot taken before the click. It
+            must already exist (OUTPUT_DIR_MISSING otherwise). Default: one
+            rolling file in the system temp directory.
         probe_timeout_secs:
           type: number
           minimum: 0.5
@@ -107,9 +114,10 @@ tools:
       - arguments:
           button_name: "Symmetrical Triangles Only"
         note: Answer the OBJ import note about polygons with more than four sides.
+    # ZBrush may still be busy or show another note after the click: confirm
+    # with get_active_dialog before any main-thread tool.
     next-tools:
       on-success:
-        - zbrush_scene__get_scene_info
         - zbrush_dialog__get_active_dialog
       on-failure:
         - zbrush_dialog__get_active_dialog

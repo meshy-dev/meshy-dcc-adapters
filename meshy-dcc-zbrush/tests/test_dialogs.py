@@ -8,6 +8,7 @@ import os
 import socket
 import sys
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Dict, List, Optional
@@ -72,7 +73,15 @@ _WINDOW = {"window_id": 7, "process_id": 4321, "x": 10.0, "y": 40.0, "width": 17
 _NOTE_ORIGIN = (200.0, 400.0)
 
 
-def _window_ocr(note: bool = True, *, message: str = "", buttons: tuple = (), heading: str = "") -> dict:
+def _window_ocr(
+    note: bool = True,
+    *,
+    message: str = "",
+    buttons: tuple = (),
+    heading: str = "",
+    trailing: str = "",
+    small_label: str = "",
+) -> dict:
     """Return Vision-style OCR for the whole window, optionally with a note."""
     width, height = _WINDOW["width"], _WINDOW["height"]
 
@@ -112,6 +121,12 @@ def _window_ocr(note: bool = True, *, message: str = "", buttons: tuple = (), he
         if heading:
             # A paragraph gap above the message: too far to join its sentence block.
             lines.append(obs(heading, left + 108, top + 20 - 3.5 * 18.7, 200, 18.7))
+        if trailing:
+            # Its own paragraph under the message, after a blank line.
+            lines.append(obs(trailing, left + 108, top + 20 + 3 * 18.7, 380, 18.7))
+        if small_label:
+            # Smaller palette text showing through the note above the buttons.
+            lines.append(obs(small_label, left + 400, top + 115, 40, 10.0))
         for index, label in enumerate(buttons):
             lines.append(obs(label, left + 117 + 150 * index, top + 140, 100, 15.0))
     return {"width": int(width * 2), "height": int(height * 2), "lines": lines}
@@ -346,6 +361,7 @@ def test_click_dialog_button_clicks_the_label_centre_and_verifies(tmp_path) -> N
 
     assert result["dismissed"] is True
     assert (result["bridge_state_before"], result["bridge_state_after"]) == ("blocked", "ready")
+    assert result["click_sent"] is True
     assert len(backend.clicks) == 1
     pid, x, y = backend.clicks[0]
     assert pid == 4321
@@ -425,15 +441,96 @@ def test_a_destructive_heading_above_the_message_keeps_the_guard(heading: str) -
 @pytest.mark.parametrize(
     ("text", "destructive"),
     [
+        # Each phrase holds only one word of the list, so each word is pinned.
         ("Quit ZBrush?", True),
-        ("Exit without saving?", True),
-        ("Revert to the saved project?", True),
+        ("Quitting now.", True),
+        ("Exit ZBrush now?", True),
+        ("Exiting ZBrush.", True),
+        ("Revert to the last version?", True),
+        ("Reverting the subtool.", True),
         ("The mesh is quite large.", False),
         ("Append to the existing tool?", False),
     ],
 )
 def test_destructive_wording(text: str, destructive: bool) -> None:
     assert _dialogs.is_destructive_text(text) is destructive
+
+
+_BENIGN_MESSAGE = "Are you sure you want to collapse all layers into the base mesh"
+
+
+@pytest.mark.parametrize(
+    "warning",
+    ["This cannot be undone.", "Discard changes?", "All unsaved changes in this project will be lost."],
+)
+def test_a_destructive_paragraph_under_the_message_keeps_the_guard(warning: str) -> None:
+    ocr = _window_ocr(note=False, message=_BENIGN_MESSAGE, trailing=warning, buttons=("OK", "Cancel"))
+    dialog = _dialogs.locate_dialog(_dialogs.text_lines_from_ocr(ocr, _WINDOW))
+    assert dialog is not None
+    assert dialog["message"].splitlines() == [_BENIGN_MESSAGE, warning]
+    assert (dialog["kind"], dialog["destructive"]) == ("destructive_confirmation", True)
+    assert [item["text"] for item in dialog["buttons"]] == ["OK", "Cancel"]
+
+    backend = _FakeBackend(ocr)
+    info = _dialogs.get_active_dialog(_FakeBridge(["blocked"]), backend=backend)
+    assert warning in info["dialog_text"].splitlines()
+    with pytest.raises(_dialogs.DialogError) as caught:
+        _dialogs.click_dialog_button(_FakeBridge(["blocked"]), "OK", backend=backend, settle_seconds=0)
+    assert caught.value.code == "DESTRUCTIVE_CONFIRMATION"
+    assert backend.clicks == []
+    _dialogs.click_dialog_button(_FakeBridge(["blocked", "ready"]), "Cancel", backend=backend, settle_seconds=0)
+    assert len(backend.clicks) == 1
+
+
+def test_a_benign_paragraph_under_the_message_joins_the_text_only() -> None:
+    ocr = _window_ocr(
+        note=False, message=_BENIGN_MESSAGE, trailing="The layers stay visible in the list.", buttons=("OK", "Cancel")
+    )
+    dialog = _dialogs.locate_dialog(_dialogs.text_lines_from_ocr(ocr, _WINDOW))
+    assert dialog["message"].splitlines() == [_BENIGN_MESSAGE, "The layers stay visible in the list."]
+    assert dialog["destructive"] is False
+
+
+def test_smaller_text_above_the_buttons_is_listed_and_counts_as_destructive() -> None:
+    ocr = _window_ocr(note=False, message=_BENIGN_MESSAGE, small_label="Clear", buttons=("OK", "Cancel"))
+    dialog = _dialogs.locate_dialog(_dialogs.text_lines_from_ocr(ocr, _WINDOW))
+    assert dialog["message"] == _BENIGN_MESSAGE
+    assert dialog["other_labels"] == ["Clear"]
+    assert dialog["destructive"] is True
+
+
+def test_palette_text_below_the_buttons_does_not_make_a_note_destructive() -> None:
+    ocr = _window_ocr(note=False, message=_BENIGN_MESSAGE, buttons=("OK", "Cancel"))
+    width, height = _WINDOW["width"], _WINDOW["height"]
+    left, top = _NOTE_ORIGIN
+    below = {"text": "Undo", "confidence": 1.0, "x": (left + 300) / width, "y": 1 - (top + 185) / height}
+    below.update(w=40 / width, h=10 / height)
+    ocr["lines"].append(below)
+    dialog = _dialogs.locate_dialog(_dialogs.text_lines_from_ocr(ocr, _WINDOW))
+    assert "Undo" in dialog["other_labels"]
+    assert dialog["destructive"] is False
+
+
+def test_text_beside_or_far_below_the_message_stays_out_of_it() -> None:
+    width, height = _WINDOW["width"], _WINDOW["height"]
+    left, top = _NOTE_ORIGIN
+
+    def obs(text: str, x: float, y: float, w: float) -> dict:
+        line = {"text": text, "confidence": 1.0, "x": x / width, "y": 1 - (y + 18.7) / height}
+        line.update(w=w / width, h=18.7 / height)
+        return line
+
+    ocr = {
+        "lines": [
+            obs(_BENIGN_MESSAGE, left + 108, top + 20, 420),
+            # Beside the message on its row, and (with no button row read) far below it.
+            obs("The palette keeps its size.", left + 540, top + 20, 100),
+            obs("Lightbox opens with the last folder.", left + 108, top + 20 + 6 * 18.7, 300),
+        ]
+    }
+    dialog = _dialogs.locate_dialog(_dialogs.text_lines_from_ocr(ocr, _WINDOW))
+    assert dialog["message"] == _BENIGN_MESSAGE
+    assert dialog["buttons"] == []
 
 
 def test_click_dialog_button_refuses_on_a_locked_screen() -> None:
@@ -478,6 +575,86 @@ def test_failed_default_capture_leaves_only_the_rolling_file(tmp_path, monkeypat
             _dialogs.get_active_dialog(_FakeBridge(["blocked"]), backend=_MismatchedCapture())
         assert caught.value.code == "CAPTURE_MISMATCH"
     assert [path.name for path in (tmp_path / "meshy-dcc-zbrush").iterdir()] == ["zbrush-dialog-latest.png"]
+
+
+@pytest.mark.parametrize("make_target", [lambda root: root / "missing", lambda root: root / "file.png"])
+def test_output_dir_must_already_exist(tmp_path, make_target) -> None:
+    target = make_target(tmp_path)
+    if target.name == "file.png":
+        target.write_bytes(b"x")
+    backend = _FakeBackend()
+    with pytest.raises(_dialogs.DialogError) as caught:
+        _dialogs.get_active_dialog(_FakeBridge(["blocked"]), backend=backend, output_dir=str(target))
+    assert caught.value.code == "OUTPUT_DIR_MISSING"
+    assert backend.captures == []
+
+    # The click checks before it probes, so ZBrush is never brought forward for it.
+    bridge, backend = _FakeBridge(["blocked"]), _FakeBackend()
+    with pytest.raises(_dialogs.DialogError) as caught:
+        _dialogs.click_dialog_button(
+            bridge, "Symmetrical Triangles Only", backend=backend, output_dir=str(target), settle_seconds=0
+        )
+    assert caught.value.code == "OUTPUT_DIR_MISSING"
+    assert bridge.calls == [] and backend.captures == [] and backend.clicks == []
+
+    # Nothing is written while ZBrush answers, so the directory does not matter then.
+    idle = _dialogs.get_active_dialog(_FakeBridge(["ready"]), backend=_FakeBackend(), output_dir=str(target))
+    assert idle["zbrush_blocked"] is False
+    assert not (tmp_path / "missing").exists()
+
+
+def test_click_reports_click_sent_when_giving_focus_back_fails(tmp_path) -> None:
+    class _FocusBackend(_FakeBackend):
+        @contextmanager
+        def foreground(self, window: Dict[str, Any]):
+            yield
+            raise _dialogs.DialogError("OSASCRIPT_FAILED", "osascript did not complete")
+
+    backend = _FocusBackend()
+    with pytest.raises(_dialogs.DialogError) as caught:
+        _dialogs.click_dialog_button(
+            _FakeBridge(["blocked"]), "Symmetrical Triangles Only", backend=backend, settle_seconds=0
+        )
+    assert caught.value.code == "OSASCRIPT_FAILED"
+    assert caught.value.context["click_sent"] is True
+    assert caught.value.context["button"] == "Symmetrical Triangles Only"
+    assert "do not click again" in caught.value.prompt
+    assert len(backend.clicks) == 1
+
+    # Nothing was clicked: the refusal is reported without click_sent.
+    refused = _FocusBackend()
+    with pytest.raises(_dialogs.DialogError) as caught:
+        _dialogs.click_dialog_button(_FakeBridge(["blocked"]), "Delete All", backend=refused, settle_seconds=0)
+    assert "click_sent" not in caught.value.context
+    assert refused.clicks == []
+
+    class _ClickFails(_FakeBackend):
+        def __init__(self, code: str) -> None:
+            super().__init__()
+            self.code = code
+
+        def click(self, window: Dict[str, Any], x: float, y: float) -> Dict[str, Any]:
+            raise _dialogs.DialogError(self.code, "click failed")
+
+    with pytest.raises(_dialogs.DialogError) as caught:
+        _dialogs.click_dialog_button(
+            _FakeBridge(["blocked"]), "Symmetrical Triangles Only", backend=_ClickFails("OSASCRIPT_FAILED")
+        )
+    assert caught.value.context["click_sent"] == "unknown"
+    with pytest.raises(_dialogs.DialogError) as caught:
+        _dialogs.click_dialog_button(
+            _FakeBridge(["blocked"]), "Symmetrical Triangles Only", backend=_ClickFails("DIALOG_NOT_FRONTMOST")
+        )
+    assert "click_sent" not in caught.value.context
+
+    click_mod = _load_skill_script("click_dialog_button.py")
+    with (
+        patch.object(_dialogs, "sidecar_bridge", return_value=_FakeBridge(["blocked"])),
+        patch.object(_dialogs, "default_backend", return_value=_FocusBackend()),
+    ):
+        envelope = click_mod.click_dialog_button(button_name="Symmetrical Triangles Only", output_dir=str(tmp_path))
+    assert (envelope["success"], envelope["error"]) == (False, "OSASCRIPT_FAILED")
+    assert envelope["context"]["click_sent"] is True
 
 
 def test_click_dialog_button_reports_a_dialog_that_still_blocks() -> None:
@@ -805,9 +982,17 @@ def test_dialog_tools_stay_off_the_zbrush_main_thread() -> None:
     # holds the main thread, so they would wait behind the note they should answer.
     data = yaml.safe_load((_SKILL_DIR / "tools.yaml").read_text(encoding="utf-8"))
     assert {tool["affinity"] for tool in data["tools"]} == {"any"}
-    # After a failure ZBrush may still be blocked: never suggest a main-thread tool then.
+    # ZBrush may still be blocked after any dialog call, success or failure: a
+    # suggested main-thread tool would wait behind the note until the client gives up.
+    affinity = {}
+    for tools_yaml in _SKILL_DIR.parent.glob("*/tools.yaml"):
+        prefix = tools_yaml.parent.name.replace("-", "_")
+        for item in yaml.safe_load(tools_yaml.read_text(encoding="utf-8"))["tools"]:
+            affinity[f"{prefix}__{item['name']}"] = item["affinity"]
     for tool in data["tools"]:
-        assert all(name.startswith("zbrush_dialog__") for name in tool["next-tools"].get("on-failure", [])), tool
+        suggested = [name for outcome in tool["next-tools"].values() for name in outcome]
+        assert suggested, tool["name"]
+        assert {name: affinity.get(name) for name in suggested} == {name: "any" for name in suggested}, tool["name"]
     sources = [_SKILL_DIR / tool["source_file"] for tool in data["tools"]] + [Path(_dialogs.__file__)]
     for path in sources:
         text = path.read_text(encoding="utf-8")

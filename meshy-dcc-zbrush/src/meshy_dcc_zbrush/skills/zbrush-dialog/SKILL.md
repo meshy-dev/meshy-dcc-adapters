@@ -47,12 +47,37 @@ these tools never send work to ZBrush. They run in the sidecar process:
   `dialog_kind` is `informational`, `question`, or
   `destructive_confirmation`. On a destructive note every button except
   Cancel needs `allow_destructive=true`; pass it only after the user approves.
+- `dialog_text` holds every line in the note's font from its heading down to
+  the button row, including a warning in its own paragraph. Smaller text in
+  that area is palette text showing through the note; it is listed in
+  `other_labels`. Destructive wording in any of these lines, or in a button
+  label, makes the note destructive.
+- While ZBrush is blocked, call only the tools of this skill. After a click,
+  call `get_active_dialog` again and use other ZBrush tools only once it
+  reports that ZBrush is not blocked: they wait behind an open note.
+- If a click fails with `click_sent: true` (the click was posted and only
+  giving the focus back failed) or `click_sent: "unknown"` (osascript failed
+  while posting it), do not click again: call `get_active_dialog` to see
+  whether ZBrush is still blocked.
 - A long native operation (for example a big remesh) also stops ping replies.
   Check the returned text: if no dialog text is visible, wait instead of
   clicking.
 - A call that timed out still runs after the note is dismissed. Do not resend
   it; read the scene state first.
 - Some notes have no title; use the visible message text to identify them.
+- `output_dir` must be an existing directory (`OUTPUT_DIR_MISSING`
+  otherwise). Without it, the screenshot is one rolling file in the system
+  temp directory.
+
+## English interface only
+
+The destructive word list (undo, delete, remove, overwrite, replace, discard,
+erase, lose/lost, clear, unsaved, save, reset, permanent, irreversible,
+revert, quit, exit) and the Cancel exemption only recognise English text.
+With ZBrush in another language a destructive note is not recognised, so
+every button can be clicked without `allow_destructive`, and the local word
+for Cancel is not exempt. Use the English interface, or treat every note as
+destructive and ask the user before answering it.
 
 ## What the user sees
 

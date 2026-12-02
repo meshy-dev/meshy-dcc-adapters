@@ -43,7 +43,10 @@ def click_dialog_button(
     )
     return zb_success(
         message,
-        prompt="Queued calls that timed out may now run; read the scene state before retrying any call.",
+        prompt=(
+            "Call zbrush_dialog__get_active_dialog to confirm ZBrush is free before any other ZBrush tool. "
+            "Queued calls that timed out may now run; read the scene state before retrying any call."
+        ),
         **result,
     )
 

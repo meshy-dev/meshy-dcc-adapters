@@ -377,6 +377,7 @@ def test_dialog_tools_run_while_a_main_affinity_call_waits_on_a_blocked_zbrush(t
     assert _tool_spec("zbrush-dialog", "click_dialog_button")["affinity"] == "any"
 
     shots = tmp_path / "shots"
+    shots.mkdir()
     bridge = _StuckBridge()
     process, mcp_port, log_path = _start_sidecar(tmp_path, socket_port=bridge.port, boot=_SCRIPTED_DIALOG_SIDECAR)
     pending: Dict[str, Any] = {}

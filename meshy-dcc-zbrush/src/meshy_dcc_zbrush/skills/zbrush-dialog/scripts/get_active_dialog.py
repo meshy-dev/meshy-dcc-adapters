@@ -51,7 +51,11 @@ def get_active_dialog(
             prompt="ZBrush may be running a long operation. Wait, then call this tool again; do not click.",
             **info,
         )
-    return zb_success("No modal dialog is blocking ZBrush", **info)
+    return zb_success(
+        "No modal dialog is blocking ZBrush",
+        prompt="ZBrush answers again; the other ZBrush tools can run.",
+        **info,
+    )
 
 
 def main(**kwargs: Any) -> dict:

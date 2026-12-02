@@ -240,9 +240,12 @@ def locate_dialog(lines: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
 
     The message is the largest block of stacked sentence lines; ordinary
     palette labels are short and never form one. Buttons are confidently read
-    short labels below the message, in the largest font found there. Smaller
-    labels in that area are palette text that shows through the translucent
-    note; they are reported as ``other_labels`` and are never clickable.
+    short labels below the message, in the largest font found there. Every
+    other line from the heading down to the button row in the note's font is
+    part of the message too. Smaller text in that area is palette text that
+    shows through the translucent note: it is reported in ``other_labels`` and
+    still counts when deciding whether the note is destructive. Smaller labels
+    at the button row are listed as well but do not count. None is clickable.
     """
     lines = [item for item in lines if not item.get("in_window_chrome")]
     block = _message_block(lines)
@@ -268,7 +271,6 @@ def locate_dialog(lines: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         line_height,
     )
     kept = {id(item) for item in buttons}
-    other_labels = [item["text"] for item in _in_rows(candidates, line_height) if id(item) not in kept]
     # A short heading is not a sentence block of its own, but it is part of the
     # note: leaving it out could hide destructive wording such as "Overwrite?".
     top = min(item["bounds"]["y"] for item in block)
@@ -279,16 +281,47 @@ def locate_dialog(lines: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         and item["bounds"]["height"] >= _BUTTON_FONT_RATIO * line_height
         and min(_right(item), right) > max(item["bounds"]["x"], left)
     ]
-    return _dialog_result(headings + block, buttons, other_labels)
+    # So is every other line under the message down to the button row, such as
+    # a warning in its own paragraph ("This cannot be undone."). Without a
+    # button row, look as far below the message as headings may sit above it.
+    button_top = min((item["bounds"]["y"] for item in buttons), default=bottom + _HEADING_LINES * line_height)
+    taken = in_block | kept | {id(item) for item in headings}
+    between = [
+        item
+        for item in lines
+        if id(item) not in taken
+        and top <= item["bounds"]["y"] < button_top - 0.25 * line_height
+        and min(_right(item), right) > max(item["bounds"]["x"], left)
+    ]
+    paragraphs = [item for item in between if item["bounds"]["height"] >= _BUTTON_FONT_RATIO * line_height]
+    in_message = {id(item) for item in paragraphs}
+    # Smaller text there shows through the note; it is listed and, being inside
+    # the note, still counts for the destructive check. Labels at or below the
+    # button row are palette text outside the note's wording and do not count.
+    inside = [item for item in between if id(item) not in in_message]
+    other = [item for item in candidates if id(item) not in kept and id(item) not in in_message]
+    listed = {id(item) for item in other}
+    other += [item for item in inside if id(item) not in listed]
+    message = sorted(headings + block + paragraphs, key=lambda item: (item["bounds"]["y"], item["bounds"]["x"]))
+    return _dialog_result(
+        message,
+        buttons,
+        [item["text"] for item in _in_rows(other, line_height)],
+        extra_text=[item["text"] for item in inside],
+    )
 
 
 def _dialog_result(
-    message_lines: List[Dict[str, Any]], buttons: List[Dict[str, Any]], other_labels: List[str]
+    message_lines: List[Dict[str, Any]],
+    buttons: List[Dict[str, Any]],
+    other_labels: List[str],
+    extra_text: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     message = "\n".join(item["text"] for item in message_lines)
     # OCR may miss another button. One recognized label does not make a
     # destructive message safe to acknowledge without explicit approval.
-    destructive = is_destructive_text(message) or any(is_destructive_text(item["text"]) for item in buttons)
+    texts = [message] + [item["text"] for item in buttons] + list(extra_text or [])
+    destructive = any(is_destructive_text(text) for text in texts)
     if destructive:
         kind = "destructive_confirmation"
     else:
@@ -373,12 +406,28 @@ def find_button(lines: List[Dict[str, Any]], button_name: str, match: str = "exa
     return found[0]
 
 
+def _existing_output_dir(output_dir: str) -> str:
+    """Return ``output_dir`` as an absolute path; like the other tools, it must already exist."""
+    directory = os.path.abspath(output_dir)
+    if not os.path.isdir(directory):
+        raise DialogError(
+            "OUTPUT_DIR_MISSING",
+            f"Output directory does not exist: {directory}",
+            prompt="Pass an existing directory, or omit output_dir to use the system temp directory.",
+            output_dir=directory,
+        )
+    return directory
+
+
 def _observe(
     backend: Any, process_id: Optional[int], output_dir: Optional[str], window: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
     window = window or backend.find_window(process_id)
-    directory = os.path.abspath(output_dir) if output_dir else os.path.join(tempfile.gettempdir(), "meshy-dcc-zbrush")
-    os.makedirs(directory, exist_ok=True)
+    if output_dir:
+        directory = _existing_output_dir(output_dir)
+    else:
+        directory = os.path.join(tempfile.gettempdir(), "meshy-dcc-zbrush")
+        os.makedirs(directory, exist_ok=True)
     screenshot = os.path.join(directory, f"zbrush-dialog-{os.getpid()}-{time.time_ns()}.png")
     try:
         backend.capture(window, screenshot)
@@ -473,6 +522,8 @@ def click_dialog_button(
     verify_attempts: int = 3,
 ) -> Dict[str, Any]:
     """Click one visible dialog button and verify that the bridge answers again."""
+    if output_dir:
+        _existing_output_dir(output_dir)
     before = probe_bridge(bridge, probe_timeout).get("status")
     if before == STATUS_UNREACHABLE and not _startup_dialog_visible(backend, process_id):
         raise DialogError(
@@ -491,10 +542,30 @@ def click_dialog_button(
     backend = backend or default_backend()
     window = backend.find_window(process_id)
     hold = backend.foreground(window) if hasattr(backend, "foreground") else nullcontext()
-    with hold:
-        observed = _observe(backend, process_id, output_dir, window=window)
-        target, dialog = _choose_button(observed, button_name, match, allow_destructive, before)
-        click = dict(backend.click(window, target["center"]["x"], target["center"]["y"]) or {})
+    click: Optional[Dict[str, Any]] = None
+    clicking = False
+    try:
+        with hold:
+            observed = _observe(backend, process_id, output_dir, window=window)
+            target, dialog = _choose_button(observed, button_name, match, allow_destructive, before)
+            clicking = True
+            click = dict(backend.click(window, target["center"]["x"], target["center"]["y"]) or {})
+    except DialogError as exc:
+        if click is not None:
+            # The click went out; only giving the focus back failed.
+            sent: Any = True
+        elif clicking and exc.code == "OSASCRIPT_FAILED":
+            # osascript died after it may have posted the click.
+            sent = "unknown"
+        else:
+            raise
+        # Say so, or a retry would answer the next note (or click the canvas) a second time.
+        exc.context.update(click_sent=sent, button=target["text"], clicked_at=target["center"])
+        exc.prompt = (
+            "The click may already have been sent; do not click again. Call zbrush_dialog__get_active_dialog "
+            "to see whether ZBrush is still blocked."
+        )
+        raise
     return _verify_click(
         bridge, backend, window, observed, dialog, target, click, before, probe_timeout, settle_seconds, verify_attempts
     )
@@ -564,6 +635,7 @@ def _verify_click(
         "bridge_state_before": before,
         "bridge_state_after": state,
         "dismissed": dismissed,
+        "click_sent": True,
         "click": click,
     }
     if not dismissed and before in {STATUS_BLOCKED, STATUS_UNREACHABLE}:

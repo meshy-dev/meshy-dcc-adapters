@@ -442,6 +442,25 @@ class MacOSBackendGuardTests(unittest.TestCase):
         self.assertIn("Accessibility", raised.exception.prompt)
         self.assertEqual(self.calls("restore_focus"), [(111,)])
 
+    def test_failed_focus_restore_after_the_click_reports_click_sent(self):
+        self.ocr = _alert_ocr("Remesh finished. Keep the new mesh?", ("OK", "Cancel"))
+        original = self.backend._jxa.side_effect
+
+        def restore_fails(source, *args):
+            result = original(source, *args)
+            if source is _dialogs._JXA_RESTORE_FOCUS:
+                raise _dialogs.DialogError("OSASCRIPT_FAILED", "osascript did not complete")
+            return result
+
+        self.backend._jxa.side_effect = restore_fails
+        with self.assertRaises(_dialogs.DialogError) as raised:
+            self.click("OK")
+        self.assertEqual(raised.exception.code, "OSASCRIPT_FAILED")
+        self.assertIs(raised.exception.context["click_sent"], True)
+        self.assertEqual(raised.exception.context["button"], "OK")
+        self.assertIn("do not click again", raised.exception.prompt)
+        self.assertEqual(len(self.calls("click")), 1)
+
     def test_capture_runs_screencapture_by_absolute_path_without_a_shell(self):
         self.ocr = _alert_ocr("Remesh finished. Keep the new mesh?", ("OK", "Cancel"))
         self.click("OK")
