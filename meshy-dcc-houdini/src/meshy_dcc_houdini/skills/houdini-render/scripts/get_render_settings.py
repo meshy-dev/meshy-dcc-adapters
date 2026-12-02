@@ -8,6 +8,7 @@ from _render_common import (  # noqa: E402
     eval_first_parm_named,
     get_node,
     node_summary,
+    output_parm_names,
     read_render_resolution,
 )
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
@@ -179,7 +180,9 @@ def get_render_settings(rop_path: str) -> dict:
             if solaris_error
             else PRIMARY_OUTPUT_PARMS
         )
-        output_parm_name, output_path_pattern = eval_first_parm_named(rop, output_parms, preserve_string=True)
+        output_parm_name, output_path_pattern = eval_first_parm_named(
+            rop, output_parm_names(rop, output_parms), preserve_string=True
+        )
         output_path = eval_first_parm(rop, (output_parm_name,)) if output_parm_name else None
         settings = {
             "rop": node_summary(rop),

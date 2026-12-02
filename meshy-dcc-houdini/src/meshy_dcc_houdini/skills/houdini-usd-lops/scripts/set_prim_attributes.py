@@ -88,7 +88,7 @@ def set_prim_attributes(lop_node_path: str, prim_path: str, attributes: dict, ti
         # Sublayer and reference content sits under a read-only edit target, so
         # author and roll back against a writable layer. The original target is
         # restored afterwards; the readback below reads the composed value.
-        with writable_edit_target(stage, Usd):
+        with writable_edit_target(stage, Usd) as authored_layer:
             try:
                 for name, (type_name, usd_value) in planned.items():
                     attribute = prim.CreateAttribute(name, type_name)
@@ -122,6 +122,7 @@ def set_prim_attributes(lop_node_path: str, prim_path: str, attributes: dict, ti
             skipped_parameters=skipped,
             applied_attributes=applied,
             attribute_readback=readback,
+            authored_layer=authored_layer,
             readback_matches=readback == applied,
             validation_scope="stage_write_and_readback",
         )

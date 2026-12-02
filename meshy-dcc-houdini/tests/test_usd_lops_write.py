@@ -425,6 +425,7 @@ def test_set_prim_attributes_writes_a_sublayer_prim_through_the_session_layer():
     assert context["attribute_readback"] == context["applied_attributes"]
     assert context["readback_matches"] is True
     assert context["skipped_parameters"] == []
+    assert context["authored_layer"] == "session"
 
 
 def test_set_prim_attributes_restores_the_original_edit_target_after_a_sublayer_write():
@@ -454,6 +455,7 @@ def test_set_prim_attributes_leaves_an_editable_edit_target_in_place():
     with patch.dict(sys.modules, dict(_pxr_modules(), hou=hou)):
         result = _load("set_prim_attributes.py").set_prim_attributes("/stage/lopnet1", "/hero", {"density": 2.5})
     assert result["success"], result
+    assert result["context"]["authored_layer"] == "edit_target"
     assert stage.edit_target_history == [stage.GetEditTarget()]
 
 

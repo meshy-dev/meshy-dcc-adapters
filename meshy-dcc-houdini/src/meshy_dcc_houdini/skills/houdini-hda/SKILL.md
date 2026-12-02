@@ -59,10 +59,13 @@ press button parms, and cook the node.
    explicitly namespaced/versioned library with metadata and dependencies.
 4. Gate the result with `validate_hda_contract`.
 5. Use `sync_hda_instance` to match an instance to the current definition and
-   run its native `SyncNodeVersion` handler. With `hda_file`, that library is
-   made the current definition first, even when it is already loaded, and the
-   call fails instead of reporting success when the instance does not end up on
-   that library's version.
+   run its native `SyncNodeVersion` handler. With `hda_file`, the library is
+   reloaded if it is already loaded and then installed with
+   `force_use_assets=True`, which makes **every** definition in that library
+   current, not only the instance's type. A library with no definition for the
+   instance's type is rejected before anything is installed. The call fails
+   instead of reporting success when the instance does not end up matching that
+   library's version.
 6. Use `houdini-hda-automation` graph cooking tools when a reusable
    asset needs pipeline-level verification.
 

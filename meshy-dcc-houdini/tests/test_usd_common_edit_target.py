@@ -80,8 +80,9 @@ def test_editable_target_is_left_untouched():
     common = _load_common()
     original = _writable_target()
     stage = _Stage(original, _session_layer())
-    with common.writable_edit_target(stage, _Usd):
+    with common.writable_edit_target(stage, _Usd) as authored_layer:
         assert stage.GetEditTarget() is original
+    assert authored_layer == "edit_target"
     assert stage.GetEditTarget() is original
     assert stage.set_calls == []
 
@@ -91,10 +92,11 @@ def test_read_only_target_is_swapped_for_session_and_restored():
     original = _read_only_target()
     session = _session_layer()
     stage = _Stage(original, session)
-    with common.writable_edit_target(stage, _Usd):
+    with common.writable_edit_target(stage, _Usd) as authored_layer:
         active = stage.GetEditTarget()
         assert active is not original
         assert active.GetLayer() is session
+    assert authored_layer == "session"
     assert stage.GetEditTarget() is original
 
 

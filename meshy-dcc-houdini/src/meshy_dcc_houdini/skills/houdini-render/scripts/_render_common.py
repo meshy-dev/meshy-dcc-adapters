@@ -72,6 +72,25 @@ def set_first_parm(node: Any, names: Sequence[str], value: Any) -> Optional[str]
     return None
 
 
+def output_parm_names(node: Any, names: Sequence[str] = PRIMARY_OUTPUT_PARMS) -> tuple:
+    """Order *names* so a SOHO ROP that writes its script to disk reports that file.
+
+    A Mantra ROP always has ``vm_picture``, but with ``soho_outputmode`` set to 1
+    it writes the IFD to ``soho_diskfile`` instead of rendering images.
+    """
+    names = tuple(names)
+    if "soho_diskfile" not in names:
+        return names
+    mode = node.parm("soho_outputmode")
+    try:
+        value = mode.eval() if mode is not None else None
+    except Exception:  # noqa: BLE001
+        value = None
+    if isinstance(value, int) and value == 1:
+        return ("soho_diskfile",) + tuple(name for name in names if name != "soho_diskfile")
+    return names
+
+
 def eval_first_parm(node: Any, names: Sequence[str], preserve_string: bool = False):
     """Eval the first existing parm/parm-tuple in *names*, else None."""
     return eval_first_parm_named(node, names, preserve_string=preserve_string)[1]

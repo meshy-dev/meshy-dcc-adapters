@@ -1150,8 +1150,15 @@ class TestRenderSettings:
         output_parm = _scalar_parm(pattern)
         output_tuple = MagicMock()
         output_tuple.eval.return_value = ("/show/ifds/shot.0001.ifd",)
+        # A real Mantra ROP always has vm_picture; with soho_outputmode = 1 it
+        # writes the IFD to soho_diskfile instead of rendering images.
+        parms = {
+            "vm_picture": _scalar_parm("$HIP/render/shot.$F4.exr"),
+            "soho_diskfile": output_parm,
+            "soho_outputmode": _scalar_parm(1),
+        }
         rop = _node("/out/mantra1", "mantra1", "ifd")
-        rop.parm.side_effect = lambda name: output_parm if name == "soho_diskfile" else None
+        rop.parm.side_effect = parms.get
         rop.parmTuple.side_effect = lambda name: output_tuple if name == "soho_diskfile" else None
         mock_hou = MagicMock()
         mock_hou.frame.return_value = 1.0
@@ -2802,6 +2809,33 @@ class TestRenderExecution:
         assert result["context"]["output_parm_name"] == "soho_diskfile"
         launch.assert_called_once_with(mock_hou, "/out/mantra1", [24, 24], pattern)
         rop.render.assert_not_called()
+
+    @pytest.mark.parametrize(("output_mode", "expected"), [(1, "soho_diskfile"), (0, "vm_picture")])
+    def test_render_rop_reports_the_ifd_file_when_mantra_writes_to_disk(
+        self, tmp_path: Path, output_mode: int, expected: str
+    ) -> None:
+        mod = _load_script("houdini-render", "render_rop.py")
+        parms = {
+            "vm_picture": _scalar_parm(str(tmp_path / "beauty.$F4.exr")),
+            "soho_diskfile": _scalar_parm(str(tmp_path / "shot.$F4.ifd")),
+            "soho_outputmode": _scalar_parm(output_mode),
+        }
+        rop = _node("/out/mantra1", "mantra1", "ifd")
+        rop.parmTuple.return_value = None
+        rop.parm.side_effect = parms.get
+        mock_hou = MagicMock()
+        mock_hou.node.return_value = rop
+        mock_hou.isUIAvailable.return_value = False
+        job = {"job_id": "d" * 32, "state": "queued", "pid": 4321}
+
+        with patch.dict(sys.modules, {"hou": mock_hou}), patch.object(
+            mod, "launch_background_render", return_value=job
+        ) as launch:
+            result = mod.render_rop("/out/mantra1", frame_range=[1, 1], background=True)
+
+        assert result["success"] is True
+        assert result["context"]["output_parm_name"] == expected
+        launch.assert_called_once_with(mock_hou, "/out/mantra1", [1, 1], parms[expected].unexpandedString())
 
     def test_render_rop_rejects_headless_opengl_before_background_launch(self, tmp_path: Path) -> None:
         mod = _load_script("houdini-render", "render_rop.py")

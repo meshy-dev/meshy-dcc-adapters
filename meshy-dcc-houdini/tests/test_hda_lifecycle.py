@@ -384,9 +384,56 @@ def test_sync_hda_instance_forces_an_already_loaded_library_current(tmp_path: Pa
     assert context["version"] == "2.0"
     assert context["target_version"] == "2.0"
     assert context["matched_current_definition"] is True
+    # Reload picks up edits saved outside the session; the forced install then
+    # makes the library current.
+    assert [call[0] for call in mock_hou.hda.mock_calls if call[0] in ("reloadFile", "installFile")] == [
+        "reloadFile",
+        "installFile",
+    ]
+    mock_hou.hda.reloadFile.assert_called_once_with(str(library))
     mock_hou.hda.installFile.assert_called_once_with(str(library), force_use_assets=True)
-    mock_hou.hda.reloadFile.assert_not_called()
     node.syncNodeVersionIfNeeded.assert_called_once_with("1.0")
+
+
+def test_sync_hda_instance_installs_a_library_that_is_not_loaded(tmp_path: Path) -> None:
+    mod = _load_script("sync_hda_instance.py")
+    library = tmp_path / "solar.hda"
+    library.write_text("dummy", encoding="utf-8")
+    node = _sync_target_node("2.0")
+
+    mock_hou = MagicMock()
+    mock_hou.node.return_value = node
+    mock_hou.hda.loadedFiles.return_value = []
+    mock_hou.hda.definitionsInFile.return_value = [_library_definition("studio::solar", "2.0")]
+
+    with patch.dict(sys.modules, {"hou": mock_hou}):
+        result = mod.sync_hda_instance("/obj/solar1", "1.0", hda_file=str(library))
+
+    assert result["success"] is True, result
+    mock_hou.hda.reloadFile.assert_not_called()
+    mock_hou.hda.installFile.assert_called_once_with(str(library), force_use_assets=True)
+
+
+def test_sync_hda_instance_fails_when_the_instance_does_not_match_the_target(tmp_path: Path) -> None:
+    mod = _load_script("sync_hda_instance.py")
+    library = tmp_path / "solar.hda"
+    library.write_text("dummy", encoding="utf-8")
+    # The node type resolves to the target version, but the instance was left
+    # on another definition because matching was turned off.
+    node = _sync_target_node("2.0", matches_current=False)
+
+    mock_hou = MagicMock()
+    mock_hou.node.return_value = node
+    mock_hou.hda.definitionsInFile.return_value = [_library_definition("studio::solar", "2.0")]
+
+    with patch.dict(sys.modules, {"hou": mock_hou}):
+        result = mod.sync_hda_instance("/obj/solar1", "1.0", hda_file=str(library), match_current=False)
+
+    assert result["success"] is False
+    assert result["context"]["version"] == "2.0"
+    assert result["context"]["matched_current_definition"] is False
+    assert "matches the current definition: False" in skill_error_detail(result)
+    node.matchCurrentDefinition.assert_not_called()
 
 
 def test_sync_hda_instance_fails_when_the_target_version_is_not_reached(tmp_path: Path) -> None:
@@ -430,7 +477,9 @@ def test_sync_hda_instance_fails_when_the_library_lacks_the_node_type(tmp_path: 
     detail = skill_error_detail(result)
     assert "studio::solar" in detail
     assert "solar.hda" in detail
-    mock_hou.hda.installFile.assert_called_once_with(str(library), force_use_assets=True)
+    # Rejected before the library is installed, so nothing in the session changes.
+    mock_hou.hda.installFile.assert_not_called()
+    mock_hou.hda.reloadFile.assert_not_called()
     node.syncNodeVersionIfNeeded.assert_not_called()
 
 

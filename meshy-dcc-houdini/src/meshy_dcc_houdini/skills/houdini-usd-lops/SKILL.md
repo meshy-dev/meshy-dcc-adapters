@@ -82,6 +82,11 @@ writable and composes above every file layer. The original edit target is
 restored once the write (and any rollback) is done. `readback_matches` reads the
 composed value, so it does not depend on which layer was authored.
 
+`authored_layer` reports where the values went: `"edit_target"` or
+`"session"`. OpenUSD does not save the session layer with the stage's root
+layer, so a session write does not change the LOP node's own layer; treat it as
+temporary and author the attribute in the LOP network when it must persist.
+
 All requested attributes are pre-validated before the first write, so a rejected
 entry never leaves a partial write on the stage.
 

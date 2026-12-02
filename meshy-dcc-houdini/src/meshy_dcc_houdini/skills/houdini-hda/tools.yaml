@@ -209,10 +209,10 @@ tools:
   - name: sync_hda_instance
     description: >-
       Match an HDA instance to its current definition and run the asset's native
-      version synchronization handler. With hda_file, that library is made the
-      current definition first, even when it is already loaded, and the call fails
-      instead of reporting success when the instance does not end up on that
-      library's version.
+      version synchronization handler. With hda_file, every definition in that
+      library is made current first, even when it is already loaded, and the
+      call fails instead of reporting success when the instance does not end up
+      matching that library's version.
     input_schema:
       type: object
       required: [node_path, from_version]
@@ -226,9 +226,10 @@ tools:
         hda_file:
           type: string
           description: >-
-            Optional HDA/OTL library to make the current definition and sync
-            against. The call returns an error when the instance does not end up
-            on this library's version.
+            Optional HDA/OTL library to make current and sync against. All of
+            its definitions become current, not only this instance's type. The
+            call returns an error when the instance does not end up matching
+            this library's version.
         match_current:
           type: boolean
           default: true

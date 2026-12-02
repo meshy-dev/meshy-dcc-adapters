@@ -29,14 +29,8 @@ def _version_key(version: str) -> list:
     return key
 
 
-def _library_definition_version(hou, file_path: str, node_type_name: str, node_category) -> Optional[str]:
-    """Return the version *file_path* provides for *node_type_name*.
-
-    A library usually holds one definition per operator but may hold several
-    versions. Prefer the definition Houdini currently resolves the operator to
-    when it comes from this library (after the forced install, that is the one
-    ``matchCurrentDefinition`` binds to), then the preferred definition, then the
-    highest version.
+def _library_definitions(hou, file_path: str, node_type_name: str) -> Optional[list]:
+    """Return the definitions *file_path* has for *node_type_name*.
 
     Return ``None`` when the library cannot be read, so the caller skips the
     version check. Raise :class:`_MissingLibraryDefinition` when the library is
@@ -51,6 +45,21 @@ def _library_definition_version(hou, file_path: str, node_type_name: str, node_c
         raise _MissingLibraryDefinition(
             "library {!r} has no definition for node type {!r}".format(file_path, node_type_name)
         )
+    return definitions
+
+
+def _library_definition_version(hou, file_path: str, node_type_name: str, node_category) -> Optional[str]:
+    """Return the version *file_path* provides for *node_type_name*.
+
+    A library usually holds one definition per operator but may hold several
+    versions. Prefer the definition Houdini currently resolves the operator to
+    when it comes from this library (after the forced install, that is the one
+    ``matchCurrentDefinition`` binds to), then the preferred definition, then the
+    highest version. Returns ``None`` and raises like :func:`_library_definitions`.
+    """
+    definitions = _library_definitions(hou, file_path, node_type_name)
+    if definitions is None:
+        return None
     if len(definitions) == 1:
         return definitions[0].version()
 
@@ -103,13 +112,19 @@ def sync_hda_instance(
 
         target_version = None
         if path is not None:
-            # Houdini makes the most recently installed definition current, not
-            # the highest version, and installing or reloading a library that is
-            # already loaded leaves the current definition unchanged.
-            # force_use_assets=True makes this library's definitions current so
-            # matchCurrentDefinition() below binds to them.
-            hou.hda.installFile(str(path), force_use_assets=True)
             try:
+                # Check before installing so a wrong library changes nothing.
+                _library_definitions(hou, str(path), node_type_name)
+                normalized = os.path.normcase(os.path.abspath(str(path)))
+                if normalized in {os.path.normcase(os.path.abspath(item)) for item in hou.hda.loadedFiles()}:
+                    # Pick up changes saved to the file outside this session.
+                    hou.hda.reloadFile(str(path))
+                # Houdini makes the most recently installed definition current,
+                # not the highest version, so installing or reloading a library
+                # that is already loaded can leave another definition current.
+                # force_use_assets=True makes this library's definitions current
+                # so matchCurrentDefinition() below binds to them.
+                hou.hda.installFile(str(path), force_use_assets=True)
                 target_version = _library_definition_version(hou, str(path), node_type_name, node_type.category())
             except _MissingLibraryDefinition as exc:
                 return skill_error(
@@ -144,13 +159,14 @@ def sync_hda_instance(
         }
         if target_version is not None:
             context["target_version"] = target_version
-            # Read the version back: an install that did not take effect must
-            # not be reported as a successful upgrade.
-            if version != target_version:
+            # Read the version back: an install that did not take effect, or an
+            # instance left on another definition, is not a successful upgrade.
+            if version != target_version or not context["matched_current_definition"]:
                 return skill_error(
                     "HDA instance was not upgraded to the target version",
-                    "target version {!r} was not reached (the node type resolves to version {!r})".format(
-                        target_version, version
+                    "target version {!r} was not reached (the node type resolves to version {!r}; "
+                    "instance matches the current definition: {})".format(
+                        target_version, version, context["matched_current_definition"]
                     ),
                     **context,
                 )

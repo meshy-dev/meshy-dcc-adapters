@@ -93,7 +93,7 @@ def _edit_target_is_writable(target: Any) -> bool:
 
 
 @contextmanager
-def writable_edit_target(stage: Any, Usd: Any) -> Iterator[None]:
+def writable_edit_target(stage: Any, Usd: Any) -> Iterator[str]:
     """Author into *stage* against a layer that can be edited.
 
     A LOP's composed stage (``node.stage()``) often has a read-only edit
@@ -104,6 +104,9 @@ def writable_edit_target(stage: Any, Usd: Any) -> Iterator[None]:
     for the stage's session layer, which is always editable and composes above
     every file layer, and restored on exit so the shared stage keeps no
     edit-target change.
+
+    Yields ``"edit_target"`` when the current target was kept and
+    ``"session"`` when the write goes to the session layer.
     """
     try:
         current = stage.GetEditTarget()
@@ -111,7 +114,7 @@ def writable_edit_target(stage: Any, Usd: Any) -> Iterator[None]:
         current = None
 
     if _edit_target_is_writable(current):
-        yield
+        yield "edit_target"
         return
 
     session_layer = stage.GetSessionLayer()
@@ -121,7 +124,7 @@ def writable_edit_target(stage: Any, Usd: Any) -> Iterator[None]:
     restore = current if _edit_target_layer(current) is not None else None
     stage.SetEditTarget(Usd.EditTarget(session_layer))
     try:
-        yield
+        yield "session"
     finally:
         if restore is not None:
             stage.SetEditTarget(restore)
