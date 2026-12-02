@@ -172,3 +172,129 @@ def test_client_propagates_inner_tool_error(monkeypatch):
     )
     with pytest.raises(official_mcp.OfficialMcpError, match="CaptureViewport failed"):
         client.call_tool("CaptureViewport")
+
+
+def _stub_description_session(monkeypatch, tools, result=None):
+    responses = iter(
+        [
+            _json_response({"result": {}}, headers={"Mcp-Session-Id": "description-session"}),
+            _Response(),
+            _json_response({"result": {"tools": tools}}),
+            _json_response({"result": result or {"structuredContent": {"tools": []}}}),
+        ]
+    )
+    requests = []
+
+    def fake_urlopen(request, timeout):
+        requests.append(request)
+        # A rejected schema closes the session before any tools/call request.
+        return _Response() if request.method == "DELETE" else next(responses)
+
+    monkeypatch.setattr(official_mcp, "urlopen", fake_urlopen)
+    return requests
+
+
+def _describe_toolsets_tool(selector="toolset_names"):
+    # Hand-written schema shaped like the plural discovery tool, not a captured engine response.
+    return {
+        "name": "describe_toolsets",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                selector: {"type": "array", "items": {"type": "string"}},
+                "include_schemas": {"type": "boolean"},
+            },
+            "required": [selector],
+        },
+    }
+
+
+@pytest.mark.parametrize("selector", ["toolset_names", "names"])
+def test_describe_toolset_uses_advertised_plural_schema(monkeypatch, selector):
+    requests = _stub_description_session(
+        monkeypatch, [None, "not a descriptor", {"name": "describe_toolset"}, _describe_toolsets_tool(selector)]
+    )
+
+    result = official_mcp.bridge_official_mcp("describe_toolset", toolset_name="EditorToolset.ActorToolset")
+
+    assert result == {"structuredContent": {"tools": []}}
+    assert json.loads(requests[3].data)["params"] == {
+        "name": "describe_toolsets",
+        "arguments": {selector: ["EditorToolset.ActorToolset"], "include_schemas": True},
+    }
+    assert requests[-1].method == "DELETE"
+
+
+def test_describe_toolset_keeps_singular_call_when_only_it_is_advertised(monkeypatch):
+    requests = _stub_description_session(monkeypatch, [{"name": "list_toolsets"}, {"name": "describe_toolset"}])
+
+    official_mcp.bridge_official_mcp("describe_toolset", toolset_name="ActorTools")
+
+    assert json.loads(requests[3].data)["params"] == {
+        "name": "describe_toolset",
+        "arguments": {"toolset_name": "ActorTools"},
+    }
+    assert requests[-1].method == "DELETE"
+
+
+_PLURAL_SCHEMA = _describe_toolsets_tool()["inputSchema"]
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        None,
+        {},
+        {**_PLURAL_SCHEMA, "type": "string"},
+        {"properties": []},
+        {"properties": {"include_schemas": {"type": "boolean"}}},
+        {"properties": {"names": {"type": "array", "items": {"type": "string"}}}},
+        {
+            "properties": {
+                "names": {"type": "array", "items": {"type": "string"}},
+                "include_schemas": {"type": "string"},
+            }
+        },
+        {
+            "properties": {
+                **_PLURAL_SCHEMA["properties"],
+                "other_names": {"type": "array", "items": {"type": "string"}},
+            }
+        },
+        {**_PLURAL_SCHEMA, "required": ["toolset_names", "unknown"]},
+        {**_PLURAL_SCHEMA, "required": "toolset_names"},
+        {**_PLURAL_SCHEMA, "required": [{}]},
+    ],
+)
+def test_describe_toolset_rejects_unsupported_plural_schema_without_fallback(monkeypatch, schema):
+    requests = _stub_description_session(
+        monkeypatch, [{"name": "describe_toolsets", "inputSchema": schema}, {"name": "describe_toolset"}]
+    )
+
+    with pytest.raises(official_mcp.OfficialMcpError, match="describe_toolsets.*schema"):
+        official_mcp.bridge_official_mcp("describe_toolset", toolset_name="ActorTools")
+
+    assert [request.method for request in requests] == ["POST", "POST", "POST", "DELETE"]
+
+
+def test_describe_toolset_requires_an_advertised_description_tool(monkeypatch):
+    requests = _stub_description_session(monkeypatch, [{"name": "list_toolsets"}, {"name": "call_tool"}])
+
+    with pytest.raises(official_mcp.OfficialMcpError, match="description tool"):
+        official_mcp.bridge_official_mcp("describe_toolset", toolset_name="ActorTools")
+
+    assert [request.method for request in requests] == ["POST", "POST", "POST", "DELETE"]
+
+
+def test_describe_toolset_does_not_retry_singular_after_plural_tool_error(monkeypatch):
+    requests = _stub_description_session(
+        monkeypatch,
+        [_describe_toolsets_tool(), {"name": "describe_toolset"}],
+        {"isError": True, "content": [{"type": "text", "text": "Unknown toolset"}]},
+    )
+
+    with pytest.raises(official_mcp.OfficialMcpError, match="Unknown toolset"):
+        official_mcp.bridge_official_mcp("describe_toolset", toolset_name="ActorTools")
+
+    assert [request.method for request in requests] == ["POST", "POST", "POST", "POST", "DELETE"]
+    assert json.loads(requests[3].data)["params"]["name"] == "describe_toolsets"

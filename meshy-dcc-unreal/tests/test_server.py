@@ -587,6 +587,78 @@ def test_unreal_bootstrap_resolves_plugin_root_without_file_global(monkeypatch, 
     assert len(callbacks) == 1
 
 
+def _forget_module(monkeypatch, name):
+    # setitem records whether the module was loaded, so teardown restores either state.
+    monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.delitem(sys.modules, name)
+
+
+def _run_init_unreal(monkeypatch, plugin_root):
+    monkeypatch.delenv("MESHY_DCC_UNREAL_RUNTIME", raising=False)
+    monkeypatch.setitem(
+        sys.modules,
+        "unreal",
+        types.SimpleNamespace(
+            PluginBlueprintLibrary=types.SimpleNamespace(get_plugin_base_dir=lambda _name: str(plugin_root)),
+            SystemLibrary=types.SimpleNamespace(get_engine_version=lambda: "5.8.0"),
+            is_editor=lambda: True,
+            register_slate_post_tick_callback=lambda _callback: "tick-handle",
+        ),
+    )
+    _forget_module(monkeypatch, "meshy_dcc_unreal_init")
+    script = Path(__file__).parents[1] / "unreal" / "plugin" / "Content" / "Python" / "init_unreal.py"
+    return runpy.run_path(str(script), run_name="meshy_dcc_unreal_path_test")
+
+
+def test_unreal_bootstrap_promotes_bundled_python_ahead_of_older_packages(monkeypatch, tmp_path):
+    """A bundled python/ already late on sys.path must still win over older copies of its packages."""
+    plugin_root = tmp_path / "MeshyDccUnreal"
+    bundled = plugin_root / "python"
+    older = tmp_path / "older-site-packages"
+    for package in ("meshy_dcc_unreal", "meshy_dcc_core"):
+        for directory, origin in ((bundled, "bundled"), (older, "older")):
+            module = directory / package / "__init__.py"
+            module.parent.mkdir(parents=True, exist_ok=True)
+            module.write_text("ORIGIN = {!r}\n".format(origin), encoding="utf-8")
+        _forget_module(monkeypatch, package)
+    monkeypatch.setattr(sys, "path", [str(older), str(bundled), *sys.path, str(bundled)])
+
+    _run_init_unreal(monkeypatch, plugin_root)
+    import meshy_dcc_core  # noqa: PLC0415
+
+    import meshy_dcc_unreal  # noqa: PLC0415
+
+    assert meshy_dcc_unreal.ORIGIN == "bundled"
+    assert meshy_dcc_core.ORIGIN == "bundled"
+    assert sys.path[0] == str(bundled)
+    assert sys.path.count(str(bundled)) == 1
+
+
+def test_unreal_bootstrap_add_sys_path_dedupes_on_prepend_and_keeps_append_semantics(monkeypatch, tmp_path):
+    plugin_root = tmp_path / "MeshyDccUnreal"
+    (plugin_root / "python").mkdir(parents=True)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    add_sys_path = _run_init_unreal(monkeypatch, plugin_root)["_add_sys_path"]
+    bundled = tmp_path / "bundled"
+    extra = tmp_path / "extra"
+    bundled.mkdir()
+    extra.mkdir()
+
+    search_path = ["first", str(bundled), "second", str(bundled)]
+    monkeypatch.setattr(sys, "path", search_path)
+    add_sys_path(bundled, prepend=True)
+    add_sys_path(bundled, prepend=True)
+    assert sys.path is search_path
+    assert sys.path == [str(bundled), "first", "second"]
+
+    monkeypatch.setattr(sys, "path", ["first", str(bundled), "second"])
+    add_sys_path(bundled, prepend=False)
+    add_sys_path(extra, prepend=False)
+    add_sys_path(extra, prepend=False)
+    add_sys_path(tmp_path / "missing", prepend=True)
+    assert sys.path == ["first", str(bundled), "second", str(extra)]
+
+
 def test_main_thread_dispatcher_registers_one_tick_callback_on_the_game_thread(monkeypatch):
     """Worker dispatch must queue work without touching Slate from that worker."""
     from meshy_dcc_unreal.server import UnrealMainThreadDispatcher

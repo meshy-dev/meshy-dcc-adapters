@@ -1,4 +1,4 @@
-"""Optional bridge to Unreal Engine 5.8's built-in MCP server."""
+"""Optional bridge to the built-in MCP server of Unreal Engine 5.8 and later."""
 
 from __future__ import annotations
 
@@ -165,6 +165,44 @@ def _tool_names(tool_list: Mapping[str, Any]) -> Tuple[str, ...]:
     return tuple(item.get("name", "") for item in tools if isinstance(item, dict) and item.get("name"))
 
 
+def _describe_toolsets_arguments(tool_list: Mapping[str, Any], toolset_name: str) -> Dict[str, Any]:
+    """Bind one toolset name to the advertised ``describe_toolsets`` input schema.
+
+    The plural tool takes an array of toolset names plus ``include_schemas``.
+    The array parameter is located by shape rather than by name; a schema with
+    no single such parameter, or one that requires anything else, is rejected.
+    """
+    tool = next(
+        item for item in tool_list["tools"] if isinstance(item, dict) and item.get("name") == "describe_toolsets"
+    )
+    schema = tool.get("inputSchema")
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(properties, dict) or schema.get("type", "object") != "object":
+        raise OfficialMcpError("Epic MCP describe_toolsets has an unsupported input schema")
+    selectors = [
+        name
+        for name, prop in properties.items()
+        if isinstance(prop, dict)
+        and prop.get("type") == "array"
+        and isinstance(prop.get("items"), dict)
+        and prop["items"].get("type") == "string"
+    ]
+    include_schemas = properties.get("include_schemas")
+    required = schema.get("required", [])
+    if (
+        len(selectors) != 1
+        or not isinstance(include_schemas, dict)
+        or include_schemas.get("type") != "boolean"
+        or not isinstance(required, list)
+        or not all(isinstance(name, str) for name in required)
+    ):
+        raise OfficialMcpError("Epic MCP describe_toolsets has an unsupported input schema")
+    arguments = {selectors[0]: [toolset_name], "include_schemas": True}
+    if set(required).difference(arguments):
+        raise OfficialMcpError("Epic MCP describe_toolsets schema requires unsupported arguments")
+    return arguments
+
+
 def bridge_official_mcp(
     operation: str,
     endpoint: str = DEFAULT_OFFICIAL_MCP_URL,
@@ -173,7 +211,7 @@ def bridge_official_mcp(
     arguments: Optional[Mapping[str, Any]] = None,
     timeout: float = 15.0,
 ) -> Dict[str, Any]:
-    """Execute one bounded operation against Epic's optional UE 5.8 MCP server."""
+    """Execute one bounded operation against Epic's optional UE 5.8+ MCP server."""
     operation = operation.strip().lower()
     client = OfficialMcpClient(endpoint, timeout=timeout)
     with client.connected():
@@ -188,7 +226,13 @@ def bridge_official_mcp(
         if operation == "describe_toolset":
             if not toolset_name:
                 raise OfficialMcpError("toolset_name is required for describe_toolset")
-            return client.call_tool("describe_toolset", {"toolset_name": toolset_name})
+            # Newer engines replace describe_toolset with describe_toolsets. A failed
+            # plural call is reported as is rather than retried through the old tool.
+            if "describe_toolsets" in names:
+                return client.call_tool("describe_toolsets", _describe_toolsets_arguments(tool_list, toolset_name))
+            if "describe_toolset" in names:
+                return client.call_tool("describe_toolset", {"toolset_name": toolset_name})
+            raise OfficialMcpError("Epic MCP did not advertise a toolset description tool")
         if operation == "call_tool":
             if not tool_name:
                 raise OfficialMcpError("tool_name is required for call_tool")
