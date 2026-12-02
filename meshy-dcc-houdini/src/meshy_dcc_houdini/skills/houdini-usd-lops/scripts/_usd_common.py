@@ -1,9 +1,10 @@
-"""Shared, dependency-free helpers for read-only USD inspection."""
+"""Shared, dependency-free helpers for USD inspection and stage authoring."""
 
 from __future__ import annotations
 
 import math
-from typing import Any, Tuple
+from contextlib import contextmanager
+from typing import Any, Iterator, Tuple
 
 from meshy_dcc_houdini._bounded_values import bounded_value as bounded_value
 from meshy_dcc_houdini._bounded_values import require_range as require_range
@@ -51,3 +52,76 @@ def make_time_code(Usd: Any, value: Any) -> Any:
     if not math.isfinite(number):
         raise ValueError("time_code must be a finite number")
     return Usd.TimeCode(number)
+
+
+def _edit_target_layer(target: Any) -> Any:
+    """Return the layer *target* points at, or ``None`` when it has none."""
+    if target is None:
+        return None
+    try:
+        if not target.IsValid():
+            return None
+        return target.GetLayer()
+    except Exception:  # noqa: BLE001 - a target we cannot inspect is not usable
+        return None
+
+
+def _layer_is_editable(layer: Any) -> bool:
+    """Return True when *layer* allows authoring.
+
+    OpenUSD's Python binding exposes ``SdfLayer::PermissionToEdit()`` as the
+    ``permissionToEdit`` property. A callable ``PermissionToEdit`` is accepted
+    too, in case a build exposes it as a method.
+    """
+    permission = getattr(layer, "permissionToEdit", None)
+    if permission is None:
+        permission = getattr(layer, "PermissionToEdit", None)
+    if callable(permission):
+        permission = permission()
+    return bool(permission)
+
+
+def _edit_target_is_writable(target: Any) -> bool:
+    """Return True only when *target* maps to a layer that can be authored."""
+    layer = _edit_target_layer(target)
+    if layer is None:
+        return False
+    try:
+        return _layer_is_editable(layer)
+    except Exception:  # noqa: BLE001 - treat an uninspectable layer as read-only
+        return False
+
+
+@contextmanager
+def writable_edit_target(stage: Any, Usd: Any) -> Iterator[None]:
+    """Author into *stage* against a layer that can be edited.
+
+    A LOP's composed stage (``node.stage()``) often has a read-only edit
+    target: for sublayer or reference content it is the anonymous
+    ``@anon:...:LOP@`` layer, and ``prim.CreateAttribute`` raises
+    ``Layer ... is not editable``. An editable target is left in place, so an
+    editable LOP keeps authoring into its own layer. A read-only one is swapped
+    for the stage's session layer, which is always editable and composes above
+    every file layer, and restored on exit so the shared stage keeps no
+    edit-target change.
+    """
+    try:
+        current = stage.GetEditTarget()
+    except Exception:  # noqa: BLE001 - a stage we cannot query falls back to the session layer
+        current = None
+
+    if _edit_target_is_writable(current):
+        yield
+        return
+
+    session_layer = stage.GetSessionLayer()
+    if session_layer is None:
+        raise RuntimeError("USD stage has no session layer to author into")
+
+    restore = current if _edit_target_layer(current) is not None else None
+    stage.SetEditTarget(Usd.EditTarget(session_layer))
+    try:
+        yield
+    finally:
+        if restore is not None:
+            stage.SetEditTarget(restore)

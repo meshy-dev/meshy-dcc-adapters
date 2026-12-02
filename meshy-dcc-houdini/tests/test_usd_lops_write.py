@@ -68,13 +68,63 @@ class _FailingAttribute(_Attribute):
         return False
 
 
+class _NotEditableError(RuntimeError):
+    """Stands in for the Tf.ErrorException USD raises on a read-only edit target."""
+
+
+class _Layer:
+    """A USD layer whose editability the tests control.
+
+    OpenUSD exposes edit permission as the ``permissionToEdit`` property, not a
+    ``PermissionToEdit()`` method, so the double does the same.
+    """
+
+    def __init__(self, identifier, editable):
+        self.identifier = identifier
+        self._editable = editable
+
+    @property
+    def permissionToEdit(self):
+        return self._editable
+
+    def __repr__(self):
+        return "_Layer({!r}, editable={!r})".format(self.identifier, self._editable)
+
+
+class _EditTarget:
+    """A ``Usd.EditTarget`` double wrapping one layer."""
+
+    def __init__(self, layer):
+        self._layer = layer
+
+    def IsValid(self):
+        return self._layer is not None
+
+    def GetLayer(self):
+        return self._layer
+
+
 class _Prim:
-    def __init__(self, fail_for=(), raise_for=()):
+    def __init__(self, fail_for=(), raise_for=(), stage=None):
         self.attributes = {}
         self.fail_for = fail_for
         self.raise_for = raise_for
+        self.stage = stage
+
+    def _assert_editable(self, action, name):
+        # Doubles built without a stage stay editable.
+        if self.stage is None:
+            return
+        target = self.stage.GetEditTarget()
+        layer = target.GetLayer() if target is not None and target.IsValid() else None
+        if layer is None or not layer.permissionToEdit:
+            identifier = getattr(layer, "identifier", "anon")
+            raise _NotEditableError(
+                "Cannot {} spec at </World/{}>. Layer @{}@ is not editable".format(action, name, identifier)
+            )
 
     def CreateAttribute(self, name, type_name):
+        self._assert_editable("create", name)
         if name in self.raise_for:
             attribute = _Attribute(type_name)
 
@@ -88,19 +138,42 @@ class _Prim:
         return attribute
 
     def RemoveProperty(self, name):
+        self._assert_editable("remove", name)
         self.attributes.pop(name, None)
 
     def GetAttribute(self, name):
         return self.attributes.get(name)
 
 
+_UNSET = object()
+
+
 class _Stage:
-    def __init__(self, prim, valid_path="/hero"):
+    def __init__(self, prim, valid_path="/hero", edit_target=_UNSET, session_layer=_UNSET):
         self._prim = prim
         self._valid_path = valid_path
+        # Default to an editable edit target (an editable LOP) so the original
+        # write contracts keep their behavior.
+        self._session_layer = _Layer("@session@", editable=True) if session_layer is _UNSET else session_layer
+        self._edit_target = (
+            _EditTarget(_Layer("@editable:LOP@", editable=True)) if edit_target is _UNSET else edit_target
+        )
+        self.edit_target_history = [self._edit_target]
+        if prim is not None:
+            prim.stage = self
 
     def GetPrimAtPath(self, path):
         return self._prim if path == self._valid_path else None
+
+    def GetEditTarget(self):
+        return self._edit_target
+
+    def SetEditTarget(self, target):
+        self._edit_target = target
+        self.edit_target_history.append(target)
+
+    def GetSessionLayer(self):
+        return self._session_layer
 
 
 def _hou_with_stage(stage):
@@ -110,7 +183,10 @@ def _hou_with_stage(stage):
 
 def _usd_modules():
     """USD doubles registered the way Houdini exposes them: as pxr.*."""
-    Usd = SimpleNamespace(TimeCode=SimpleNamespace(Default=lambda: "default"))
+    Usd = SimpleNamespace(
+        TimeCode=SimpleNamespace(Default=lambda: "default"),
+        EditTarget=_EditTarget,
+    )
     Sdf = SimpleNamespace(
         ValueTypeNames=SimpleNamespace(
             Bool="bool", Int="int", Float="float", String="string", Float2="float2", Float3="float3"
@@ -324,3 +400,94 @@ def test_vector_values_are_rejected_without_gf_conversion():
     attribute = prim.CreateAttribute("center", "float3")
     with pytest.raises(TypeError, match="float3 expects a Gf value"):
         attribute.Set([1.0, 2.0, 3.0], "default")
+
+
+# Sublayer and reference content sits under a read-only edit target: node.stage()
+# points at an anonymous "@anon:...:LOP@" layer that USD refuses to author, so the
+# tool must retarget to the always-writable session layer.
+def _sublayer_stage(prim):
+    """A LOP stage whose default edit target is a read-only anonymous LOP layer."""
+    read_only = _Layer("@anon:0x0001:LOP@", editable=False)
+    return _Stage(prim, valid_path="/World/geo/cube", edit_target=_EditTarget(read_only))
+
+
+def test_set_prim_attributes_writes_a_sublayer_prim_through_the_session_layer():
+    prim = _Prim()
+    stage = _sublayer_stage(prim)
+    hou = _hou_with_stage(stage)
+    with patch.dict(sys.modules, dict(_pxr_modules(), hou=hou)):
+        result = _load("set_prim_attributes.py").set_prim_attributes(
+            "/stage/lopnet1", "/World/geo/cube", {"density": 2.5, "label": "hero"}
+        )
+    assert result["success"], result
+    context = result["context"]
+    assert context["applied_attributes"] == {"density": 2.5, "label": "hero"}
+    assert context["attribute_readback"] == context["applied_attributes"]
+    assert context["readback_matches"] is True
+    assert context["skipped_parameters"] == []
+
+
+def test_set_prim_attributes_restores_the_original_edit_target_after_a_sublayer_write():
+    """A write must not leave the shared stage pointing at the session layer."""
+    prim = _Prim()
+    read_only = _Layer("@anon:0x0001:LOP@", editable=False)
+    stage = _Stage(prim, valid_path="/World/geo/cube", edit_target=_EditTarget(read_only))
+    hou = _hou_with_stage(stage)
+    with patch.dict(sys.modules, dict(_pxr_modules(), hou=hou)):
+        result = _load("set_prim_attributes.py").set_prim_attributes(
+            "/stage/lopnet1", "/World/geo/cube", {"density": 1.0}
+        )
+    assert result["success"], result
+    assert [target.GetLayer().identifier for target in stage.edit_target_history] == [
+        "@anon:0x0001:LOP@",
+        "@session@",
+        "@anon:0x0001:LOP@",
+    ]
+    assert stage.GetEditTarget().GetLayer() is read_only
+
+
+def test_set_prim_attributes_leaves_an_editable_edit_target_in_place():
+    """Authoring on an editable LOP keeps writing to the node's own layer."""
+    prim = _Prim()
+    stage = _Stage(prim)
+    hou = _hou_with_stage(stage)
+    with patch.dict(sys.modules, dict(_pxr_modules(), hou=hou)):
+        result = _load("set_prim_attributes.py").set_prim_attributes("/stage/lopnet1", "/hero", {"density": 2.5})
+    assert result["success"], result
+    assert stage.edit_target_history == [stage.GetEditTarget()]
+
+
+def test_set_prim_attributes_rolls_back_a_session_write_that_is_refused():
+    """Rollback runs while still retargeted, then the original target returns.
+
+    Restoring the target before rollback would send RemoveProperty to the
+    read-only layer and leave the earlier write behind.
+    """
+    prim = _Prim(raise_for=("density",))
+    stage = _sublayer_stage(prim)
+    original = stage.GetEditTarget()
+    hou = _hou_with_stage(stage)
+    with patch.dict(sys.modules, dict(_pxr_modules(), hou=hou)):
+        result = _load("set_prim_attributes.py").set_prim_attributes(
+            "/stage/lopnet1", "/World/geo/cube", {"center": [1.0, 2.0, 3.0], "density": 2.5}
+        )
+    assert not result["success"]
+    assert "stage refused the write" in skill_error_detail(result)
+    assert prim.attributes == {}
+    assert stage.GetEditTarget() is original
+
+
+def test_set_prim_attributes_reports_a_stage_without_a_writable_target():
+    """No session layer and a read-only target: a clear structured failure."""
+    prim = _Prim()
+    read_only = _Layer("@anon:0x0001:LOP@", editable=False)
+    stage = _Stage(prim, valid_path="/World/geo/cube", edit_target=_EditTarget(read_only), session_layer=None)
+    hou = _hou_with_stage(stage)
+    with patch.dict(sys.modules, dict(_pxr_modules(), hou=hou)):
+        result = _load("set_prim_attributes.py").set_prim_attributes(
+            "/stage/lopnet1", "/World/geo/cube", {"density": 2.5}
+        )
+    assert not result["success"]
+    assert "session layer" in skill_error_detail(result)
+    assert prim.attributes == {}
+    assert stage.GetEditTarget().GetLayer() is read_only
