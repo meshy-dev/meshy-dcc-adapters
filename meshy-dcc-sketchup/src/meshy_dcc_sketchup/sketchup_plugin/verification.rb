@@ -314,6 +314,12 @@ module MeshyDcc
           value.is_a?(Numeric) ? value.to_f : value
         end
 
+        def constant_value(name)
+          return nil unless defined?(Sketchup::Material) && Sketchup::Material.const_defined?(name, false)
+
+          Sketchup::Material.const_get(name, false)
+        end
+
         def workflow_name(material)
           return nil unless material.respond_to?(:workflow)
 
@@ -350,12 +356,6 @@ module MeshyDcc
           return 'directx' if constant_value(:NORMAL_STYLE_DIRECTX) == value
 
           value&.to_s
-        end
-
-        def constant_value(name)
-          return nil unless defined?(Sketchup::Material) && Sketchup::Material.const_defined?(name, false)
-
-          Sketchup::Material.const_get(name, false)
         end
 
         def read_material_value(material, key)

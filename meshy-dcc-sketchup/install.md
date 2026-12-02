@@ -102,9 +102,12 @@ Windows), and records `install_mode: "package"` in the receipt. SketchUp starts 
 `server_argv.json`, so it never goes through the `.cmd` launcher. `--files-only` exits `0` once
 the installed files, the launcher, the interpreter import and the bootstrap log check out, and
 reports `verify.readiness.skipped`; `meshy-dcc start-instance` checks the live host. Without
-`--files-only` a missing live SketchUp rolls the install back and exits `40`. `status`, `verify`
-and `uninstall` follow the receipt and need no `--sidecar`; uninstall works even after the
-package folder was deleted.
+`--files-only` a missing live SketchUp rolls the install back and exits `40`, leaving no empty
+`.meshy-dcc` folders behind. `status`, `verify` and `uninstall` follow the receipt and need no
+`--sidecar`; uninstall works even after the package folder was deleted. Run from the package's own
+launcher, the installer knows that launcher: `--sidecar` may be left out of `install`, and
+`status` and a repeated `uninstall` work without a receipt. An explicit `--sidecar` wins over the
+package the installer runs from, which wins over the launcher in the receipt.
 
 For a development environment, review the adapter plan, then execute it non-interactively:
 
@@ -169,11 +172,19 @@ file, then the receipt, the bootstrap log, and the `.meshy-dcc` folders it leave
 refuses to delete an unreceipted payload and is idempotent when all owned paths are absent. It
 never closes SketchUp or the user's model.
 
+Install, upgrade and uninstall refuse (exit `10`, stage `ownership`) when the extension folder,
+`meshy_dcc_sketchup.rb`, the `.meshy-dcc` or `receipts` folder or the receipt is a symbolic link
+or junction, such as a source checkout linked into `Plugins`. Remove the link yourself; the
+installer never moves, replaces or deletes anything through one.
+
 ## Troubleshooting
 
 - **Exit `10`, host/profile:** start the intended SketchUp version once, or pass its executable
   with `--dcc-path`. The host and profile versions must match. Windows installs are found under
-  both `SketchUp <year>/SketchUp/SketchUp.exe` and `SketchUp <year>/SketchUp.exe`.
+  both `SketchUp <year>/SketchUp/SketchUp.exe` and `SketchUp <year>/SketchUp.exe`; macOS
+  installs under `/Applications` and `~/Applications`.
+- **Exit `10`, ownership with a link:** a symbolic link or junction stands in the extension's
+  place; remove it and repeat the command.
 - **Exit `10`, sidecar:** the `--sidecar` launcher is missing or reports another version; run the
   launcher of the package being installed.
 - **Exit `10`, interpreter/Core:** pass the Python environment containing this adapter and Core

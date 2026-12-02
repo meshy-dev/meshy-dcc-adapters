@@ -187,9 +187,34 @@ class FakeTexture
 end
 
 # A SketchUp 2025+ material: the classic surface plus the metallic-roughness
-# PBR channels. `drop_pbr_writes` is the seam that makes a setter accept a value
-# without keeping it, so the PBR read-back has something real to catch.
+# PBR channels, following the official API documentation per release:
+#
+# * every PBR getter and the metalness/roughness enable setters exist from
+#   2025.0;
+# * normal_enabled= and ao_enabled= exist from 2025.0.2 and raise ArgumentError
+#   when the channel's texture is not set before enabling; before 2025.0.2 the
+#   normal and ambient occlusion channels are on exactly when their texture is;
+# * normal_texture= rejects image data below 24 bits per pixel (a path ending
+#   in "_8bit.png" stands in for such an image here).
+#
+# FakePbrMaterial.api_version picks the release. `drop_pbr_writes` is the seam
+# that makes a setter accept a value without keeping it, so the PBR read-back
+# has something real to catch.
 class FakePbrMaterial < Sketchup::Material
+  TEXTURE_BOUND = %i[normal ao].freeze
+
+  class << self
+    attr_writer :api_version
+
+    def api_version
+      @api_version || '2026.0'
+    end
+
+    def enable_setters?
+      (api_version.split('.').map(&:to_i) <=> [2025, 0, 2]) >= 0
+    end
+  end
+
   attr_accessor :metallic_factor, :roughness_factor, :normal_scale, :normal_style, :ao_strength
   attr_accessor :drop_pbr_writes
 
@@ -212,10 +237,35 @@ class FakePbrMaterial < Sketchup::Material
     @metalness_enabled || @roughness_enabled ? WORKFLOW_PBR_METALLIC_ROUGHNESS : WORKFLOW_CLASSIC
   end
 
-  %i[metalness roughness normal ao].each do |channel|
+  def respond_to?(name, include_all = false)
+    if !self.class.enable_setters? && TEXTURE_BOUND.any? { |channel| name.to_sym == :"#{channel}_enabled=" }
+      return false
+    end
+
+    super
+  end
+
+  %i[metalness roughness].each do |channel|
     define_method(:"#{channel}_enabled?") { instance_variable_get(:"@#{channel}_enabled") }
     define_method(:"#{channel}_enabled=") do |value|
       instance_variable_set(:"@#{channel}_enabled", value ? true : false) unless @drop_pbr_writes
+    end
+  end
+
+  TEXTURE_BOUND.each do |channel|
+    define_method(:"#{channel}_enabled?") do
+      self.class.enable_setters? ? instance_variable_get(:"@#{channel}_enabled") : !@textures[channel].nil?
+    end
+    define_method(:"#{channel}_enabled=") do |value|
+      unless self.class.enable_setters?
+        raise NoMethodError, "undefined method `#{channel}_enabled=' for #{self.class}"
+      end
+      next if @drop_pbr_writes
+      if value && @textures[channel].nil?
+        raise ArgumentError, "the #{channel} texture is not set before enabling #{channel}"
+      end
+
+      instance_variable_set(:"@#{channel}_enabled", value ? true : false)
     end
   end
 
@@ -223,6 +273,9 @@ class FakePbrMaterial < Sketchup::Material
     define_method(:"#{channel}_texture") { @textures[channel] }
     define_method(:"#{channel}_texture=") do |value|
       next if @drop_pbr_writes
+      if channel == :normal && value.to_s.end_with?('_8bit.png')
+        raise ArgumentError, 'the image data is not 24 bits per pixels or higher'
+      end
 
       @textures[channel] = value.nil? ? nil : FakeTexture.new(value.to_s)
     end

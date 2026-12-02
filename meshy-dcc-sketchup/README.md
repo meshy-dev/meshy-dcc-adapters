@@ -17,14 +17,15 @@ tests); it has not been run on a real SketchUp yet. See
   materials (`meshy-sketchup`).
 - Read and write the SketchUp 2025+ metallic-roughness PBR material channels
   (metallic, roughness, normal, ambient occlusion); older SketchUp reads as
-  classic materials.
+  classic materials. Normal and ambient occlusion mapping need their texture:
+  the texture is set first and the channel turned on after it.
 - Inspect model identity, bounds, entities, selection, and validation state.
 - Save or copy `.skp` models and use installed SketchUp importers/exporters.
 - Create boxes and cylinders, group, transform, rename, select, and erase entities.
 - List, create, edit, assign, and safely remove materials.
 - Manage saved scenes and Tags.
 - Reference entities through SketchUp persistent IDs.
-- Package four discoverable skills with complete JSON Schemas and MCP annotations.
+- Package five discoverable skills with complete JSON Schemas and MCP annotations.
 
 ## Architecture
 
@@ -116,13 +117,18 @@ records in `server_argv.json` how SketchUp starts the sidecar: the package's
 interpreter directly (`pythonw.exe` on Windows), never the `.cmd` launcher.
 `--files-only` exits 0 once the installed files check out; the live probe
 belongs to `meshy-dcc start-instance`. Start SketchUp once before installing,
-so its versioned profile exists.
+so its versioned profile exists. Run from the package's own launcher,
+`--sidecar` may be left out: the installer uses the launcher of the package it
+runs from. The installer refuses to install or uninstall when the extension
+folder, its `.rb` file or its receipt is a symbolic link or junction, so a
+linked source checkout is never moved or deleted.
 
 Open or restart SketchUp after installation. The extension binds an ephemeral
 loopback port, generates a random token, and launches the host-bound sidecar
 automatically. It terminates the sidecar when SketchUp exits.
 
-To remove only files owned by this package:
+To remove only files owned by this package (no receipt, no `--sidecar` and a
+repeated uninstall all work):
 
 ```bash
 bin/meshy-dcc-sketchup-sidecar uninstall --dcc-path "/Applications/SketchUp 2026/SketchUp.app" --json --yes
@@ -154,12 +160,15 @@ it. The default Untagged Tag is never removable.
 
 `meshy-sketchup__import_model` checks the file on the sidecar before SketchUp
 sees it: a real `.glb` or `.usdz` after links, GLB buffers and images embedded
-or inside the model's own folder, USDZ entries without absolute or `..` paths,
-and asset paths in the USDZ's text (`.usda`) layers that stay inside the
-archive. Binary (`.usdc`) layers need a USD runtime to read, so their asset
-paths are not checked.
+or inside the model's own folder, USDZ entries without absolute or `..` paths
+and none stored as a link, and asset paths in the USDZ's text layers (`.usda`,
+and `.usd` files with a text header) that stay inside the archive. USDZ
+packages nested in the archive get the same check. Binary crate layers
+(`.usdc`, or `.usd` with a crate header) need a USD runtime to read, so their
+asset paths are not checked.
 `sketchup-session__import_model` applies the same check to GLB and USDZ; other
-formats it passes to SketchUp's importer as they are.
+formats it passes to SketchUp's importer as they are. Both imports keep the
+modal import summary off (`show_summary` is always false).
 
 ## Host support (doctor)
 
@@ -261,8 +270,11 @@ folder; connect only agents you trust with that:
 - `import_model` (both skills), `create_material`/`update_material` texture
   paths and `pbr_textures` read any absolute file the user can read, limited
   to their file types. SketchUp's importers may follow references inside what
-  this adapter does not check: binary `.usdc` layers in a USDZ, and the other
-  import formats (for example texture paths in COLLADA).
+  this adapter does not check: binary crate layers in a USDZ (`.usdc`, or
+  `.usd` with a crate header), and the other import formats (for example
+  texture paths in COLLADA).
+- Outputs are refused when the output path is a symbolic link, so a save or
+  export never writes through one.
 
 ## References
 

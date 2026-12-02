@@ -37,16 +37,19 @@ metadata:
    The sidecar
    checks the file first: an absolute local path, a real `.glb`/`.usdz` after
    links, GLB buffers and images either embedded or inside the model's own
-   folder, USDZ entries without absolute or `..` paths, and asset paths in the
-   USDZ's text (`.usda`) layers that stay inside the archive. Binary (`.usdc`)
-   layers are not parsed, so their asset paths are not checked. The model file
-   is only read; nothing in it is run.
+   folder, USDZ entries without absolute or `..` paths and none stored as a
+   link, and asset paths in the USDZ's text layers (`.usda`, and `.usd` with a
+   text header, also in nested packages) that stay inside the archive. Binary
+   crate layers (`.usdc`, or `.usd` with a crate header) are not parsed, so
+   their asset paths are not checked. The model file is only read; nothing in
+   it is run.
 3. When the import leaves the model only as a component definition, one
    instance of it is placed at the origin (`placed_definitions`); pass
    `"place": false` to leave it unplaced (`unplaced_definitions`).
 4. Optional `pbr_textures` binds image files to one material:
    `basecolor` (the classic texture), and on SketchUp 2025+ `metallic`,
-   `roughness`, `normal` and `ao`, each turning its channel on. The target is
+   `roughness`, `normal` and `ao`, each texture set before its channel is
+   turned on (a normal map must be 24-bit color or deeper). The target is
    the single material the import brought; pass `material` to choose when it
    brought several. When it brought none, a `<file name> PBR` material is
    created and assigned to the imported entities. Every binding is read back;

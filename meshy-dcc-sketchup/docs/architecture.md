@@ -46,7 +46,11 @@ The adapter has two process boundaries and one mandatory thread-affinity hop.
 - Persistent IDs are the public entity reference.
 - Destructive operations require explicit targets and are marked with MCP
   `destructive_hint` annotations.
-- File output rejects an existing target unless `overwrite=true`.
+- File output rejects an existing target unless `overwrite=true`, and any
+  output path that is a symbolic link.
+- PBR normal and ambient occlusion textures are written before their channel
+  is enabled; the enable setters exist only from SketchUp 2025.0.2 and raise
+  without a texture.
 
 ## Verification tiers
 

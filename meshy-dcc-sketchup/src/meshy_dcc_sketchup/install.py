@@ -53,6 +53,8 @@ BOOTSTRAP_ERRORS_RELATIVE_PATH = Path(STATE_DIRECTORY) / "logs" / "sketchup-boot
 # read by sketchup_plugin/runtime.rb before server_path.txt.
 SERVER_ARGV_FILENAME = "server_argv.json"
 SIDECAR_MODULE = "meshy_dcc_sketchup"
+# The release package's launcher in `<package>/bin` (`.cmd` on Windows).
+PACKAGE_LAUNCHER = "meshy-dcc-sketchup-sidecar"
 # `package`: installed from the release package with --sidecar; the package's
 # own interpreter runs the sidecar. `environment`: a Python environment that
 # pip-installed the adapter (development).
@@ -184,6 +186,10 @@ class _CommittedInstall:
 
     def finalize(self) -> None:
         for directory in (self.failed_target, self.backup_target):
+            if _is_link_or_junction(directory):
+                # Remove the link itself, never the folder it points to.
+                _remove_link(directory)
+                continue
             if directory.exists():
                 result = safe_remove_tree(directory)
                 if not result.get("success"):
@@ -648,6 +654,27 @@ print(json.dumps({
     return environment
 
 
+def _package_launcher(
+    python: Optional[Path] = None, module_file: Optional[Path] = None
+) -> Optional[Path]:
+    """The release package's launcher when this installer runs from that package.
+
+    The package keeps its interpreter in ``<package>/python`` (``python.exe`` on
+    Windows, ``bin/python3.11`` on macOS), this module inside it and the launcher
+    in ``<package>/bin``. A development interpreter matches none of that.
+    """
+    # Real paths on both sides: the launcher starts `<package>/bin/../python/...`,
+    # and the package may sit behind a linked folder.
+    python = Path(os.path.realpath(python or sys.executable))
+    module_file = Path(os.path.realpath(module_file or __file__))
+    runtime = python.parent.parent if python.parent.name == "bin" else python.parent
+    if runtime.name != "python" or not _is_within(module_file, runtime):
+        return None
+    name = f"{PACKAGE_LAUNCHER}.cmd" if sys.platform == "win32" else PACKAGE_LAUNCHER
+    launcher = runtime.parent / "bin" / name
+    return launcher if launcher.is_file() else None
+
+
 def _package_sidecar(value: Path) -> Path:
     """Check the package launcher given with --sidecar: present, bounded, this version."""
     sidecar = value.expanduser().absolute()
@@ -1032,14 +1059,16 @@ def _discover_host_for_version(version: int) -> Optional[Path]:
                 candidates.append(folder / "SketchUp" / "SketchUp.exe")
                 candidates.append(folder / "SketchUp.exe")
     elif sys.platform == "darwin":
-        candidates.append(
-            Path("/Applications")
-            / f"SketchUp {version}"
-            / "SketchUp.app"
-            / "Contents"
-            / "MacOS"
-            / "SketchUp"
-        )
+        # The system Applications folder first, then the user's own.
+        for applications in (Path("/Applications"), Path.home() / "Applications"):
+            candidates.append(
+                applications
+                / f"SketchUp {version}"
+                / "SketchUp.app"
+                / "Contents"
+                / "MacOS"
+                / "SketchUp"
+            )
     for candidate in candidates:
         if not candidate.is_file():
             continue
@@ -1104,6 +1133,8 @@ def plan(
     sidecar_value: Optional[Path] = None,
 ) -> dict[str, Any]:
     plugins_dir, host_path = _resolve_host_and_plugins(plugins_value, dcc_path)
+    if verb in {"install", "upgrade", "uninstall"}:
+        _refuse_linked_paths(plugins_dir)
     writable_root = plugins_dir if plugins_dir.exists() else plugins_dir.parent
     if verb in {"install", "upgrade", "uninstall"} and not os.access(writable_root, os.W_OK):
         raise InstallFailure(
@@ -1113,15 +1144,14 @@ def plan(
         )
     receipt = _read_receipt(plugins_dir)
     package_receipt = receipt is not None and receipt.get("install_mode") == INSTALL_MODE_PACKAGE
-    if (
-        package_receipt
-        and sidecar_value is None
-        and python_value is None
-        and verb in {"install", "upgrade"}
-    ):
-        # Repair or upgrade a package install with the launcher it was installed from;
-        # --python switches to a development environment instead.
-        sidecar_value = Path(str(receipt.get("server_path") or ""))
+    if sidecar_value is None and python_value is None:
+        # Run from the release package, the installer uses that package's launcher,
+        # so status and uninstall need neither a receipt nor --sidecar. Otherwise a
+        # package install is repaired or upgraded with the launcher it was installed
+        # from; --python switches to a development environment instead.
+        sidecar_value = _package_launcher()
+        if sidecar_value is None and package_receipt and verb in {"install", "upgrade"}:
+            sidecar_value = Path(str(receipt.get("server_path") or ""))
     if sidecar_value is not None or (verb in {"status", "verify", "uninstall"} and package_receipt):
         return _package_plan(
             verb,
@@ -1434,6 +1464,7 @@ def install_extension(
 ) -> Path:
     """Copy the extension and bind it to this environment's console script."""
     root = plugins_dir.expanduser().resolve()
+    _refuse_linked_paths(root)
     root.mkdir(parents=True, exist_ok=True)
     target = root / EXTENSION_DIRECTORY
     registration = root / REGISTRATION_FILENAME
@@ -1529,6 +1560,36 @@ def _registration_manifest(path: Path) -> dict[str, Any]:
 def _is_link_or_junction(path: Path) -> bool:
     is_junction = getattr(path, "is_junction", None)
     return path.is_symlink() or bool(is_junction and is_junction())
+
+
+def _remove_link(path: Path) -> None:
+    try:
+        path.unlink()
+    except (IsADirectoryError, PermissionError):
+        # A directory link or junction on Windows goes with rmdir; its target stays.
+        os.rmdir(path)
+
+
+def _refuse_linked_paths(plugins_dir: Path) -> None:
+    """Refuse to install or uninstall through a link in the extension's place.
+
+    Moving a linked folder aside and removing it later would delete the folder
+    it points to, such as a source checkout.
+    """
+    for path in (
+        plugins_dir / EXTENSION_DIRECTORY,
+        plugins_dir / REGISTRATION_FILENAME,
+        plugins_dir / STATE_DIRECTORY,
+        (plugins_dir / RECEIPT_RELATIVE_PATH).parent,
+        plugins_dir / RECEIPT_RELATIVE_PATH,
+    ):
+        if _is_link_or_junction(path):
+            raise InstallFailure(
+                EXIT_PREFLIGHT,
+                "ownership",
+                f"{path} is a symbolic link or junction; remove the link, then retry "
+                "(the installer never installs or uninstalls through one)",
+            )
 
 
 def _owned_directories(files: list[dict[str, Any]]) -> set[str]:
@@ -1808,6 +1869,7 @@ def _install_from_report(
     retain_backups: bool = False,
 ) -> Optional[_CommittedInstall]:
     plugins_dir = Path(report["plugins_dir"])
+    _refuse_linked_paths(plugins_dir)
     plugins_dir.mkdir(parents=True, exist_ok=True)
     target = plugins_dir / EXTENSION_DIRECTORY
     registration = plugins_dir / REGISTRATION_FILENAME
@@ -2356,6 +2418,7 @@ def _execute_install(
         if transaction is not None:
             transaction.rollback()
             transaction.finalize()
+            _remove_empty_state_folders(plugins_dir)
         raise
     files_verified = files_only and report["verify"]["failure_stage"] is None
     if report["verify"]["directly_usable"] or files_verified:
@@ -2372,6 +2435,7 @@ def _execute_install(
     if transaction is not None:
         transaction.rollback()
         transaction.finalize()
+        _remove_empty_state_folders(plugins_dir)
         report["previous_state_restored"] = True
         report["steps"][-1] = {
             "id": report["verb"],
@@ -2385,6 +2449,7 @@ def _execute_install(
 
 def _execute_uninstall(report: dict[str, Any]) -> tuple[dict[str, Any], int]:
     plugins_dir = Path(report["plugins_dir"])
+    _refuse_linked_paths(plugins_dir)
     target = plugins_dir / EXTENSION_DIRECTORY
     registration = plugins_dir / REGISTRATION_FILENAME
     receipt = _read_receipt(plugins_dir)
@@ -2428,6 +2493,18 @@ def _remove_state_leftovers(plugins_dir: Path) -> None:
     if any(_is_link_or_junction(path) for path in (state, log.parent, log)):
         return
     log.unlink(missing_ok=True)
+    _remove_empty_state_folders(plugins_dir)
+
+
+def _remove_empty_state_folders(plugins_dir: Path) -> None:
+    """Remove the state folders this extension created once they are empty.
+
+    A rolled-back fresh install leaves an empty ``.meshy-dcc/receipts``; nothing
+    is deleted by name here, and a linked state folder is left alone.
+    """
+    state = plugins_dir / STATE_DIRECTORY
+    if _is_link_or_junction(state):
+        return
     for folder in (
         (plugins_dir / BOOTSTRAP_ERRORS_RELATIVE_PATH).parent,
         (plugins_dir / RECEIPT_RELATIVE_PATH).parent,
@@ -2509,6 +2586,7 @@ def _commit_staged_extension(
 def uninstall_extension(plugins_dir: Path) -> bool:
     """Remove a receipt-owned extension without deleting unowned content."""
     root = plugins_dir.expanduser().resolve()
+    _refuse_linked_paths(root)
     target = root / EXTENSION_DIRECTORY
     registration = root / REGISTRATION_FILENAME
     receipt = _read_receipt(root)

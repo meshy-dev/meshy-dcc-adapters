@@ -8,13 +8,16 @@ skill passes the checked arguments and the read-back through unchanged.
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
+import stat
 import struct
 import zipfile
 from pathlib import Path
 
 import pytest
 import yaml
+from jsonschema import Draft202012Validator
 from meshy_dcc_core import validate_skill
 
 from meshy_dcc_sketchup import meshy_import, skill_tools
@@ -193,9 +196,17 @@ def test_a_glb_name_linked_to_another_file_type_is_refused(tmp_path, bridge):
         "https://assets.example.com/a.bin",
         "C:/Windows/win.ini",
         "\\\\server\\share\\a.bin",
+        "%2e%2e%2foutside.bin",
+        "textures%2F..%2F..%2Foutside.png",
+        "\\outside.bin",
+        "ABSOLUTE_INSIDE",
     ],
 )
 def test_glb_references_outside_the_model_folder_are_refused(tmp_path, bridge, uri):
+    if uri == "ABSOLUTE_INSIDE":
+        # An absolute path is refused even when it points into the model folder.
+        (tmp_path / "base.png").write_bytes(b"png")
+        uri = str(tmp_path / "base.png")
     model = glb(tmp_path / "chair.glb", {"images": [{"uri": uri}]})
 
     result = load_tool("import_model")(path=str(model))
@@ -268,6 +279,49 @@ def test_usdz_text_layer_asset_paths_outside_the_archive_are_refused(tmp_path, b
 
     assert (result["success"], result["error"]) == (False, "external_reference"), reference
     assert bridge.calls == []
+
+
+@pytest.mark.parametrize("name", ["scene.usd", "scene.USD", "geom/scene.Usda"])
+def test_text_layers_named_usd_are_checked_by_their_header(tmp_path, bridge, name):
+    layer = "#usda 1.0\n(\n    subLayers = [@/etc/hosts@]\n)\n"
+    model = usdz_layers(tmp_path / "lamp.usdz", {name: layer})
+
+    result = load_tool("import_model")(path=str(model))
+
+    assert (result["success"], result["error"]) == (False, "external_reference"), name
+
+
+def test_a_binary_crate_layer_named_usd_is_passed_unparsed(tmp_path, bridge):
+    model = usdz_layers(tmp_path / "lamp.usdz", {"scene.usd": b"PXR-USDC" + b"\0" * 80})
+
+    assert load_tool("import_model")(path=str(model))["success"] is True
+
+
+def test_usdz_entries_stored_as_symbolic_links_are_refused(tmp_path, bridge):
+    model = tmp_path / "lamp.usdz"
+    with zipfile.ZipFile(model, "w") as archive:
+        archive.writestr("scene.usdc", b"PXR-USDC" + b"\0" * 80)
+        info = zipfile.ZipInfo("tex.png")
+        info.create_system = 3
+        info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        archive.writestr(info, "/etc/hosts")
+
+    result = load_tool("import_model")(path=str(model))
+
+    assert (result["success"], result["error"]) == (False, "external_reference")
+
+
+def test_nested_usdz_packages_are_checked_too(tmp_path, bridge):
+    inner = io.BytesIO()
+    with zipfile.ZipFile(inner, "w") as archive:
+        archive.writestr("inner.usda", "#usda 1.0\nasset a = @../../escape.png@\n")
+    model = usdz_layers(
+        tmp_path / "lamp.usdz", {"lamp.usda": "#usda 1.0\n", "parts/inner.usdz": inner.getvalue()}
+    )
+
+    result = load_tool("import_model")(path=str(model))
+
+    assert (result["success"], result["error"]) == (False, "external_reference")
 
 
 def test_usdz_text_layer_asset_paths_inside_the_archive_are_accepted(tmp_path, bridge):
@@ -361,7 +415,7 @@ def test_inspect_passes_entity_ids_and_returns_the_read_back(monkeypatch):
     assert result["context"]["materials"][0]["pbr"]["metallic_texture"] == "/t/m.png"
 
 
-# --- the upstream session import gets the same reference check --------------
+# --- the sketchup-session import gets the same checks -----------------------
 
 
 def test_session_import_checks_glb_references_too(tmp_path, bridge):
@@ -381,6 +435,29 @@ def test_session_import_checks_glb_references_too(tmp_path, bridge):
         ("model.import", {"path": str(dae), "options": {"merge_coplanar_faces": True}})
     ]
     assert passed["success"] is True
+
+
+def test_session_import_keeps_the_summary_dialog_off(tmp_path, bridge):
+    script = Path(__file__).parents[1] / "src/meshy_dcc_sketchup/skills/sketchup-session"
+    spec = importlib.util.spec_from_file_location(
+        "session_import", script / "scripts/import_model.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    dae = tmp_path / "scene.dae"
+    dae.write_text("<COLLADA/>")
+
+    refused = module.main(path=str(dae), options={"show_summary": True})
+
+    assert (refused["success"], refused["error"]) == (False, "invalid_options")
+    assert bridge.calls == []
+    manifest = yaml.safe_load((script / "tools.yaml").read_text(encoding="utf-8"))
+    schema = next(tool for tool in manifest["tools"] if tool["name"] == "import_model")[
+        "input_schema"
+    ]
+    validator = Draft202012Validator(schema)
+    assert not validator.is_valid({"path": str(dae), "options": {"show_summary": True}})
+    assert validator.is_valid({"path": str(dae), "options": {"show_summary": False}})
 
 
 def test_check_model_file_returns_the_resolved_path(tmp_path):

@@ -11,8 +11,10 @@ require_relative '../../src/meshy_dcc_sketchup/sketchup_plugin/commands'
 # not host evidence.
 class MeshyCommandsTest < Minitest::Test
   Commands = MeshyDcc::SketchupAdapter::Commands
+  PBR_RELEASES = %w[2025.0.0 2025.0.1 2025.0.2 2026.0].freeze
 
   def setup
+    FakePbrMaterial.api_version = nil
     FakeIds.reset!
     Sketchup.active_model = FakeModel.new
     Sketchup.reset_quit!
@@ -75,13 +77,18 @@ class MeshyCommandsTest < Minitest::Test
     end
   end
 
-  def test_model_import_keeps_an_explicit_show_summary
+  def test_model_import_refuses_the_summary_dialog
     Dir.mktmpdir do |directory|
       path = write_file(directory, 'model.glb')
 
-      @commands.execute('model.import', 'path' => path, 'options' => { 'show_summary' => true })
+      error = assert_raises(ArgumentError) do
+        @commands.execute('model.import', 'path' => path, 'options' => { 'show_summary' => true })
+      end
+      assert_match(/show_summary/, error.message)
+      assert_empty model.import_calls
 
-      assert_equal({ show_summary: true }, model.import_call[1])
+      @commands.execute('model.import', 'path' => path, 'options' => { 'show_summary' => false })
+      assert_equal({ show_summary: false }, model.import_call[1])
     end
   end
 
@@ -513,6 +520,7 @@ class MeshyCommandsTest < Minitest::Test
         'roughness_texture_path' => write_file(directory, 'rough.png'),
         'normal_texture_path' => write_file(directory, 'normal.png'),
         'normal_style' => 'directx',
+        'ao_texture_path' => write_file(directory, 'ao.png'),
         'ao_strength' => 0.5
       )
 
@@ -578,6 +586,143 @@ class MeshyCommandsTest < Minitest::Test
       assert_match pattern, error.message
     end
     assert_equal 0, model.commits
+  end
+
+  # --- PBR enable order across 2025 releases ----------------------------
+
+  def test_normal_and_ao_get_their_texture_before_they_are_enabled_on_every_release
+    model.materials.pbr_api = true
+    PBR_RELEASES.each do |release|
+      FakePbrMaterial.api_version = release
+      Dir.mktmpdir do |directory|
+        result = @commands.execute(
+          'materials.create',
+          'name' => "Steel #{release}",
+          'normal_texture_path' => write_file(directory, 'normal.png'), 'normal_scale' => 0.8,
+          'ao_texture_path' => write_file(directory, 'ao.png'), 'ao_strength' => 0.5,
+          'metallic_factor' => 0.9
+        )
+
+        pbr = result.dig('material', 'pbr')
+        assert_equal [true, true, true], [pbr['normal_enabled'], pbr['ao_enabled'], pbr['metalness_enabled']], release
+        assert_equal File.join(directory, 'normal.png'), pbr['normal_texture'], release
+        assert_in_delta 0.8, pbr['normal_scale']
+        assert_in_delta 0.5, pbr['ao_strength']
+        checks = result['verification']['checks'].map { |check| check['check'] }
+        assert_includes checks, 'material_normal_texture', release
+        assert_includes checks, 'material_metalness_enabled', release
+        if FakePbrMaterial.enable_setters?
+          assert_includes checks, 'material_normal_enabled', release
+        else
+          refute_includes checks, 'material_normal_enabled', release
+        end
+      end
+    end
+  end
+
+  def test_meshy_import_binds_normal_and_ao_on_every_release
+    model.materials.pbr_api = true
+    PBR_RELEASES.each do |release|
+      FakePbrMaterial.api_version = release
+      Sketchup.active_model = FakeModel.new
+      model.materials.pbr_api = true
+      model.import_effect = geometry_import
+      Dir.mktmpdir do |directory|
+        result = @commands.execute(
+          'meshy.import_model',
+          'path' => write_file(directory, 'chair.glb'),
+          'pbr_textures' => textures(directory)
+        )
+
+        pbr = result['imported_materials'].first['pbr']
+        assert_equal [true, true], [pbr['normal_enabled'], pbr['ao_enabled']], release
+        assert_equal %w[ao basecolor metallic normal roughness], result['pbr_bound'], release
+      end
+    end
+  end
+
+  def test_a_normal_or_ao_value_without_its_texture_is_refused_on_every_release
+    model.materials.pbr_api = true
+    PBR_RELEASES.each do |release|
+      FakePbrMaterial.api_version = release
+      [{ 'normal_scale' => 0.8 }, { 'ao_strength' => 0.5 }].each do |values|
+        aborts = model.aborts
+        error = assert_raises(ArgumentError, "#{release} #{values}") do
+          @commands.execute('materials.create', { 'name' => "Plain #{release} #{values.keys.first}" }.merge(values))
+        end
+        assert_match(/needs the (normal|ao) texture/, error.message)
+        assert_equal aborts + 1, model.aborts
+      end
+    end
+  end
+
+  def test_a_value_for_a_channel_that_already_has_its_texture_enables_it
+    model.materials.pbr_api = true
+    material = model.materials.add('Steel')
+    material.normal_texture = '/textures/steel_normal.png'
+
+    result = @commands.execute('materials.update', 'name' => 'Steel', 'normal_scale' => 0.4)
+
+    assert_equal true, result.dig('material', 'pbr', 'normal_enabled')
+    assert_in_delta 0.4, result.dig('material', 'pbr', 'normal_scale')
+  end
+
+  def test_normal_style_alone_sets_the_style_without_enabling_normal_mapping
+    model.materials.pbr_api = true
+
+    result = @commands.execute('materials.create', 'name' => 'Steel', 'normal_style' => 'directx')
+
+    assert_equal 'directx', result.dig('material', 'pbr', 'normal_style')
+    assert_equal false, result.dig('material', 'pbr', 'normal_enabled')
+  end
+
+  def test_a_missing_pbr_setter_is_refused_not_ignored
+    model.materials.pbr_api = true
+    material = model.materials.add('Steel')
+    material.singleton_class.send(:undef_method, :normal_style=)
+
+    error = assert_raises(ArgumentError) do
+      @commands.execute('materials.update', 'name' => 'Steel', 'normal_style' => 'directx')
+    end
+
+    assert_match(/normal_style=/, error.message)
+    assert_equal 1, model.aborts
+  end
+
+  def test_an_8_bit_normal_map_is_refused_with_sketchups_reason
+    model.materials.pbr_api = true
+    Dir.mktmpdir do |directory|
+      error = assert_raises(ArgumentError) do
+        @commands.execute(
+          'materials.create', 'name' => 'Steel', 'normal_texture_path' => write_file(directory, 'n_8bit.png')
+        )
+      end
+
+      assert_match(/24 bits/, error.message)
+    end
+  end
+
+  # --- outputs through links ---------------------------------------------
+
+  def test_outputs_through_a_symbolic_link_are_refused
+    Dir.mktmpdir do |directory|
+      victim = write_file(directory, 'victim.rb', 'puts 1')
+      live = File.join(directory, 'live.skp')
+      File.symlink(victim, live)
+      dangling = File.join(directory, 'dangling.dae')
+      File.symlink(File.join(directory, 'nowhere.rb'), dangling)
+      [
+        ['model.save', { 'path' => live, 'overwrite' => true }],
+        ['model.save_copy', { 'path' => live, 'overwrite' => true }],
+        ['model.export', { 'path' => dangling }]
+      ].each do |command, params|
+        error = assert_raises(ArgumentError, command) { @commands.execute(command, params) }
+        assert_match(/symbolic link/, error.message)
+      end
+
+      assert_equal 'puts 1', File.read(victim)
+      refute File.exist?(File.join(directory, 'nowhere.rb'))
+    end
   end
 
   # --- session.quit ------------------------------------------------------

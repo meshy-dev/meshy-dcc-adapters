@@ -85,7 +85,10 @@ tools:
     annotations: {read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false, deferred_hint: false}
 
   - name: import_model
-    description: Import an existing model file with host-supported importer options.
+    description: >-
+      Import an existing model file with host-supported importer options. The
+      import summary dialog stays off: show_summary is always false, because
+      the dialog would block SketchUp until someone closes it.
     source_file: scripts/import_model.py
     input_schema:
       type: object
@@ -97,6 +100,8 @@ tools:
           default: {}
           maxProperties: 64
           propertyNames: {pattern: "^[a-z][a-z0-9_]{0,63}$"}
+          properties:
+            show_summary: {const: false}
       additionalProperties: false
     output_schema: {type: object}
     execution: async

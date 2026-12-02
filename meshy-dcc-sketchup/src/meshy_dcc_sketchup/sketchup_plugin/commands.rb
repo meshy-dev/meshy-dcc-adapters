@@ -43,6 +43,8 @@ module MeshyDcc
         'ao' => { 'enabled' => 'ao_enabled', 'factor' => 'ao_strength', 'texture' => 'ao_texture', 'max' => 1.0 }
       }.freeze
       PBR_TEXTURE_CHANNELS = (['basecolor'] + PBR_CHANNELS.keys).freeze
+      # Channels SketchUp enables only once their texture is set.
+      TEXTURE_BOUND_CHANNELS = %w[normal ao].freeze
       NORMAL_STYLES = { 'opengl' => :NORMAL_STYLE_OPENGL, 'directx' => :NORMAL_STYLE_DIRECTX }.freeze
       MATERIAL_PBR_KEYS = (
         PBR_CHANNELS.flat_map { |_channel, names| [names['factor'], "#{names['texture']}_path"] } + ['normal_style']
@@ -578,14 +580,14 @@ module MeshyDcc
         with_operation('Meshy DCC Create Material') do
           created = model.materials.add(name)
           apply_material_values(created, params)
-          apply_pbr_values(created, pbr)
+          pbr_expected = apply_pbr_values(created, pbr)
           Verification.check_material!(
             'materials.create', checks, model, name, material_expectations(params)
           )
           if params.key?('texture_path')
             Verification.check_material_texture!('materials.create', checks, model, name)
           end
-          Verification.check_material_pbr!('materials.create', checks, created, pbr_expectations(pbr))
+          Verification.check_material_pbr!('materials.create', checks, created, pbr_expected)
         end
         { 'material' => material_summary(created) }
           .merge(Verification.verified('materials.create', checks))
@@ -623,11 +625,11 @@ module MeshyDcc
             material.texture = nil
           end
           apply_material_values(material, params)
-          apply_pbr_values(material, pbr)
+          pbr_expected = apply_pbr_values(material, pbr)
           Verification.check_material!(
             'materials.update', checks, model, expected_name, material_expectations(params)
           )
-          Verification.check_material_pbr!('materials.update', checks, material, pbr_expectations(pbr))
+          Verification.check_material_pbr!('materials.update', checks, material, pbr_expected)
           if params.key?('clear_texture') && boolean(params['clear_texture'], 'clear_texture')
             Verification.check_material_texture!(
               'materials.update', checks, model, expected_name, false
@@ -817,12 +819,15 @@ module MeshyDcc
         path
       end
 
-      # The importer options always carry show_summary: false unless the caller
-      # set it, because the summary dialog is modal and would hold the UI timer
-      # that pumps the bridge.
+      # The importer options always carry show_summary: false: the summary
+      # dialog is modal and would hold the UI timer that pumps the bridge.
       def import_options(value)
         options = symbol_keyed_options(value, 'options')
-        options[:show_summary] = false unless options.key?(:show_summary)
+        if options.key?(:show_summary) && options[:show_summary] != false
+          raise ArgumentError, 'show_summary must be false: the summary dialog would block SketchUp until closed'
+        end
+
+        options[:show_summary] = false
         options
       end
 
@@ -933,8 +938,7 @@ module MeshyDcc
         end
         channels = textures.reject { |channel, _path| channel == 'basecolor' }
         values = channels.to_h { |channel, file| [channel, { 'texture' => file }] }
-        apply_pbr_values(material, values)
-        Verification.check_material_pbr!(tool, checks, material, pbr_expectations(values))
+        Verification.check_material_pbr!(tool, checks, material, apply_pbr_values(material, values))
         textures.keys
       end
 
@@ -1136,36 +1140,57 @@ module MeshyDcc
         values
       end
 
+      # Writes the parsed PBR values and returns what the read-back must find.
+      #
+      # Per channel the texture goes first, then the scalar, then the enable
+      # flag: normal_enabled= and ao_enabled= (SketchUp 2025.0.2+) raise unless
+      # the channel's texture is already set, and before 2025.0.2 they do not
+      # exist (the texture alone turns the channel on). A missing enable setter
+      # is therefore skipped and not read back; a missing value setter is an
+      # error, never silently ignored.
       def apply_pbr_values(material, values)
-        return if values.empty?
+        return {} if values.empty?
         raise ArgumentError, PBR_REQUIRED unless pbr_api?(material)
 
-        PBR_CHANNELS.each do |channel, names|
-          entry = values[channel]
-          next unless entry
-
-          material.public_send(:"#{names['enabled']}=", true)
-          material.public_send(:"#{names['factor']}=", entry['factor']) if entry.key?('factor')
-          material.public_send(:"#{names['texture']}=", entry['texture']) if entry.key?('texture')
-        end
-        return unless values.key?('normal_style')
-
-        material.normal_enabled = true if material.respond_to?(:normal_enabled=)
-        material.normal_style = Sketchup::Material.const_get(NORMAL_STYLES.fetch(values['normal_style']))
-      end
-
-      def pbr_expectations(values)
         expected = {}
         PBR_CHANNELS.each do |channel, names|
           entry = values[channel]
           next unless entry
 
+          if entry.key?('texture')
+            set_pbr_value(material, names['texture'], entry['texture'])
+            expected[names['texture']] = :present
+          end
+          if entry.key?('factor')
+            set_pbr_value(material, names['factor'], entry['factor'])
+            expected[names['factor']] = entry['factor']
+          end
+          if TEXTURE_BOUND_CHANNELS.include?(channel) && material.public_send(names['texture']).nil?
+            raise ArgumentError,
+                  "#{names['factor']} needs the #{channel} texture: pass #{names['texture']}_path " \
+                  "(SketchUp turns #{channel} mapping on only with its texture)"
+          end
+          enable = :"#{names['enabled']}="
+          next unless material.respond_to?(enable)
+
+          material.public_send(enable, true)
           expected[names['enabled']] = true
-          expected[names['factor']] = entry['factor'] if entry.key?('factor')
-          expected[names['texture']] = :present if entry.key?('texture')
         end
-        expected['normal_style'] = values['normal_style'] if values.key?('normal_style')
+        if values.key?('normal_style')
+          style = Verification.constant_value(NORMAL_STYLES.fetch(values['normal_style']))
+          raise ArgumentError, "this SketchUp has no #{NORMAL_STYLES.fetch(values['normal_style'])}" if style.nil?
+
+          set_pbr_value(material, 'normal_style', style)
+          expected['normal_style'] = values['normal_style']
+        end
         expected
+      end
+
+      def set_pbr_value(material, name, value)
+        setter = :"#{name}="
+        raise ArgumentError, "this SketchUp's materials have no #{name}= (PBR #{name})" unless material.respond_to?(setter)
+
+        material.public_send(setter, value)
       end
 
       def apply_material_values(material, params)
@@ -1417,6 +1442,9 @@ module MeshyDcc
       def output_file(value, name, extensions)
         path = absolute_path(value, name)
         raise ArgumentError, "#{name} parent directory does not exist" unless File.directory?(File.dirname(path))
+        # Writing through a link would put the file wherever the link points,
+        # past the extension check and, for a dangling link, past overwrite.
+        raise ArgumentError, "#{name} is a symbolic link; refusing to write through it: #{path}" if File.symlink?(path)
 
         validate_extension(path, name, extensions)
       end

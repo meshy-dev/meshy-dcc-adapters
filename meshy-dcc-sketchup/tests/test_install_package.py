@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -109,6 +110,8 @@ def test_without_files_only_a_missing_live_host_rolls_the_install_back(plugins_d
     assert code == install.EXIT_VERIFY
     assert report["verify"]["failure_stage"] == "readiness"
     assert owned(plugins_dir) == []
+    # The rollback leaves no empty state folders behind either.
+    assert sorted(os.listdir(plugins_dir)) == []
 
 
 def test_files_only_still_rolls_back_when_the_installed_files_do_not_verify(
@@ -367,3 +370,193 @@ def test_an_install_folder_resolves_to_the_nested_windows_executable(tmp_path, m
     monkeypatch.setattr(install, "_probe_sketchup_host", lambda _host, _year: "26.0.429")
 
     assert install._resolve_explicit_host_path(folder) == host.resolve()
+
+
+# --- links in the extension's place ------------------------------------------
+
+
+def outside_checkout(tmp_path: Path) -> Path:
+    outside = tmp_path / "outside-checkout"
+    (outside / "sub").mkdir(parents=True)
+    (outside / "precious.txt").write_text("DO NOT DELETE\n", encoding="utf-8")
+    (outside / "sub" / "notes.md").write_text("mine\n", encoding="utf-8")
+    return outside
+
+
+def outside_files(outside: Path) -> list:
+    return sorted(path.relative_to(outside).as_posix() for path in outside.rglob("*"))
+
+
+@pytest.mark.parametrize("mode", ["package", "environment"])
+def test_a_linked_extension_folder_is_refused_and_its_target_kept(
+    plugins_dir, launcher, tmp_path, mode
+):
+    outside = outside_checkout(tmp_path)
+    plugins_dir.mkdir()
+    (plugins_dir / install.EXTENSION_DIRECTORY).symlink_to(outside, target_is_directory=True)
+    sidecar = ["--sidecar", str(launcher)] if mode == "package" else []
+
+    report, code = run(
+        "install", "--plugins-dir", str(plugins_dir), *sidecar, "--files-only", "--yes", "--json"
+    )
+
+    assert code == install.EXIT_PREFLIGHT, report
+    assert report["verify"]["failure_stage"] == "ownership"
+    assert "link" in report["verify"]["failure_reason"]
+    assert outside_files(outside) == ["precious.txt", "sub", "sub/notes.md"]
+    assert sorted(os.listdir(plugins_dir)) == [install.EXTENSION_DIRECTORY]
+    assert (plugins_dir / install.EXTENSION_DIRECTORY).is_symlink()
+
+    report, code = run("uninstall", "--plugins-dir", str(plugins_dir), *sidecar, "--yes", "--json")
+
+    assert code == install.EXIT_PREFLIGHT
+    assert outside_files(outside) == ["precious.txt", "sub", "sub/notes.md"]
+
+
+def test_a_linked_registration_file_is_refused(plugins_dir, launcher, tmp_path):
+    other = tmp_path / "someone.rb"
+    other.write_text("# keep\n", encoding="utf-8")
+    plugins_dir.mkdir()
+    (plugins_dir / install.REGISTRATION_FILENAME).symlink_to(other)
+
+    report, code = run(
+        "install",
+        "--plugins-dir",
+        str(plugins_dir),
+        "--sidecar",
+        str(launcher),
+        "--files-only",
+        "--yes",
+        "--json",
+    )
+
+    assert (code, report["verify"]["failure_stage"]) == (install.EXIT_PREFLIGHT, "ownership")
+    assert other.read_text(encoding="utf-8") == "# keep\n"
+
+
+def test_an_installed_extension_swapped_for_a_link_is_not_uninstalled_through_it(
+    plugins_dir, launcher, tmp_path
+):
+    args = ("--plugins-dir", str(plugins_dir))
+    run("install", *args, "--sidecar", str(launcher), "--files-only", "--yes", "--json")
+    outside = outside_checkout(tmp_path)
+    target = plugins_dir / install.EXTENSION_DIRECTORY
+    shutil.rmtree(target)
+    target.symlink_to(outside, target_is_directory=True)
+
+    for verb in ("uninstall", "upgrade"):
+        report, code = run(verb, *args, "--yes", "--json")
+        assert code == install.EXIT_PREFLIGHT, (verb, report)
+        assert outside_files(outside) == ["precious.txt", "sub", "sub/notes.md"]
+
+
+def test_a_transaction_never_follows_a_linked_backup(tmp_path):
+    outside = outside_checkout(tmp_path)
+    plugins = tmp_path / "Plugins"
+    plugins.mkdir()
+    backup = plugins / ".meshy_dcc_sketchup.backup-1"
+    backup.symlink_to(outside, target_is_directory=True)
+    failed = plugins / ".meshy_dcc_sketchup.failed-1"
+    failed.symlink_to(outside, target_is_directory=True)
+    transaction = install._CommittedInstall(
+        target=plugins / install.EXTENSION_DIRECTORY,
+        registration=plugins / install.REGISTRATION_FILENAME,
+        receipt_path=None,
+        backup_target=backup,
+        backup_registration=plugins / ".reg.backup-1",
+        backup_receipt=None,
+        failed_target=failed,
+        failed_registration=plugins / ".reg.failed-1",
+        failed_receipt=None,
+    )
+
+    transaction.finalize()
+
+    assert not os.path.lexists(backup) and not os.path.lexists(failed)
+    assert outside_files(outside) == ["precious.txt", "sub", "sub/notes.md"]
+
+
+# --- the package launcher knows its own sidecar ------------------------------
+
+
+def package_layout(root: Path, windows: bool) -> tuple:
+    package = root / "meshy-dcc-sketchup-pkg"
+    if windows:
+        python = package / "python" / "python.exe"
+        module = package / "python" / "Lib" / "site-packages" / "meshy_dcc_sketchup" / "install.py"
+        launcher = package / "bin" / "meshy-dcc-sketchup-sidecar.cmd"
+    else:
+        python = package / "python" / "bin" / "python3.11"
+        module = (
+            package
+            / "python"
+            / "lib"
+            / "python3.11"
+            / "site-packages"
+            / "meshy_dcc_sketchup"
+            / "install.py"
+        )
+        launcher = package / "bin" / "meshy-dcc-sketchup-sidecar"
+    for path in (python, module, launcher):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    return python, module, launcher
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_the_package_interpreter_finds_its_launcher(tmp_path, monkeypatch, platform):
+    monkeypatch.setattr(install.sys, "platform", platform)
+    python, module, launcher = package_layout(tmp_path, windows=platform == "win32")
+
+    assert install._package_launcher(python, module) == launcher
+    # A development interpreter outside the package is not mistaken for one.
+    venv_python = tmp_path / "venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("x", encoding="utf-8")
+    assert install._package_launcher(venv_python, module) is None
+    assert (
+        install._package_launcher(python, tmp_path / "src" / "meshy_dcc_sketchup" / "install.py")
+        is None
+    )
+
+
+def test_status_and_repeated_uninstall_from_the_package_need_no_receipt_or_sidecar(
+    plugins_dir, launcher, monkeypatch
+):
+    monkeypatch.setattr(install, "_package_launcher", lambda *_args: launcher)
+    args = ("--plugins-dir", str(plugins_dir))
+
+    report, code = run("status", *args, "--json")
+    assert (code, report["install_mode"], report["installation_state"]) == (
+        install.EXIT_OK,
+        "package",
+        "fresh",
+    )
+    report, code = run("uninstall", *args, "--yes", "--json")
+    assert (code, report["steps"][-1]["status"]) == (install.EXIT_OK, "already-absent")
+
+    report, code = run("install", *args, "--files-only", "--yes", "--json")
+    assert (code, report["install_mode"]) == (install.EXIT_OK, "package")
+    for _ in range(2):
+        report, code = run("uninstall", *args, "--yes", "--json")
+        assert code == install.EXIT_OK, report
+    assert report["steps"][-1]["status"] == "already-absent"
+
+
+def test_a_macos_sketchup_in_the_user_applications_folder_is_found(tmp_path, monkeypatch):
+    monkeypatch.setattr(install.sys, "platform", "darwin")
+    monkeypatch.setattr(install.Path, "home", classmethod(lambda cls: tmp_path))
+    host = (
+        tmp_path
+        / "Applications"
+        / "SketchUp 2026"
+        / "SketchUp.app"
+        / "Contents"
+        / "MacOS"
+        / "SketchUp"
+    )
+    host.parent.mkdir(parents=True)
+    host.write_bytes(b"\xcf\xfa\xed\xfe")
+    monkeypatch.setattr(install, "_probe_sketchup_host", lambda _host, _year: "26.0.575")
+
+    assert install._discover_host_for_version(2026) == host.resolve()

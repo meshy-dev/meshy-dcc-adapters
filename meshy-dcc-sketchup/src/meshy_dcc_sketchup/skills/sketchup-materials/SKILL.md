@@ -26,7 +26,13 @@ refused while any model or component-definition entity still uses it.
 On SketchUp 2025 and newer, `create_material` and `update_material` also take
 the metallic-roughness PBR channels: `metallic_factor`, `roughness_factor`,
 `normal_scale`, `ao_strength`, the matching `*_texture_path` images and
-`normal_style` (`opengl` or `directx`). Setting any value of a channel turns
-that channel on, and every value is read back before the tool succeeds. Older
-SketchUp has no PBR material API: PBR values are refused there, and
-`list_materials` reports `pbr.supported: false`.
+`normal_style` (`opengl` or `directx`). Any metallic or roughness value turns
+that channel on. Normal and ambient occlusion mapping work only with their
+texture: pass `normal_texture_path` or `ao_texture_path` (in the same call, or
+on a material that already has it) with `normal_scale` or `ao_strength`; the
+texture is set first and the channel turned on after it, and a scale or
+strength without its texture is refused. A normal map must be 24-bit color or
+deeper. `normal_style` alone sets the style and leaves normal mapping as it
+is. Every value is read back before the tool succeeds. Older SketchUp has no
+PBR material API: PBR values are refused there, and `list_materials` reports
+`pbr.supported: false`.

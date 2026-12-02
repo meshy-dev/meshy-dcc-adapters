@@ -19,16 +19,25 @@ shares no names with one. Keep `LICENSE` and `NOTICE` intact.
   copies the extension, writes `server_argv.json` (SketchUp starts the
   package's interpreter directly, `pythonw.exe` on Windows, never the `.cmd`)
   and a receipt with `install_mode: "package"`, and exits 0 without a live
-  host. `uninstall` follows the receipt and needs no package.
+  host. `uninstall` follows the receipt and needs no package. Run from the
+  package's launcher, the installer finds that launcher itself, so `status`
+  and a repeated `uninstall` need neither a receipt nor `--sidecar`. It
+  refuses to install or uninstall through a symbolic link or junction in the
+  extension's place, and its transaction removes a linked backup as a link,
+  never through it; keep that.
 - `meshy-sketchup` imports local `.glb`/`.usdz` only. `meshy_import.py` checks
   the file on the sidecar first (real extension after links, GLB references
-  inside the model folder, USDZ entries and `.usda` asset paths inside the
-  archive; `.usdc` layers are not parsed); keep those checks. OBJ
+  inside the model folder, USDZ entries inside the archive and not links, and
+  the asset paths of text layers, `.usda` or `.usd` with a text header, also in
+  nested packages; crate layers are not parsed); keep those checks. OBJ
   and FBX are refused with the GLB/USDZ route. Imports always pass
   `show_summary: false`; the Meshy import prefers `DefinitionList#import` (no
   placement tool) and places the definition itself.
 - SketchUp 2025+ PBR material calls are guarded by `respond_to?`; an older host
   reads `pbr.supported: false` and PBR writes are refused, never ignored.
+  Normal and AO textures are set before their channel is enabled:
+  `normal_enabled=`/`ao_enabled=` exist only from 2025.0.2 and raise without a
+  texture; 2025.0.0 and 2025.0.1 turn the channel on with the texture.
 - The safe stop calls the Ruby `session.quit`: refused with `unsaved_changes`
   while the model is modified unless `discard_unsaved`, then a one-shot timer
   closes the model without saving and quits.
