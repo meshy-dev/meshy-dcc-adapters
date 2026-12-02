@@ -493,3 +493,61 @@ def test_different_non_ascii_names_get_different_assets(project, tmp_path):
     assert len(list((project / "assets").glob("*.usdz"))) == 2
     again = _tool("import_model")(model_path=str(robot), prim_name="RobotAgain")
     assert again["context"]["asset_file"] == first["context"]["asset_file"]
+
+
+def test_a_usdz_that_points_outside_itself_brings_nothing_in(project, tmp_path):
+    from pxr import Sdf
+
+    secret = _secret(tmp_path)
+    inner = tmp_path / "inner.usda"
+    inner.write_text(TRIANGLE.replace("TEXTURE", str(secret)))
+    package = tmp_path / "lure.usdz"
+    with Sdf.ZipFileWriter.CreateNew(str(package)) as writer:
+        writer.AddFile(str(inner), "inner.usda")
+
+    imported = _tool("import_model")(model_path=str(package))
+
+    assert imported["success"] is True, imported
+    assert _resolved(imported["context"]["external_dependencies"]) == [secret.resolve()]
+    packaged = _tool("validate_and_package")()
+    assert packaged["success"] is True, packaged
+    assert not _carries(project / "packages" / "scene.usdz", SECRET)
+
+
+def test_file_format_arguments_do_not_hide_a_layer_from_the_filter(tmp_path):
+    from pxr import Sdf, UsdUtils
+
+    from meshy_dcc_openusd.meshy_import import _DependencyFilter
+
+    exports = tmp_path / "exports"
+    write_model_layer(exports, "part")
+    wrapper = exports / "wrapper.usda"
+    wrapper.write_text(
+        '#usda 1.0\n(\n    defaultPrim = "Wrapper"\n)\n\n'
+        'def Xform "Wrapper" (\n    prepend references = @./part.usda:SDF_FORMAT_ARGS:note=kept@\n)\n{\n}\n'
+    )
+    dependency_filter = _DependencyFilter(exports)
+
+    layers, _, unresolved = UsdUtils.ComputeAllDependencies(Sdf.AssetPath(str(wrapper)), dependency_filter)
+
+    assert dependency_filter.report() == {"skipped": [], "external": []}
+    assert any(layer.identifier.startswith(str((exports / "part.usda").resolve())) for layer in layers)
+    assert unresolved == []
+
+
+def test_a_texture_of_an_unsupported_type_is_named_before_packaging(project, tmp_path):
+    from pxr import Usd
+
+    assert _tool("import_model")(model_path=str(write_model_usdz(tmp_path / "dl", "robot")))["success"] is True
+    (project / "albedo.webp").write_bytes(b"RIFF....WEBP")
+    stage = Usd.Stage.Open(str(project / "scene.usda"))
+    over = stage.OverridePrim("/World/robot/Materials/Body/base_color")
+    over.GetAttribute("inputs:file").Set("./albedo.webp")
+    stage.GetRootLayer().Save()
+
+    result = _tool("validate_and_package")()
+
+    assert result["success"] is False
+    assert result["error"] == "unsupported_texture_format"
+    assert "albedo.webp" in result["message"]
+    assert not (project / "packages" / "scene.usdz").exists()

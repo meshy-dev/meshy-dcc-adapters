@@ -198,7 +198,7 @@ def import_model(
             asset.unlink()
         raise
 
-    warnings = []
+    warnings = [dependencies["warning"]] if dependencies.get("warning") else []
     stage_up_axis = str(UsdGeom.GetStageUpAxis(stage))
     stage_meters = float(UsdGeom.GetStageMetersPerUnit(stage))
     if stage_up_axis != model_up_axis:
@@ -322,6 +322,24 @@ def validate_and_package(
     with tempfile.TemporaryDirectory(prefix=".package-", dir=str(target.parent)) as directory:
         staged = Path(directory) / target.name
         dependencies = _package(path, staged)
+        texture_files = {
+            _same_file_key(texture["resolved_path"])
+            for material in before["materials"]
+            for texture in material["textures"]
+            if texture["resolved_path"]
+        }
+        dropped = [
+            entry for entry in dependencies["skipped"] if _same_file_key(entry["resolved_path"]) in texture_files
+        ]
+        if dropped:
+            raise MeshyOpenUsdError(
+                "Textures of a type a package cannot carry: "
+                + ", ".join(entry["asset_path"] for entry in dropped)
+                + f"; {target} was left as it was",
+                "unsupported_texture_format",
+                ["Convert these textures to PNG, JPEG or EXR and point the shaders at the new files."],
+                skipped_dependencies=dropped,
+            )
         after = inspect_model(str(staged))
         if (
             after["mesh_count"] != before["mesh_count"]
@@ -399,12 +417,13 @@ class _DependencyFilter:
         self.external: Dict[Tuple[str, str], Dict[str, str]] = {}
 
     def __call__(self, layer: Any, info: Any) -> Any:
-        from pxr import Ar, UsdUtils  # type: ignore
+        from pxr import Ar, Sdf, UsdUtils  # type: ignore
 
         asset_path = info.assetPath
         if not asset_path:
             return info
-        resolved = layer.ComputeAbsolutePath(asset_path)
+        # File-format arguments (``part.usda:SDF_FORMAT_ARGS:...``) are not part of the file name.
+        resolved = Sdf.Layer.SplitIdentifier(layer.ComputeAbsolutePath(asset_path))[0]
         key = (layer.identifier, asset_path)
         entry = {"layer": layer.identifier, "asset_path": asset_path, "resolved_path": resolved}
         if layer.GetFileFormat().IsPackage() or Ar.IsPackageRelativePath(layer.identifier):
@@ -415,7 +434,8 @@ class _DependencyFilter:
         if not self._inside(outer):
             self.external[key] = entry
         member = Ar.SplitPackageRelativePathInner(resolved)[1] if Ar.IsPackageRelativePath(resolved) else resolved
-        if Path(member).suffix.lower() not in PACKAGE_SUFFIXES:
+        # Expressions arrive evaluated; one that did not cannot be checked, so it stays out.
+        if Sdf.VariableExpression.IsExpression(asset_path) or Path(member).suffix.lower() not in PACKAGE_SUFFIXES:
             self.skipped[key] = entry
             return UsdUtils.DependencyInfo()
         return info
@@ -433,15 +453,15 @@ class _DependencyFilter:
 
 def _scan(source: Path) -> Dict[str, List[Dict[str, str]]]:
     """The dependency report for *source* without packaging it."""
-    from pxr import Sdf, UsdUtils  # type: ignore
+    from pxr import Ar, Sdf, UsdUtils  # type: ignore
 
     dependency_filter = _DependencyFilter(source.parent)
     try:
-        UsdUtils.ComputeAllDependencies(Sdf.AssetPath(str(source)), dependency_filter)
+        with Ar.ResolverContextBinder(Ar.GetResolver().CreateDefaultContextForAsset(str(source))):
+            UsdUtils.ComputeAllDependencies(Sdf.AssetPath(str(source)), dependency_filter)
     except Exception as exc:
-        raise MeshyOpenUsdError(
-            f"Could not read the dependencies of {source}: {_first_line(exc)}", "model_unreadable"
-        ) from None
+        # Only the report depends on the scan; the USDZ itself is copied as it is.
+        return {"skipped": [], "external": [], "warning": f"Could not list the dependencies: {_first_line(exc)}"}
     return dependency_filter.report()
 
 
@@ -493,6 +513,10 @@ def _open_usd(path: Path, code: str, what: str) -> Any:
     return stage
 
 
+def _same_file_key(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
 def _first_line(exc: BaseException) -> str:
     lines = [line.strip() for line in str(exc).splitlines() if line.strip()]
     return lines[-1] if lines else type(exc).__name__
@@ -532,8 +556,9 @@ def _model_name(source: Path) -> str:
     """The asset and default prim name for *source*.
 
     A file name that is not already a USD identifier (``机器人.usdz``) loses
-    characters, so it gets a short hash of the source path: different files never
-    share an asset.
+    characters, so it gets a short hash of the source path: such names never
+    collapse onto one asset. Two files with the same identifier name are told
+    apart by ``asset_exists`` instead.
     """
     name = _identifier(source.stem)
     if name != source.stem:

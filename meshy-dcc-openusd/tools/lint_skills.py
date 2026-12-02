@@ -13,8 +13,8 @@ def main() -> int:
     args = parser.parse_args()
 
     skills_dir = Path(__file__).resolve().parents[1] / "src" / "meshy_dcc_openusd" / "skills"
-    # recipes/ holds worked examples, not a skill.
-    skill_dirs = sorted(path for path in skills_dir.iterdir() if (path / "SKILL.md").is_file())
+    # recipes/ holds worked examples, not a skill; every other directory must be one.
+    skill_dirs = sorted(path for path in skills_dir.iterdir() if path.is_dir() and path.name != "recipes")
     failures = []
     warnings = []
     try:
