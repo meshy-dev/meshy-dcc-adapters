@@ -39,9 +39,9 @@ def _running_qt() -> Tuple[Any, Any]:
     Maya 2025+ runs PySide6 and Maya 2023/2024 run PySide2.  Either binding
     may also be importable without being the one in use (a stray PySide6
     wheel next to Maya 2024), so pick the binding whose application exists.
-    Importing the wrong one loads a second Qt into Maya, so a binding that is
-    already imported is tried first, then the one this Maya ships, and the
-    search stops at the first running application.
+    Importing the wrong one loads a second Qt into Maya, so a binding whose
+    ``QtCore`` is already imported is tried first, then the one this Maya
+    ships, and the search stops at the first running application.
     """
     shipped = ("PySide6", "PySide2")
     try:
@@ -51,7 +51,7 @@ def _running_qt() -> Tuple[Any, Any]:
             shipped = ("PySide2", "PySide6")
     except Exception:  # noqa: BLE001 - not in Maya: keep the default order
         pass
-    bindings = sorted(shipped, key=lambda name: name not in sys.modules and name + ".QtCore" not in sys.modules)
+    bindings = sorted(shipped, key=lambda name: name + ".QtCore" not in sys.modules)
     for binding in bindings:
         try:
             if binding == "PySide6":

@@ -298,6 +298,22 @@ def test_maya_2024_uses_pyside2_without_importing_pyside6(importable_qt):
     host.detach_tick()
 
 
+def test_a_bare_pyside6_package_import_does_not_count_as_loaded_qt(importable_qt, monkeypatch):
+    # ``import PySide6`` alone loads no Qt; only an imported QtCore does.
+    from meshy_dcc_maya.host import MayaHost
+
+    bindings, imported = importable_qt(api_version=20240300, running="PySide2")
+    package = bindings["PySide6"].package
+    package.__path__ = []  # an imported package, so QtCore would load through the hook
+    monkeypatch.setitem(sys.modules, "PySide6", package)
+    host = MayaHost(_Dispatcher())
+    host.attach_tick(MagicMock(return_value=0.5))
+
+    assert "PySide6.QtCore" not in imported, imported
+    assert bindings["PySide2"].timers[0].parent is bindings["PySide2"].app
+    host.detach_tick()
+
+
 def test_maya_2025_uses_pyside6_without_importing_pyside2(importable_qt):
     from meshy_dcc_maya.host import MayaHost
 

@@ -150,6 +150,7 @@ def test_standalone_introspect_tools_wait_for_the_main_thread(monkeypatch, tmp_p
         while not dispatcher.pending_count() and worker.is_alive() and time.monotonic() < deadline:
             time.sleep(0.001)
         assert dispatcher.pending_count() >= 1, (tool, calls)
+        assert worker.is_alive(), "the HTTP call finished without the main thread"
         assert calls == []
 
         deadline = time.monotonic() + 10

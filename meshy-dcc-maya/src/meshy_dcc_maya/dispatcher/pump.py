@@ -292,9 +292,9 @@ def create_pumped_dispatcher(
     -------
     tuple[PyPumpedDispatcher | MayaStandaloneDispatcher, _CorePump | None]
         A ``(dispatcher, pump)`` pair.  Returns
-        ``(MayaStandaloneDispatcher(), None)`` when not inside an interactive
-        Maya session or when ``PyPumpedDispatcher`` is not available; then
-        call ``dispatcher.drain_queue(budget_ms)`` from the mayapy main loop.
+        ``(MayaStandaloneDispatcher(), None)`` in batch Maya / ``mayapy`` or
+        when ``maya.cmds`` cannot be imported; then call
+        ``dispatcher.drain_queue(budget_ms)`` from the mayapy main loop.
     """
     try:
         import maya.cmds as cmds  # noqa: PLC0415

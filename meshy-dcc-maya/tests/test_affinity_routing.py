@@ -350,8 +350,11 @@ def test_bundled_scene_family_is_affinity_main():
         )
 
 
-#: A script that imports or calls Maya's own modules.
-_MAYA_API = re.compile(r"\b(?:import|from)\s+(?:maya|pymel)\b|\bmaya\.(?:cmds|mel|api|OpenMaya)")
+#: A script that imports Maya's own modules or the adapter helpers that do.
+_MAYA_API = re.compile(
+    r"\b(?:import|from)\s+(?:maya|pymel)\b|\bmaya\.(?:cmds|mel|api|OpenMaya)"
+    r"|\b(?:get_cmds|require_cmds|with_maya)\b"
+)
 
 
 def test_bundled_any_affinity_tools_never_touch_maya():
@@ -360,7 +363,8 @@ def test_bundled_any_affinity_tools_never_touch_maya():
     Core routes each tool by its own ``tools.yaml`` entry, so a tool that
     shares a script with ``main`` tools is checked against that script too.
     """
-    yaml = pytest.importorskip("yaml")
+    import yaml  # noqa: PLC0415 - required by the affinity tooling too
+
     offenders = []
     for tools_yaml in sorted(BUNDLED_SKILLS.glob("*/tools.yaml")):
         for tool in yaml.safe_load(tools_yaml.read_text(encoding="utf-8")).get("tools") or []:
