@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import threading
+import time
 import urllib.request
 from pathlib import Path
 
@@ -85,7 +87,53 @@ def _load_script(skill_name: str, script_name: str):
     return mod
 
 
+#: Standalone dispatchers of running servers; ``conftest.py`` keeps it current.
+_ACTIVE_DISPATCHERS = {}
+
+
+def _pump_active_dispatchers():
+    for dispatcher in tuple(_ACTIVE_DISPATCHERS.values()):
+        dispatcher.drain_queue(8)
+
+
+def _join_clients(workers, timeout):
+    """Keep the Maya main thread pumping while HTTP client threads finish."""
+    assert threading.current_thread() is threading.main_thread()
+    deadline = time.monotonic() + timeout
+    while any(worker.is_alive() for worker in workers):
+        _pump_active_dispatchers()
+        if time.monotonic() >= deadline:
+            raise TimeoutError("standalone HTTP clients did not finish")
+        time.sleep(0.001)
+
+
 def _mcp_post(url, body, timeout=60):
+    """POST from a client thread while the main thread pumps Maya work.
+
+    In mayapy the main thread owns Maya: a request sent from it and waited on
+    in place would block the very thread that has to run the tool.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return _mcp_post_blocking(url, body, timeout)
+    results = []
+    errors = []
+
+    def client():
+        try:
+            results.append(_mcp_post_blocking(url, body, timeout))
+        except BaseException as exc:  # noqa: BLE001 - re-raised on the main thread
+            errors.append(exc)
+
+    _pump_active_dispatchers()
+    worker = threading.Thread(target=client, daemon=True)
+    worker.start()
+    _join_clients([worker], timeout + 1)
+    if errors:
+        raise errors[0]
+    return results[0]
+
+
+def _mcp_post_blocking(url, body, timeout):
     data = json.dumps(body).encode()
     req = urllib.request.Request(
         url,

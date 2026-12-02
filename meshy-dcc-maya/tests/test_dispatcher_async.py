@@ -8,8 +8,8 @@ These tests verify the async dispatch path satisfies the acceptance criteria:
   executes.
 * ``progress_token`` is stored on the queued ``_JobEntry``.
 * Shutdown after async enqueue returns an interrupted envelope.
-* ``MayaStandaloneDispatcher.submit_async_callable`` executes synchronously
-  and calls ``on_complete`` before returning.
+* ``MayaStandaloneDispatcher.submit_async_callable`` queues main-affinity
+  work until the mayapy main loop calls ``drain_queue()``.
 """
 
 from __future__ import annotations
@@ -154,45 +154,49 @@ class TestSubmitAsyncCallable:
 
 
 class TestStandaloneSubmitAsync:
-    """MayaStandaloneDispatcher.submit_async_callable executes synchronously."""
+    """Headless async scene work completes only when the main loop pumps."""
 
     def setup_method(self):
         self.dispatcher = MayaStandaloneDispatcher()
 
-    def test_executes_synchronously(self):
-        """Standalone dispatcher runs the task before returning."""
+    def teardown_method(self):
+        self.dispatcher.shutdown()
+
+    def test_executes_on_next_pump(self):
         executed = []
-
-        def task():
-            executed.append(True)
-            return "ok"
-
-        result = self.dispatcher.submit_async_callable("req-s1", task, job_id="sjid-1")
-        assert executed, "task was not executed"
-        assert result["status"] == "completed"
+        completed = []
+        result = self.dispatcher.submit_async_callable(
+            "req-s1",
+            lambda: executed.append(threading.get_ident()) or "ok",
+            job_id="sjid-1",
+            on_complete=completed.append,
+        )
+        assert executed == []
+        assert result["status"] == "pending"
         assert result["job_id"] == "sjid-1"
+        self.dispatcher.drain_queue(50)
+        assert executed == [threading.main_thread().ident]
+        assert completed[0]["success"] is True
+        assert completed[0]["output"] == "ok"
+        assert completed[0]["job_id"] == "sjid-1"
 
-    def test_on_complete_called_before_return(self):
-        """on_complete is invoked before submit_async_callable returns."""
+    def test_on_complete_follows_task_on_main_thread(self):
         call_order = []
-
-        def task():
-            call_order.append("task")
-            return 99
-
-        def on_complete(outcome):
-            call_order.append("callback")
-
-        self.dispatcher.submit_async_callable("req-s2", task, on_complete=on_complete)
+        self.dispatcher.submit_async_callable(
+            "req-s2",
+            lambda: call_order.append("task"),
+            on_complete=lambda outcome: call_order.append("callback"),
+        )
+        assert call_order == []
+        self.dispatcher.drain_queue(50)
         assert call_order == ["task", "callback"]
 
     def test_failed_task_has_failed_status(self):
-        """A task that raises produces status='failed'."""
-
         def bad_task():
             raise ValueError("oops")
 
-        result = self.dispatcher.submit_async_callable("req-s3", bad_task)
-        assert result["status"] == "failed"
-        assert result["success"] is False
-        assert "oops" in result["error"]
+        completed = []
+        self.dispatcher.submit_async_callable("req-s3", bad_task, on_complete=completed.append)
+        self.dispatcher.drain_queue(50)
+        assert completed[0]["success"] is False
+        assert "oops" in completed[0]["error"]

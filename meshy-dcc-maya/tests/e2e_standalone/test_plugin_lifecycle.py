@@ -190,6 +190,8 @@ class TestSingletonReentrancy:
         """Multiple threads calling start_server() concurrently get the same handle."""
         from meshy_dcc_maya import start_server, stop_server
 
+        from ._support import _join_clients
+
         handles = []
         errors = []
         lock = threading.Lock()
@@ -206,8 +208,7 @@ class TestSingletonReentrancy:
         threads = [threading.Thread(target=do_start) for _ in range(5)]
         for t in threads:
             t.start()
-        for t in threads:
-            t.join(timeout=15)
+        _join_clients(threads, timeout=15)
 
         try:
             assert not errors, "Concurrent start_server raised: {}".format(errors)

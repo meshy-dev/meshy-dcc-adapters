@@ -370,12 +370,12 @@ class TestMayaStandaloneDispatcher:
         assert result["success"] is True
         assert result["output"] == "hello"
 
-    def test_submit_ignores_affinity(self):
+    def test_submit_main_affinity_on_main_thread_runs_inline(self):
         from meshy_dcc_maya.dispatcher import MayaStandaloneDispatcher
 
         d = MayaStandaloneDispatcher()
-        # Main affinity should work in standalone (no thread restriction)
-        result = d.submit("test", payload="main_ok", affinity="main")
+        # The main thread owns Maya: its own scene calls never wait on a pump.
+        result = d.submit("test", payload="main_ok", affinity="main", timeout_ms=1000)
 
         assert result["success"] is True
         assert result["output"] == "main_ok"
@@ -408,6 +408,7 @@ class TestMayaStandaloneDispatcher:
             affinity="main",
             action_name="maya_primitives__create_sphere",
             timeout_hint_secs=30,
+            timeout_ms=2000,
         )
 
         assert result == {"value": 42}
@@ -422,42 +423,109 @@ class TestMayaStandaloneDispatcher:
             pytest.skip("Python 3.7 Protocol runtime checks differ from typing_extensions")
         assert isinstance(d, BaseDccCallableDispatcher)
 
-    def test_dispatch_callable_serializes_across_instances(self):
+    def test_worker_scene_call_waits_for_main_thread_pump(self, mock_maya_modules):
         from meshy_dcc_maya.dispatcher import MayaStandaloneDispatcher
 
-        first = MayaStandaloneDispatcher()
-        second = MayaStandaloneDispatcher()
-        entered = threading.Event()
-        release = threading.Event()
-        order = []
+        dispatcher = MayaStandaloneDispatcher()
+        executed = []
+        result = []
+        worker = threading.Thread(
+            target=lambda: result.append(
+                dispatcher.dispatch_callable(
+                    lambda: executed.append(threading.get_ident()) or "scene",
+                    affinity="main",
+                    timeout_hint_secs=5,
+                )
+            )
+        )
+        worker.start()
+        try:
+            deadline = time.monotonic() + 2
+            while not dispatcher.queue_size() and time.monotonic() < deadline:
+                time.sleep(0.001)
+            assert dispatcher.queue_size() == 1
+            assert executed == []
+            # mayapy has no event loop to poke: batch executeDeferred would
+            # run the job right here on the worker thread.
+            mock_maya_modules.utils.executeDeferred.assert_not_called()
+            dispatcher.drain_queue(50)
+            worker.join(timeout=5)
+            assert result == ["scene"]
+            assert executed == [threading.main_thread().ident]
+        finally:
+            dispatcher.shutdown()
+            worker.join(timeout=5)
 
-        def slow_task():
-            order.append("first-enter")
-            entered.set()
-            release.wait(timeout=5)
-            order.append("first-exit")
-            return "first"
+    def test_main_thread_scene_call_runs_inline_before_any_pump(self):
+        from meshy_dcc_maya.dispatcher import MayaStandaloneDispatcher
 
-        def fast_task():
-            order.append("second-enter")
-            return "second"
+        dispatcher = MayaStandaloneDispatcher()
+        started = time.monotonic()
+        result = dispatcher.submit_callable("scene", lambda: threading.get_ident(), affinity="main", timeout_ms=2000)
 
-        t = threading.Thread(target=lambda: first.dispatch_callable(slow_task))
-        t.start()
-        assert entered.wait(timeout=5)
+        assert time.monotonic() - started < 1.0
+        assert result["success"] is True
+        assert result["affinity"] == "main"
+        assert result["output"] == threading.main_thread().ident
+        assert dispatcher.queue_size() == 0
 
-        result_holder = []
-        t2 = threading.Thread(target=lambda: result_holder.append(second.dispatch_callable(fast_task)))
-        t2.start()
-        time.sleep(0.05)
-        assert result_holder == []
+    def test_main_thread_dispatch_callable_does_not_deadlock(self):
+        from meshy_dcc_maya.dispatcher import MayaStandaloneDispatcher
 
-        release.set()
-        t.join(timeout=5)
-        t2.join(timeout=5)
+        dispatcher = MayaStandaloneDispatcher()
+        assert dispatcher.dispatch_callable(lambda: "scene", affinity="main", timeout_ms=2000) == "scene"
 
-        assert result_holder == ["second"]
-        assert order == ["first-enter", "first-exit", "second-enter"]
+    def test_any_callable_does_not_need_a_main_thread_pump(self):
+        from meshy_dcc_maya.dispatcher import MayaStandaloneDispatcher
+
+        dispatcher = MayaStandaloneDispatcher()
+        executed = []
+        worker = threading.Thread(
+            target=lambda: executed.append(dispatcher.dispatch_callable(threading.get_ident, affinity="any"))
+        )
+        worker.start()
+        worker.join(timeout=5)
+        assert executed == [worker.ident]
+        assert dispatcher.queue_size() == 0
+
+    def test_pump_rejects_worker_thread(self):
+        from meshy_dcc_maya.dispatcher import MayaStandaloneDispatcher
+
+        dispatcher = MayaStandaloneDispatcher()
+        errors = []
+
+        def worker():
+            try:
+                dispatcher.drain_queue(50)
+            except RuntimeError as exc:
+                errors.append(str(exc))
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        thread.join(timeout=5)
+        assert errors and "main thread" in errors[0]
+
+    def test_shutdown_releases_waiting_scene_call(self):
+        from meshy_dcc_maya.dispatcher import MayaStandaloneDispatcher
+
+        dispatcher = MayaStandaloneDispatcher()
+        executed = []
+        results = []
+        worker = threading.Thread(
+            target=lambda: results.append(
+                dispatcher.submit_callable("scene", lambda: executed.append(True), affinity="main", timeout_ms=5000)
+            )
+        )
+        worker.start()
+        deadline = time.monotonic() + 2
+        while not dispatcher.queue_size() and time.monotonic() < deadline:
+            time.sleep(0.001)
+        dispatcher.shutdown()
+        worker.join(timeout=5)
+        assert results and results[0]["success"] is False
+        ran, _remaining = dispatcher.drain_queue(50)
+        assert ran == 0
+        assert executed == []
 
     def test_supported(self):
         from meshy_dcc_maya.dispatcher import MayaStandaloneDispatcher
@@ -465,12 +533,12 @@ class TestMayaStandaloneDispatcher:
         d = MayaStandaloneDispatcher()
         assert set(d.supported()) == {"any", "main"}
 
-    def test_capabilities_no_time_slicing(self):
+    def test_capabilities_support_cooperative_pump(self):
         from meshy_dcc_maya.dispatcher import MayaStandaloneDispatcher
 
         d = MayaStandaloneDispatcher()
         caps = d.capabilities()
-        assert caps["supports_time_slicing"] is False
+        assert caps["supports_time_slicing"] is True
         assert caps["supports_main_thread"] is True
 
 

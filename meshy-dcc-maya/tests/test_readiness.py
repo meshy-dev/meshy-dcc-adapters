@@ -7,8 +7,7 @@ during Maya's boot window:
 * ``dispatcher = True`` — after ``HostExecutionBridge`` wires the
   in-process executor.
 * ``dcc = True``        — after Maya's main thread pumps the first
-  deferred no-op job (or synchronously on
-  :class:`MayaStandaloneDispatcher`).
+  deferred no-op job, including standalone mode.
 
 The Maya adapter **wraps** :class:`meshy_dcc_core.ReadinessProbe` (core
 0.14.28+) — these tests exercise only the Maya-side plumbing
@@ -18,7 +17,7 @@ own state machine is unit-tested upstream by ``meshy-dcc-core``.
 
 The tests avoid importing a real Maya — they use a fake dispatcher for
 the "never pumps" case and :class:`MayaStandaloneDispatcher` for the
-"flips synchronously" case, matching the harness style already used by
+"flips on the first headless pump" case, matching the harness style already used by
 ``tests/test_dispatcher.py``.
 """
 
@@ -175,12 +174,15 @@ class TestReadinessBinderBind:
         assert bound is True
         _assert_ready_bits(binder.report(), process=True, dispatcher=True, dcc=True)
 
-    def test_bind_with_standalone_flips_both_bits_synchronously(self) -> None:
-        """:class:`MayaStandaloneDispatcher` runs callbacks on the calling thread."""
-        server = _FakeServer(dispatcher=MayaStandaloneDispatcher())
+    def test_bind_with_standalone_waits_for_first_main_thread_pump(self) -> None:
+        """Readiness must wait for the mayapy main loop to drain the probe."""
+        dispatcher = MayaStandaloneDispatcher()
+        server = _FakeServer(dispatcher=dispatcher)
         binder = ReadinessBinder()
         bound = binder.bind(server)
         assert bound is True
+        assert binder.is_ready() is False
+        dispatcher.drain_queue(50)
         assert binder.is_ready() is True
         _assert_ready_bits(binder.report(), process=True, dispatcher=True, dcc=True)
 
@@ -225,12 +227,15 @@ class TestReadinessBinderBind:
         _assert_ready_bits(binder.report(), process=True, dispatcher=True, dcc=True)
 
     def test_bind_is_idempotent(self) -> None:
-        server = _FakeServer(dispatcher=MayaStandaloneDispatcher())
+        dispatcher = MayaStandaloneDispatcher()
+        server = _FakeServer(dispatcher=dispatcher)
         binder = ReadinessBinder()
         assert binder.bind(server) is True
         # Second bind on the same server is a no-op and returns the
         # previously-recorded scheduling state.
         assert binder.bind(server) is True
+        assert dispatcher.queue_size() == 1
+        dispatcher.drain_queue(50)
         assert binder.is_ready() is True
 
     def test_custom_probe_scheduler_is_used(self) -> None:
@@ -332,8 +337,9 @@ class TestMayaMcpServerReadinessIntegration:
 
         The server starts in inline mode (all green).  Attaching a real
         host dispatcher later still leaves the probe green — the binder
-        re-runs, but since :class:`MayaStandaloneDispatcher` pumps the
-        probe job synchronously it lands at the same all-green state.
+        re-runs and queues a fresh probe job on
+        :class:`MayaStandaloneDispatcher`, but re-binding never resets the
+        ``dcc`` bit that inline mode already flipped.
         """
         from meshy_dcc_maya import MayaMcpServer
 
@@ -350,14 +356,17 @@ class TestMayaMcpServerReadinessIntegration:
             except Exception:  # noqa: BLE001
                 pass
 
-    def test_constructor_with_dispatcher_lands_all_green(self) -> None:
+    def test_constructor_with_dispatcher_waits_for_pump(self) -> None:
         from meshy_dcc_maya import MayaMcpServer
 
+        dispatcher = MayaStandaloneDispatcher()
         server = MayaMcpServer(
             port=0,
-            host_dispatcher=MayaStandaloneDispatcher(),
+            host_dispatcher=dispatcher,
         )
         try:
+            assert server.readiness_report()["dcc"] is False
+            dispatcher.drain_queue(50)
             _assert_ready_bits(
                 server.readiness_report(),
                 process=True,

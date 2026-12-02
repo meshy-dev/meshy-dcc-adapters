@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from ._support import _mcp_list_all_tools, _mcp_post, _new_scene, cmds
+from ._support import _join_clients, _mcp_list_all_tools, _mcp_post, _new_scene, cmds
 
 pytestmark = pytest.mark.e2e
 
@@ -116,8 +116,7 @@ class TestMultiInstanceIsolation:
             t_b = threading.Thread(target=call_server, args=("serverB", h_b.mcp_url(), 11))
             t_a.start()
             t_b.start()
-            t_a.join(timeout=15)
-            t_b.join(timeout=15)
+            _join_clients([t_a, t_b], timeout=15)
 
             for label in ("serverA", "serverB"):
                 assert label in results, "Thread did not complete"
@@ -316,8 +315,7 @@ class TestMultiInstanceConcurrentWorkflows:
         t_b = threading.Thread(target=call_b)
         t_a.start()
         t_b.start()
-        t_a.join(timeout=15)
-        t_b.join(timeout=15)
+        _join_clients([t_a, t_b], timeout=15)
 
         assert "a" in results and "b" in results
         for key in ("a", "b"):
@@ -351,8 +349,7 @@ class TestMultiInstanceConcurrentWorkflows:
 
         for t in threads:
             t.start()
-        for t in threads:
-            t.join(timeout=20)
+        _join_clients(threads, timeout=20)
 
         assert not errors, "Concurrent calls raised: {}".format(errors)
 

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 # Import built-in modules
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Tuple
 
 # Import third-party modules
 from meshy_dcc_core.host import HostAdapter
@@ -32,12 +32,25 @@ class MayaCallableDispatcher:
         return self._dispatcher.shutdown()
 
 
-def _qtimer_class() -> Any:
-    try:
-        from PySide6.QtCore import QTimer  # noqa: PLC0415
-    except ImportError:
-        from PySide2.QtCore import QTimer  # noqa: PLC0415
-    return QTimer
+def _running_qt() -> Tuple[Any, Any]:
+    """Return ``(application, QTimer)`` from the binding Maya is running.
+
+    Maya 2025+ runs PySide6 and Maya 2023/2024 run PySide2.  Either binding
+    may also be importable without being the one in use (a stray PySide6
+    wheel next to Maya 2024), so pick the binding whose application exists.
+    """
+    for binding in ("PySide6", "PySide2"):
+        try:
+            if binding == "PySide6":
+                from PySide6.QtCore import QCoreApplication, QTimer  # noqa: PLC0415
+            else:
+                from PySide2.QtCore import QCoreApplication, QTimer  # noqa: PLC0415
+        except ImportError:
+            continue
+        app = QCoreApplication.instance()
+        if app is not None:
+            return app, QTimer
+    raise RuntimeError("MayaHost requires a running Qt application")
 
 
 class MayaHost(HostAdapter):
@@ -48,6 +61,10 @@ class MayaHost(HostAdapter):
     idle pass instead: one core stayed busy for as long as Maya ran, and Maya
     never went idle, so ``evalDeferred(..., lowestPriority=True)`` work, safe
     stop's quit among it, never ran (Maya 2027).
+
+    The timer belongs to the running Qt application and is released
+    (``deleteLater``) whenever the tick stops: on detach, when the tick
+    returns ``None``, or when it raises.
     """
 
     def __init__(self, dispatcher: Any, **kwargs: Any) -> None:
@@ -68,15 +85,25 @@ class MayaHost(HostAdapter):
     def attach_tick(self, tick_fn: Callable[[], Optional[float]]) -> None:
         if self._timer is not None:
             return
-        timer = _qtimer_class()()
+        app, timer_class = _running_qt()
+        timer = timer_class(app)
         timer.setSingleShot(True)
 
+        @require_main_thread
         def _fire() -> None:
+            # A timeout already queued by a retired timer must not tick.
             if self._timer is not timer:
                 return
-            interval = tick_fn()
+            try:
+                interval = tick_fn()
+            except Exception:
+                if self._timer is timer:
+                    self.detach_tick()
+                raise
+            if self._timer is not timer:
+                return  # the tick detached or replaced this timer
             if interval is None:
-                self._timer = None
+                self.detach_tick()
                 return
             timer.start(max(0, int(interval * 1000)))
 
@@ -88,4 +115,7 @@ class MayaHost(HostAdapter):
     def detach_tick(self) -> None:
         timer, self._timer = self._timer, None
         if timer is not None:
-            timer.stop()
+            try:
+                timer.stop()
+            finally:
+                timer.deleteLater()
