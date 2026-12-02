@@ -70,10 +70,20 @@ def main() -> Any:
 
     if is_background:
         try:
-            _STOP.wait()
+            _serve_until_stopped(startup.dispatcher)
         finally:
             stop_server()
     return handle
+
+
+def _serve_until_stopped(dispatcher: Any) -> None:
+    """Block until stopped; pump a dispatcher that needs this main thread."""
+    drain = getattr(dispatcher, "drain_queue", None)
+    if not callable(drain):
+        _STOP.wait()
+        return
+    while not _STOP.wait(0.01):
+        drain(8)
 
 
 if __name__ == "__main__":
