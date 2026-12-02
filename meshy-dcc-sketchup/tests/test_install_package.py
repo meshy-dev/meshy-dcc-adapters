@@ -203,6 +203,44 @@ def test_a_moved_package_shows_as_repair_and_reinstalls(plugins_dir, launcher, t
     assert (plugins_dir / install.EXTENSION_DIRECTORY / "server_path.txt").read_text() == str(moved)
 
 
+def startup_error(plugins_dir: Path, message: str, when: str) -> Path:
+    """What the extension's startup hook appends when SketchUp fails to start it."""
+    log = plugins_dir / install.BOOTSTRAP_ERRORS_RELATIVE_PATH
+    log.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "timestamp": when,
+        "stage": "startup",
+        "error_class": "RuntimeError",
+        "message": message,
+    }
+    with log.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(record) + "\n")
+    return log
+
+
+# A files-only install never reads the startup log, whatever times it holds
+# (the second case claims a time after the reinstall, as a skewed clock could).
+@pytest.mark.parametrize("when", ["2026-12-01T08:00:00.000000Z", "2099-01-01T00:00:00.000000Z"])
+def test_a_startup_error_from_the_replaced_install_does_not_block_a_reinstall(
+    plugins_dir, launcher, tmp_path, when
+):
+    # The package moved, SketchUp failed to start the old binding and logged
+    # it; reinstalling from the new place must not be rolled back for that.
+    args = ("--plugins-dir", str(plugins_dir))
+    run("install", *args, "--sidecar", str(launcher), "--files-only", "--yes", "--json")
+    moved = tmp_path / "package-moved" / "bin" / launcher.name
+    moved.parent.mkdir(parents=True)
+    launcher.rename(moved)
+    log = startup_error(plugins_dir, "sidecar interpreter is missing", when)
+
+    report, code = run("install", *args, "--sidecar", str(moved), "--files-only", "--yes", "--json")
+
+    assert code == install.EXIT_OK, report
+    assert report["verify"]["bootstrap"]["skipped"] is True
+    assert (plugins_dir / install.EXTENSION_DIRECTORY / "server_path.txt").read_text() == str(moved)
+    assert log.is_file()  # the log is the extension's; the installer leaves it
+
+
 def test_uninstall_needs_no_package_and_leaves_only_foreign_files(plugins_dir, launcher):
     args = ("--plugins-dir", str(plugins_dir))
     run("install", *args, "--sidecar", str(launcher), "--files-only", "--yes", "--json")

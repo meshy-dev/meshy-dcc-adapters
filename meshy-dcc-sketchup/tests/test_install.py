@@ -1230,7 +1230,8 @@ def test_verify_surfaces_the_latest_ruby_bootstrap_error(tmp_path, monkeypatch):
     bootstrap_log.write_text(
         install.json.dumps(
             {
-                "timestamp": "2026-08-24T00:00:00Z",
+                # Written after this install, by the extension it put in place.
+                "timestamp": install.datetime.now(install.timezone.utc).isoformat(),
                 "stage": "startup",
                 "error_class": "RuntimeError",
                 "message": "sidecar launch failed",
@@ -1262,6 +1263,68 @@ def test_verify_surfaces_the_latest_ruby_bootstrap_error(tmp_path, monkeypatch):
     assert verification["failure_stage"] == "bootstrap"
     assert "RuntimeError" in verification["failure_reason"]
     assert "sidecar launch failed" in verification["failure_reason"]
+
+
+def test_verify_ignores_a_bootstrap_error_written_before_this_install(tmp_path, monkeypatch):
+    plugins_dir = tmp_path / "SketchUp" / "SketchUp 2026" / "SketchUp" / "Plugins"
+    plugins_dir.parent.mkdir(parents=True)
+    report = install.plan("install", plugins_dir, None, None)
+    install._install_from_report(report)
+    bootstrap_log = plugins_dir / install.BOOTSTRAP_ERRORS_RELATIVE_PATH
+    bootstrap_log.parent.mkdir(parents=True)
+    bootstrap_log.write_text(
+        install.json.dumps(
+            {
+                "timestamp": "2026-01-01T00:00:00.000000Z",
+                "stage": "startup",
+                "error_class": "RuntimeError",
+                "message": "the replaced extension failed",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        install,
+        "_python_import_check",
+        lambda _python, _identity: {
+            "success": True,
+            "importable": True,
+            "version": install.__version__,
+        },
+    )
+    asked = []
+    monkeypatch.setattr(
+        install,
+        "wait_for_sidecar_ready",
+        lambda **kwargs: asked.append(kwargs) or {"success": False, "message": "not running"},
+    )
+
+    verification = install.verify_install(plugins_dir, Path(report["python"]), 0.0)
+
+    assert verification["bootstrap"]["success"] is True
+    assert verification["failure_stage"] == "readiness"
+    assert len(asked) == 1
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("2026-12-03T03:12:11.123456Z", (2026, 12, 3, 3)),
+        ("2026-12-03T03:12:11.123456+00:00", (2026, 12, 3, 3)),
+        ("2026-12-03T11:12:11+08:00", (2026, 12, 3, 3)),
+        ("not a time", None),
+        (None, None),
+    ],
+)
+def test_bootstrap_and_receipt_timestamps_compare_in_utc(value, expected):
+    parsed = install._parse_timestamp(value)
+
+    if expected is None:
+        assert parsed is None
+    else:
+        utc = parsed.astimezone(install.timezone.utc)
+        assert (utc.year, utc.month, utc.day, utc.hour) == expected
 
 
 def test_default_plugin_dir_requires_a_discovered_profile(monkeypatch):

@@ -53,6 +53,7 @@ module MeshyDcc
       MAX_INSPECT_NODES = 200_000
       MAX_INSPECT_DEPTH = 32
       QUIT_DELAY_SECS = 0.5
+      MAX_WINDOWS_CLOSED = 64
       EXPORT_EXTENSIONS = %w[.3ds .dae .dwg .dxf .fbx .glb .ifc .kmz .obj .pdf .usdz .wrl .xsi].freeze
       UNIT_FACTORS = {
         'inches' => 1.0,
@@ -332,16 +333,32 @@ module MeshyDcc
       # The safe stop's quit. An unsaved model is refused unless the caller
       # agreed to lose it; the quit itself runs from a one-shot timer so the
       # reply leaves before SketchUp starts shutting down.
+      # Sketchup.active_model is the focused model only. On macOS several
+      # model windows can be open, and the Ruby API has no call that lists
+      # them, so the others cannot be checked for unsaved changes before
+      # Sketchup.quit (which would stop at their save prompts). Such a host
+      # needs discard_unsaved; a host with one model is checked directly.
       def quit_session(params)
         require_keys(params, %w[discard_unsaved])
         discard = params.key?('discard_unsaved') ? boolean(params['discard_unsaved'], 'discard_unsaved') : false
         current = Sketchup.active_model
         modified = current ? current.modified? == true : false
-        if modified && !discard
-          raise HostRefusal.new(
-            'unsaved_changes',
-            'The SketchUp model has unsaved changes. Save it, or stop with discard_unsaved once the user agrees to lose them.'
-          )
+        single = single_model_host?
+        unless discard
+          if modified
+            raise HostRefusal.new(
+              'unsaved_changes',
+              'The SketchUp model has unsaved changes. Save it, or stop with discard_unsaved once the user agrees to lose them.'
+            )
+          end
+          unless single
+            raise HostRefusal.new(
+              'unsaved_state_unknown',
+              'SketchUp can have other model windows open here, and its Ruby API cannot list them to check for ' \
+              'unsaved changes. Save or close the other windows, or stop with discard_unsaved once the user ' \
+              'agrees to lose unsaved work in every window.'
+            )
+          end
         end
 
         fired = false
@@ -352,10 +369,39 @@ module MeshyDcc
 
           fired = true
           UI.stop_timer(timer) if timer
-          current.close(true) if modified && discard && current.respond_to?(:close)
+          if discard && single
+            current.close(true) if modified && current.respond_to?(:close)
+          elsif discard
+            close_model_windows_without_saving
+          end
           Sketchup.quit
         end
-        { 'quitting' => true, 'modified' => modified, 'discard_unsaved' => discard }
+        { 'quitting' => true, 'modified' => modified, 'discard_unsaved' => discard, 'other_windows_unchecked' => !single }
+      end
+
+      # Sketchup.mdi? (SketchUp 2026.2+) says whether this host runs several
+      # model windows; before it, only Windows is known to have one model.
+      def single_model_host?
+        return !Sketchup.mdi? if Sketchup.respond_to?(:mdi?)
+
+        Sketchup.respond_to?(:platform) && Sketchup.platform == :platform_win
+      end
+
+      # Model#close closes only the focused model on macOS, and from SketchUp
+      # 2024.0 focuses the next model window, so closing whatever is focused
+      # until no unseen model takes its place discards every window.
+      def close_model_windows_without_saving
+        closed = []
+        MAX_WINDOWS_CLOSED.times do
+          current = Sketchup.active_model
+          break unless current.respond_to?(:close)
+
+          key = current.respond_to?(:guid) ? current.guid : current.object_id
+          break if closed.include?(key)
+
+          closed << key
+          current.close(true)
+        end
       end
 
       def export_model(params)
@@ -490,6 +536,19 @@ module MeshyDcc
         transformation = Geom::Transformation.translation(translation)
         transformation *= Geom::Transformation.rotation(center, axis, degrees.degrees)
         transformation *= Geom::Transformation.scaling(center, *scale)
+        # What the read-back compares against, taken before the transform. A
+        # rotation about the old box centre keeps that point fixed, but the new
+        # axis-aligned box of an asymmetric shape is centred elsewhere, so the
+        # box centre is evidence only for a pure translation.
+        translation_only = degrees.zero? && scale.all? { |value| value == 1 }
+        expected_matrix = (transformation * entity.transformation).to_a if entity.respond_to?(:transformation)
+        expected_points = transformed_positions(entity, transformation) if entity.respond_to?(:vertices)
+        unless translation_only || expected_matrix || expected_points
+          raise ArgumentError,
+                "rotation and scaling are read back for groups, components, faces and edges, not a #{entity.typename}; " \
+                'only translate it'
+        end
+
         checks = []
         with_operation('Meshy DCC Transform Entity') do
           unless model.entities.transform_entities(transformation, [entity])
@@ -498,19 +557,32 @@ module MeshyDcc
 
           # transform_entities returns an entity array on some builds and a
           # truthy count on others, so the return value is not a success
-          # signal. The read-back is: rotation and scaling are applied about
-          # the entity centre, which leaves the centre invariant, so the centre
-          # must have moved by exactly the requested translation.
-          if before_center && entity.respond_to?(:bounds)
-            Verification.check_center_moved!(
-              'entity.transform', checks, entity, before_center, translation
-            )
-          else
-            Verification.check!('entity.transform', checks, 'entity_present', true, entity.valid?)
-          end
+          # signal; the read-back below is.
+          verify_transform(entity, checks, translation_only, before_center, translation, expected_matrix, expected_points)
         end
         { 'entity' => entity_summary(entity), 'unit' => unit }
           .merge(Verification.verified('entity.transform', checks))
+      end
+
+      def transformed_positions(entity, transformation)
+        entity.vertices.map { |vertex| point_array(transformation * vertex.position) }
+      end
+
+      # Pure translation: the box centre moved by exactly the translation.
+      # Rotation or scaling: a group or component's transformation is the
+      # requested one composed with its old one; loose geometry's vertices sit
+      # where the transform puts them.
+      def verify_transform(entity, checks, translation_only, before_center, translation, matrix, points)
+        tool = 'entity.transform'
+        if translation_only && before_center && entity.respond_to?(:bounds)
+          Verification.check_center_moved!(tool, checks, entity, before_center, translation)
+        elsif translation_only
+          Verification.check!(tool, checks, 'entity_present', true, entity.valid?)
+        elsif matrix
+          Verification.check_transformation!(tool, checks, entity, matrix)
+        else
+          Verification.check_vertex_positions!(tool, checks, entity, points)
+        end
       end
 
       def rename_entity(params)

@@ -47,7 +47,8 @@ typed SketchUp Ruby API command map
 
 The Ruby extension has a single socket owner: the repeating UI timer. Each tick
 uses zero-timeout `IO.select` and nonblocking accept, read, and write operations
-across at most 16 connections, then executes at most one validated request.
+across at most 16 authenticated connections, then executes at most one
+validated request. Connections that have not shown the token yet have 2 seconds to send their request and a separate pool of 8, so they cannot take the 16 slots of authenticated connections.
 Frame, response, connection, and deadline limits keep every tick bounded while
 preserving SketchUp's thread affinity. No worker thread performs socket I/O or
 calls the SketchUp API. Every model mutation is a named undoable operation.
@@ -73,7 +74,8 @@ Python process alone proves nothing; readiness is only ever established by the
 host answering across that socket.
 
 **Bridge protocol.** One JSON-RPC request per connection, at most 16
-connections, one request in flight on the UI thread. Requests carry a 32-hex
+authenticated connections (plus 8 that have 2 seconds to show the token), one
+request in flight on the UI thread. Requests carry a 32-hex
 request id and a deadline; responses are correlated by id and compared in
 constant time. `bridge.health` is a virtual method that the Ruby runtime routes
 to `diagnostics.ping`.
@@ -115,7 +117,9 @@ That copies `meshy_dcc_sketchup.rb` and `meshy_dcc_sketchup/` into the
 versioned SketchUp `Plugins` folder of the current user, writes a receipt, and
 records in `server_argv.json` how SketchUp starts the sidecar: the package's
 interpreter directly (`pythonw.exe` on Windows), never the `.cmd` launcher.
-`--files-only` exits 0 once the installed files check out; the live probe
+`--files-only` exits 0 once the installed files check out (it does not read
+the extension's startup log, which may hold a failure of the install being
+replaced); the live probe
 belongs to `meshy-dcc start-instance`. Start SketchUp once before installing,
 so its versioned profile exists. Run from the package's own launcher,
 `--sidecar` may be left out: the installer uses the launcher of the package it
@@ -142,7 +146,11 @@ extension to a Python environment that has this package installed instead.
 A SketchUp started by `meshy-dcc start-instance` advertises a safe stop.
 `meshy-dcc stop-instance` is refused with `unsaved_changes` while the model
 has unsaved changes; with `--discard-unsaved` SketchUp closes the model without
-saving and quits. A SketchUp the user opened is never stopped this way.
+saving and quits. On macOS several model windows can be open, and SketchUp's
+Ruby API shows only the focused one, so there a stop is refused with
+`unsaved_state_unknown` unless `--discard-unsaved` is given; with it, every
+model window is closed without saving before SketchUp quits. A SketchUp the
+user opened is never stopped this way.
 
 ## Skills and tools
 
@@ -254,7 +262,9 @@ as such.
 ## Security boundary
 
 - Loopback-only listener on an operating-system-assigned port.
-- Random per-session bearer token with constant-time comparison.
+- Random per-session bearer token with constant-time comparison. A connection
+  that has not shown it within 2 seconds is closed, and such connections have
+  their own pool of 8, apart from the 16 authenticated slots.
 - Correlated request IDs, deadlines, 1 MiB request/response limits, and a bounded queue.
 - Fixed typed command allowlist; no `eval`, arbitrary Ruby, shell, or generic property access.
   No tool runs Ruby or Python it is given, and importing a model only reads the file.

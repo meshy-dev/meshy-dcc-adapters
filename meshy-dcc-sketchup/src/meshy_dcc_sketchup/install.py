@@ -2195,7 +2195,17 @@ def verify_install(
         return result
 
     bootstrap_path = plugins_dir / BOOTSTRAP_ERRORS_RELATIVE_PATH
-    bootstrap_error = _last_bootstrap_error(bootstrap_path)
+    if skip_readiness:
+        # Files only: SketchUp has not loaded these files yet. The startup log
+        # is shared by every install in this profile and cleared only by a
+        # successful start, so whatever it holds is about an earlier launch;
+        # start-instance checks the live start.
+        result["bootstrap"] = {"success": False, "skipped": True, "path": str(bootstrap_path)}
+        result["readiness"] = {"success": False, "skipped": True}
+        return result
+    bootstrap_error = _last_bootstrap_error(
+        bootstrap_path, since=_parse_timestamp(receipt.get("installed_at"))
+    )
     if bootstrap_error is not None:
         result["bootstrap"] = {"success": False, "path": str(bootstrap_path), **bootstrap_error}
         result.update(
@@ -2207,9 +2217,6 @@ def verify_install(
         )
         return result
     result["bootstrap"] = {"success": True, "path": str(bootstrap_path)}
-    if skip_readiness:
-        result["readiness"] = {"success": False, "skipped": True}
-        return result
 
     readiness = wait_for_sidecar_ready(
         dcc_type="sketchup",
@@ -2392,7 +2399,14 @@ def _python_import_check(python: Path, expected_identity: object) -> dict[str, A
     }
 
 
-def _last_bootstrap_error(path: Path) -> Optional[dict[str, Any]]:
+def _last_bootstrap_error(path: Path, since: Optional[datetime] = None) -> Optional[dict[str, Any]]:
+    """The newest startup error in the extension's log, or None.
+
+    The log is shared by every install in the profile and cleared only by a
+    successful start. Entries are appended in time order, so when the newest
+    one predates ``since`` (this install), every entry belongs to the
+    extension this install replaced and none is reported.
+    """
     if not path.is_file():
         return None
     try:
@@ -2404,7 +2418,24 @@ def _last_bootstrap_error(path: Path) -> Optional[dict[str, Any]]:
         return {"error_class": exc.__class__.__name__, "message": "bootstrap log is unreadable"}
     if not isinstance(payload, dict):
         return {"error_class": "InvalidRecord", "message": "bootstrap log is malformed"}
+    written = _parse_timestamp(payload.get("timestamp"))
+    if since is not None and written is not None and written < since:
+        return None
     return payload
+
+
+def _parse_timestamp(value: object) -> Optional[datetime]:
+    """An ISO 8601 time from the startup log (Ruby, `...Z`) or the receipt, in UTC."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
 def _execute_install(

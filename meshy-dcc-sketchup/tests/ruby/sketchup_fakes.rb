@@ -18,8 +18,35 @@
 
 module Sketchup
   class << self
-    attr_accessor :active_model
-    attr_writer :version
+    attr_accessor :active_model, :windows, :mdi_answer
+    attr_writer :version, :platform
+
+    # :platform_win by default, a host with one model.
+    def platform
+      @platform || :platform_win
+    end
+
+    # Sketchup.mdi? arrived in SketchUp 2026.2; while mdi_answer is nil this
+    # host predates it.
+    def respond_to?(name, include_all = false)
+      return !@mdi_answer.nil? if name.to_sym == :mdi?
+
+      super
+    end
+
+    def mdi?
+      raise NoMethodError, "undefined method `mdi?' for Sketchup:Module" if @mdi_answer.nil?
+
+      @mdi_answer
+    end
+
+    # Model windows on a macOS-style host: closing the active model focuses
+    # the next one, as Model#close does from SketchUp 2024.0.
+    def close_window(model)
+      return unless @windows&.delete(model)
+
+      @active_model = @windows.first
+    end
 
     def version
       @version || '2026.0'
@@ -36,6 +63,9 @@ module Sketchup
 
     def reset_quit!
       @quit_calls = 0
+      @platform = nil
+      @mdi_answer = nil
+      @windows = nil
     end
   end
 
@@ -137,44 +167,147 @@ module Geom
     end
   end
 
-  # Only the composition the adapter relies on: translation is the component
-  # that moves an entity's centre, and rotation/scaling about the centre leave
-  # it invariant. Modelling that is what lets the transform read-back assert a
-  # concrete expected centre instead of "something happened".
+  # A 4x4 affine transform, stored like SketchUp's Transformation#to_a:
+  # 16 floats, column-major, translation in elements 12..14. Real rotation and
+  # scaling about a point, so the transform read-back is tested against
+  # geometry that actually turns, including shapes whose bounding-box centre
+  # moves under a rotation about the old centre.
   class Transformation
-    attr_reader :translation
+    IDENTITY = [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0].map(&:to_f).freeze
 
     def self.translation(vector)
-      new(vector)
+      matrix = IDENTITY.dup
+      matrix[12], matrix[13], matrix[14] = vector.to_a.map(&:to_f)
+      new(matrix)
     end
 
-    def self.rotation(_center, _axis, _degrees)
-      new([0, 0, 0])
+    def self.rotation(point, axis, angle)
+      length = Math.sqrt(axis.to_a.sum { |value| value.to_f**2 })
+      x, y, z = axis.to_a.map { |value| value.to_f / length }
+      c = Math.cos(angle)
+      s = Math.sin(angle)
+      t = 1 - c
+      rows = [
+        [c + (x * x * t), (x * y * t) - (z * s), (x * z * t) + (y * s)],
+        [(y * x * t) + (z * s), c + (y * y * t), (y * z * t) - (x * s)],
+        [(z * x * t) - (y * s), (z * y * t) + (x * s), c + (z * z * t)]
+      ]
+      about(point, linear(rows))
     end
 
-    def self.scaling(_center, *_scale)
-      new([0, 0, 0])
+    def self.scaling(point, x_scale, y_scale, z_scale)
+      about(point, linear([[x_scale, 0, 0], [0, y_scale, 0], [0, 0, z_scale]]))
     end
 
-    def initialize(translation = [0, 0, 0])
-      @translation = translation
+    def self.linear(rows)
+      matrix = IDENTITY.dup
+      3.times { |row| 3.times { |column| matrix[(column * 4) + row] = rows[row][column].to_f } }
+      new(matrix)
+    end
+
+    def self.about(point, linear)
+      translation([point.x, point.y, point.z]) * linear * translation([-point.x, -point.y, -point.z])
+    end
+
+    def initialize(matrix = nil)
+      @matrix = (matrix || IDENTITY).map(&:to_f)
+    end
+
+    def to_a
+      @matrix.dup
+    end
+
+    def translation
+      @matrix[12, 3]
     end
 
     def *(other)
+      return apply(other) if other.is_a?(Point3d)
+
+      left = @matrix
+      right = other.to_a
       Transformation.new(
-        [
-          translation[0] + other.translation[0],
-          translation[1] + other.translation[1],
-          translation[2] + other.translation[2]
-        ]
+        Array.new(16) do |index|
+          column, row = index.divmod(4)
+          (0...4).sum { |k| left[(k * 4) + row] * right[(column * 4) + k] }
+        end
+      )
+    end
+
+    def apply(point)
+      m = @matrix
+      Point3d.new(
+        (m[0] * point.x) + (m[4] * point.y) + (m[8] * point.z) + m[12],
+        (m[1] * point.x) + (m[5] * point.y) + (m[9] * point.z) + m[13],
+        (m[2] * point.x) + (m[6] * point.y) + (m[10] * point.z) + m[14]
       )
     end
   end
 end
 
 class Numeric
+  # As in SketchUp: degrees to radians.
   def degrees
-    self
+    self * Math::PI / 180.0
+  end
+end
+
+# The axis-aligned box around a set of points.
+def fake_bounds_of(points)
+  xs = points.map(&:x)
+  ys = points.map(&:y)
+  zs = points.map(&:z)
+  FakeBounds.new(xs.max - xs.min, ys.max - ys.min, zs.max - zs.min, xs.min, ys.min, zs.min)
+end
+
+# A box's eight corners carried through a transformation, re-boxed: what
+# SketchUp reports for a group or instance after transform_entities.
+def fake_transformed_bounds(bounds, transformation)
+  low = bounds.min
+  high = bounds.max
+  corners = [low.x, high.x].product([low.y, high.y], [low.z, high.z])
+  fake_bounds_of(corners.map { |x, y, z| transformation * Geom::Point3d.new(x, y, z) })
+end
+
+FakeVertex = Struct.new(:position)
+
+# A face drawn straight into the model root, with vertices that move under
+# transform_entities.
+class FakeLooseFace
+  attr_accessor :layer, :material, :back_material
+
+  def initialize(points)
+    @points = points
+    @layer = FakeLayer.new
+    @id = nil
+  end
+
+  def persistent_id
+    @id ||= FakeIds.next
+  end
+
+  def entityID
+    persistent_id + 1
+  end
+
+  def typename
+    'Face'
+  end
+
+  def valid?
+    true
+  end
+
+  def vertices
+    @points.map { |point| FakeVertex.new(point) }
+  end
+
+  def bounds
+    fake_bounds_of(@points)
+  end
+
+  def transform!(transformation)
+    @points = @points.map { |point| transformation * point }
   end
 end
 
@@ -380,6 +513,11 @@ class FakeComponentInstance
   def bounds
     @bounds
   end
+
+  def transform!(transformation)
+    @bounds = fake_transformed_bounds(@bounds, transformation)
+    @transformation = transformation * @transformation
+  end
 end
 
 class FakeDefinitions
@@ -541,6 +679,14 @@ class FakeGroup
     @layer = FakeLayer.new
     @valid = true
     @id = nil
+    @transformation = Geom::Transformation.new
+  end
+
+  attr_reader :transformation
+
+  def transform!(transformation)
+    @bounds = fake_transformed_bounds(@bounds, transformation)
+    @transformation = transformation * @transformation
   end
 
   # Assigned lazily so a group created outside the model still answers
@@ -685,7 +831,7 @@ class FakeEntities < FakeCollection
   end
 
   def transform_entities(transformation, list)
-    list.each { |entity| entity.translate(transformation.translation) }
+    list.each { |entity| entity.transform!(transformation) }
     list
   end
 end
@@ -892,7 +1038,12 @@ class FakeModel
 
   def close(ignore_changes = false)
     @close_calls << ignore_changes
+    Sketchup.close_window(self)
     true
+  end
+
+  def guid
+    @guid ||= "model-#{object_id}"
   end
 
   def export(path, options = nil)

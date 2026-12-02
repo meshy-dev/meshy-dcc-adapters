@@ -50,6 +50,38 @@ def test_unsaved_changes_refuse_the_stop():
     assert quit_host.calls == [False]
 
 
+def test_unknown_unsaved_state_in_other_windows_refuses_the_stop():
+    quit_host = Recorder(
+        error=BridgeError("unsaved_state_unknown: other windows", code="unsaved_state_unknown")
+    )
+
+    status, reply = _safe_stop.handle_stop_request({"instance_id": "mine"}, "mine", quit_host)
+
+    assert (status, reply["stopping"], reply["reason"]) == (409, False, "unsaved_state_unknown")
+    assert "--discard-unsaved" in reply["detail"]
+    assert "windows" in reply["detail"]
+
+
+def test_discard_on_a_multi_window_host_says_every_window_is_closed():
+    quit_host = Recorder(
+        result={
+            "quitting": True,
+            "modified": False,
+            "discard_unsaved": True,
+            "other_windows_unchecked": True,
+        }
+    )
+
+    status, reply = _safe_stop.handle_stop_request(
+        {"instance_id": "mine", "discard_unsaved": True}, "mine", quit_host
+    )
+
+    assert (status, reply) == (
+        202,
+        {"stopping": True, "discarded_unsaved": False, "other_windows_closed_without_saving": True},
+    )
+
+
 def test_discard_unsaved_is_passed_to_the_host_and_stops():
     quit_host = Recorder(result={"quitting": True, "modified": True, "discard_unsaved": True})
 

@@ -781,7 +781,7 @@ class MeshyCommandsTest < Minitest::Test
 
     result = @commands.execute('session.quit', 'discard_unsaved' => true)
 
-    assert_equal({ 'quitting' => true, 'modified' => true, 'discard_unsaved' => true }, result)
+    assert_equal({ 'quitting' => true, 'modified' => true, 'discard_unsaved' => true, 'other_windows_unchecked' => false }, result)
     assert_equal 0, Sketchup.quit_calls, 'the quit must wait until the reply has left'
     assert_equal false, UI.timers.first[:repeat]
     UI.fire_timers!
@@ -820,6 +820,86 @@ class MeshyCommandsTest < Minitest::Test
 
     assert_empty UI.timers
     assert_equal 0, Sketchup.quit_calls
+  end
+
+  # macOS can have several model windows open; the Ruby API only shows the
+  # focused one (Sketchup.active_model) and has no call that lists the rest.
+
+  def test_a_clean_focused_model_is_not_enough_where_other_windows_can_be_open
+    Sketchup.platform = :platform_osx
+    model.modified = false
+
+    error = assert_raises(MeshyDcc::SketchupAdapter::HostRefusal) do
+      @commands.execute('session.quit', {})
+    end
+
+    assert_equal 'unsaved_state_unknown', error.code
+    assert_match(/discard_unsaved/, error.message)
+    assert_empty UI.timers
+  end
+
+  def test_unsaved_changes_in_the_focused_model_still_come_first
+    Sketchup.platform = :platform_osx
+    model.modified = true
+
+    error = assert_raises(MeshyDcc::SketchupAdapter::HostRefusal) { @commands.execute('session.quit', {}) }
+
+    assert_equal 'unsaved_changes', error.code
+  end
+
+  def test_discard_closes_every_model_window_in_turn_before_quitting
+    Sketchup.platform = :platform_osx
+    first = model
+    second = FakeModel.new
+    second.modified = true
+    Sketchup.windows = [first, second]
+
+    result = @commands.execute('session.quit', 'discard_unsaved' => true)
+    UI.fire_timers!
+
+    assert_equal true, result['other_windows_unchecked']
+    assert_equal [[true], [true]], [first.close_calls, second.close_calls]
+    assert_nil Sketchup.active_model
+    assert_equal 1, Sketchup.quit_calls
+  end
+
+  def test_a_host_that_says_it_is_not_mdi_has_one_model
+    Sketchup.platform = :platform_osx
+    Sketchup.mdi_answer = false
+    model.modified = false
+
+    result = @commands.execute('session.quit', {})
+    UI.fire_timers!
+
+    assert_equal false, result['other_windows_unchecked']
+    assert_equal 1, Sketchup.quit_calls
+  end
+
+  def test_a_host_that_says_it_is_mdi_is_checked_conservatively_on_any_platform
+    Sketchup.mdi_answer = true
+    model.modified = false
+
+    error = assert_raises(MeshyDcc::SketchupAdapter::HostRefusal) { @commands.execute('session.quit', {}) }
+
+    assert_equal 'unsaved_state_unknown', error.code
+  end
+
+  def test_on_windows_discard_closes_the_one_model_once
+    model.modified = true
+    original = model
+    # Model#close on Windows is File/New: SketchUp hands back a fresh model.
+    original.define_singleton_method(:close) do |ignore_changes = false|
+      close_calls << ignore_changes
+      Sketchup.active_model = FakeModel.new
+      true
+    end
+
+    @commands.execute('session.quit', 'discard_unsaved' => true)
+    UI.fire_timers!
+
+    assert_equal [true], original.close_calls
+    assert_empty Sketchup.active_model.close_calls
+    assert_equal 1, Sketchup.quit_calls
   end
 
   def test_quit_rejects_a_non_boolean_discard_flag

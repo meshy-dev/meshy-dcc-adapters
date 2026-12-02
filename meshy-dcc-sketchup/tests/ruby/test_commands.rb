@@ -327,6 +327,87 @@ class CommandsTest < Minitest::Test
     refute_equal error.payload['expected'], error.payload['actual']
   end
 
+  # A rotation keeps the old box centre fixed, but the new axis-aligned box of
+  # an asymmetric shape is centred elsewhere: the read-back follows the
+  # vertices, not the box.
+  def test_rotating_an_asymmetric_loose_face_is_verified_by_its_vertices
+    face = model.entities.add_imported(
+      FakeLooseFace.new([Geom::Point3d.new(0, 0, 0), Geom::Point3d.new(4, 0, 0), Geom::Point3d.new(0, 2, 0)])
+    )
+    before = face.bounds.center
+
+    result = @commands.execute('entity.transform', 'entity_id' => face.persistent_id, 'rotation_degrees' => 45)
+
+    check = result['verification']['checks'].find { |entry| entry['check'] == 'vertex_positions' }
+    refute_nil check
+    assert_in_delta(-0.7071, face.bounds.center.y - before.y, 0.001) # the box centre did move
+    first = check['actual'].first
+    assert_in_delta 2 - (2 * Math.sqrt(0.5)) + (1 * Math.sqrt(0.5)), first[0], 0.0001
+    assert_equal 0, model.aborts
+  end
+
+  def test_a_face_rotation_that_did_not_take_effect_is_rejected
+    face = model.entities.add_imported(
+      FakeLooseFace.new([Geom::Point3d.new(0, 0, 0), Geom::Point3d.new(4, 0, 0), Geom::Point3d.new(0, 2, 0)])
+    )
+    model.entities.define_singleton_method(:transform_entities) { |_transformation, list| list }
+
+    error = assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
+      @commands.execute('entity.transform', 'entity_id' => face.persistent_id, 'rotation_degrees' => 45)
+    end
+
+    assert_equal 'vertex_positions', error.payload['check']
+    assert_equal 1, model.aborts
+  end
+
+  def test_rotating_and_scaling_a_group_is_verified_by_its_transformation
+    group = model.entities.add_group
+    group.drift_bounds(4, 2, 1)
+
+    result = @commands.execute(
+      'entity.transform',
+      'entity_id' => group.persistent_id,
+      'rotation_axis' => [0, 0, 1],
+      'rotation_degrees' => 30,
+      'scale' => [2, 1, 1],
+      'translation' => [0.5, 0, 0]
+    )
+
+    check = result['verification']['checks'].find { |entry| entry['check'] == 'transformation' }
+    refute_nil check
+    assert_equal group.transformation.to_a, check['actual']
+    refute_in_delta 1.0, check['actual'][0], 0.01 # rotated and scaled, not the identity
+  end
+
+  def test_a_group_rotation_that_did_not_take_effect_is_rejected
+    group = model.entities.add_group
+    group.drift_bounds(4, 2, 1)
+    model.entities.define_singleton_method(:transform_entities) { |_transformation, list| list }
+
+    error = assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
+      @commands.execute('entity.transform', 'entity_id' => group.persistent_id, 'rotation_degrees' => 90)
+    end
+
+    assert_equal 'transformation', error.payload['check']
+  end
+
+  def test_a_rotation_it_cannot_read_back_is_refused_before_the_operation
+    text = Class.new do
+      define_method(:persistent_id) { 4242 }
+      define_method(:typename) { 'Text' }
+      define_method(:valid?) { true }
+      define_method(:bounds) { FakeBounds.new(1, 1, 1) }
+    end.new
+    model.entities.add_imported(text)
+
+    error = assert_raises(ArgumentError) do
+      @commands.execute('entity.transform', 'entity_id' => text.persistent_id, 'rotation_degrees' => 15)
+    end
+
+    assert_match(/only translate/, error.message)
+    assert_equal 0, model.aborts
+  end
+
   def test_material_create_verifies_the_applied_values
     result = @commands.execute(
       'materials.create', 'name' => 'Brick', 'color' => [10, 20, 30], 'alpha' => 0.5

@@ -23,3 +23,6 @@ metadata:
 All geometry mutations execute on SketchUp's UI thread inside one named undo
 operation. Length inputs declare a unit; returned native bounds are identified
 as inches. Entity editing uses persistent IDs from `list_entities`.
+`transform_entity` rotates and scales about the entity's bounding-box centre
+and can rotate or scale groups, components, faces and edges; other root
+entities can only be translated.

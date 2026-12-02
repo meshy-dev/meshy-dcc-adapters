@@ -47,7 +47,22 @@ shares no names with one. Keep `LICENSE` and `NOTICE` intact.
   read-back.
 - The safe stop calls the Ruby `session.quit`: refused with `unsaved_changes`
   while the model is modified unless `discard_unsaved`, then a one-shot timer
-  closes the model without saving and quits.
+  closes the model without saving and quits. The Ruby API cannot list model
+  windows (`Sketchup.active_model` is the focused one), so where several can
+  be open (macOS, or `Sketchup.mdi?` true from 2026.2) a stop without
+  `discard_unsaved` is refused with `unsaved_state_unknown`; with it, every
+  window SketchUp focuses is closed in turn. Keep that conservative until a
+  real host proves otherwise.
+- The bridge counts a connection as authenticated once its one request frame
+  passes the token check. Unauthenticated connections have
+  `AUTH_DEADLINE_SECS` (2 s) and their own `MAX_PENDING_CONNECTIONS` pool; get
+  one last read before being dropped; and never count against
+  `MAX_CONNECTIONS`.
+- `entity.transform` reads back by kind: box centre for a pure translation,
+  the transformation matrix for groups and components, vertex positions for
+  loose faces and edges; other entities can only be translated.
+- A files-only install does not read the startup log; a live verify counts
+  only entries written after the receipt's `installed_at`.
 - No tool runs code it is given, but the file tools read and write any path the
   user can, limited by file type. Do not describe them as sandboxed.
 - Every mutating command reads its change back on the Ruby side, and

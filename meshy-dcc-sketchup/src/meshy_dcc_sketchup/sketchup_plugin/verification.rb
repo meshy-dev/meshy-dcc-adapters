@@ -30,6 +30,9 @@ module MeshyDcc
       SCHEMA_VERSION = 1
       REL_TOLERANCE = 1e-6
       ABS_TOLERANCE = 1e-9
+      # SketchUp's own geometric tolerance: it merges points closer than this
+      # (inches), so a vertex read back within it is where it was put.
+      POSITION_TOLERANCE = 0.001
 
       # Must match write_contract.WRITE_VERIFICATION_CODE so that bridge.py can
       # rebuild WriteVerificationError from the payload.
@@ -191,6 +194,36 @@ module MeshyDcc
             before[2] + translation[2].to_f
           ]
           check!(tool, checks, 'bounds_center', expected, centre(entity.bounds))
+        end
+
+        # Rotation or scaling of a group or component: its transformation must
+        # be the requested transform composed with the one it had.
+        def check_transformation!(tool, checks, entity, expected)
+          actual = entity.valid? ? entity.transformation.to_a.map(&:to_f) : nil
+          check!(tool, checks, 'transformation', expected.map(&:to_f), actual)
+        end
+
+        # Rotation or scaling of loose geometry: every vertex must sit where the
+        # transform puts it, within SketchUp's point tolerance.
+        def check_vertex_positions!(tool, checks, entity, expected)
+          actual = entity.valid? ? entity.vertices.map { |vertex| point_values(vertex.position) } : nil
+          entry = { 'check' => 'vertex_positions', 'expected' => expected, 'actual' => actual }
+          checks << entry
+          return entry if positions_match?(expected, actual)
+
+          raise failure(tool, 'vertex_positions', expected, actual)
+        end
+
+        def positions_match?(expected, actual)
+          return false unless actual.is_a?(Array) && actual.length == expected.length
+
+          expected.zip(actual).all? do |want, got|
+            Math.sqrt(want.zip(got).sum { |left, right| (left - right)**2 }) <= POSITION_TOLERANCE
+          end
+        end
+
+        def point_values(point)
+          [point.x.to_f, point.y.to_f, point.z.to_f]
         end
 
         # An invariant, not an equality: a legitimate import can add nothing to

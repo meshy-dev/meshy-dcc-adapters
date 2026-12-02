@@ -77,7 +77,11 @@ tools:
     annotations: {read_only_hint: false, destructive_hint: false, idempotent_hint: false, open_world_hint: false, deferred_hint: false}
 
   - name: transform_entity
-    description: Translate, rotate, and scale one root entity in a single undoable operation.
+    description: >-
+      Translate, rotate, and scale one root entity in a single undoable
+      operation. Rotation and scaling are about the entity's bounding-box
+      centre and apply to groups, components, faces and edges; other entities
+      can only be translated.
     source_file: scripts/transform_entity.py
     input_schema:
       type: object

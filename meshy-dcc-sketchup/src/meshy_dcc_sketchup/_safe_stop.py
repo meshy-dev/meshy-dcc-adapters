@@ -4,6 +4,9 @@ SketchUp knows whether its model has unsaved changes, so the Ruby side decides:
 ``session.quit`` refuses with ``unsaved_changes`` unless the request carries
 ``discard_unsaved``, which the CLI sends only after the user agreed to lose
 unsaved work. With it, SketchUp closes the model without saving and quits.
+Where several model windows can be open (macOS), the Ruby API shows only the
+focused one, so a stop without ``discard_unsaved`` is refused with
+``unsaved_state_unknown``; with it, every window is closed without saving.
 Only a start-instance launch advertises ``safe_stop_url``; a SketchUp the user
 opened themselves is never stopped this way.
 """
@@ -27,6 +30,12 @@ UNSAVED_DETAIL = (
     "SketchUp has unsaved changes. Save what should be kept, then stop with "
     "--discard-unsaved once the user agrees to lose the rest."
 )
+UNKNOWN_DETAIL = (
+    "SketchUp can have other model windows open, and its Ruby API cannot list them "
+    "to check for unsaved changes. Save or close the other windows, then stop with "
+    "--discard-unsaved once the user agrees to lose any unsaved work in them."
+)
+REFUSALS = {"unsaved_changes": UNSAVED_DETAIL, "unsaved_state_unknown": UNKNOWN_DETAIL}
 
 
 def quit_through_bridge(discard: bool) -> dict:
@@ -42,12 +51,17 @@ def handle_stop_request(body: dict, instance_id: Any, quit_host: Callable[[bool]
     try:
         result = quit_host(discard)
     except BridgeError as exc:
-        if exc.code == "unsaved_changes":
-            return 409, {"stopping": False, "reason": "unsaved_changes", "detail": UNSAVED_DETAIL}
+        if exc.code in REFUSALS:
+            return 409, {"stopping": False, "reason": exc.code, "detail": REFUSALS[exc.code]}
         logger.warning("safe stop could not reach SketchUp: %s", exc)
         return 409, {"stopping": False, "reason": "host_refused", "detail": str(exc)}
-    modified = bool(result.get("modified")) if isinstance(result, dict) else False
-    return 202, {"stopping": True, "discarded_unsaved": modified and discard}
+    result = result if isinstance(result, dict) else {}
+    reply = {"stopping": True, "discarded_unsaved": bool(result.get("modified")) and discard}
+    if discard and result.get("other_windows_unchecked") is True:
+        # Every model window is closed without saving; whether any had
+        # unsaved work could not be read.
+        reply["other_windows_closed_without_saving"] = True
+    return 202, reply
 
 
 def attach_safe_stop(

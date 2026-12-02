@@ -42,7 +42,7 @@ disappears. Readiness is therefore only ever established by the host answering a
 socket — a running Python process, or files copied into place, are not readiness evidence.
 
 **Bridge protocol.** One JSON-RPC request per connection over `127.0.0.1`, at most 16
-connections and one request in flight on the UI thread. Requests carry a 32-hex request id and a
+authenticated connections and one request in flight on the UI thread. Connections that have not shown the token yet have 2 seconds to send their request and a separate pool of 8, so they cannot take the 16 slots of authenticated connections. Requests carry a 32-hex request id and a
 deadline; responses are correlated by id and compared in constant time. `bridge.health` is a
 virtual method the Ruby runtime routes to `diagnostics.ping`.
 
@@ -100,8 +100,12 @@ that the package interpreter imports the adapter, writes `server_path.txt` (the 
 `server_argv.json` (the interpreter and `-I -m meshy_dcc_sketchup`, `pythonw.exe` on
 Windows), and records `install_mode: "package"` in the receipt. SketchUp starts the sidecar from
 `server_argv.json`, so it never goes through the `.cmd` launcher. `--files-only` exits `0` once
-the installed files, the launcher, the interpreter import and the bootstrap log check out, and
-reports `verify.readiness.skipped`; `meshy-dcc start-instance` checks the live host. Without
+the installed files, the launcher and the interpreter import check out, and reports
+`verify.bootstrap.skipped` and `verify.readiness.skipped`; `meshy-dcc start-instance` checks the
+live host. The startup log (`.meshy-dcc/logs/sketchup-bootstrap-errors.jsonl`) is shared by every
+install in the profile and cleared only by a successful start, so a files-only install does not
+read it, and a live `verify` reports only entries written after the receipt's `installed_at`: a
+startup failure of the extension being replaced never blocks its repair. Without
 `--files-only` a missing live SketchUp rolls the install back and exits `40`, leaving no empty
 `.meshy-dcc` folders behind. `status`, `verify` and `uninstall` follow the receipt and need no
 `--sidecar`; uninstall works even after the package folder was deleted. Run from the package's own

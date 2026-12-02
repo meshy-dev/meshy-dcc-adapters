@@ -16,7 +16,14 @@ module MeshyDcc
     # Network connections are multiplexed by the bounded SketchUp UI-timer pump,
     # while exactly one main-thread request remains in flight.
     REQUEST_QUEUE_SIZE = 1
+    # Connections that delivered a request with the bridge token.
     MAX_CONNECTIONS = 16
+    # Connections that have not shown the token yet have their own, smaller
+    # pool and a short deadline, so a local process without the token cannot
+    # hold the slots the sidecar needs. When the pool is full, the oldest one
+    # makes room for a new connection.
+    MAX_PENDING_CONNECTIONS = 8
+    AUTH_DEADLINE_SECS = 2.0
     # Written by the installer for a packaged sidecar: the interpreter and its
     # arguments, so SketchUp starts Python directly instead of a .cmd launcher.
     SERVER_ARGV_FILE = 'server_argv.json'
@@ -33,6 +40,8 @@ module MeshyDcc
       :output,
       :output_offset,
       :io_deadline,
+      :authenticated,
+      :accepted_at,
       keyword_init: true
     )
 
@@ -140,7 +149,7 @@ module MeshyDcc
       def pump_socket_events
         reading = connections.values.select { |state| %i[reading closing].include?(state.phase) }
         writing = connections.values.select { |state| state.phase == :writing }
-        listeners = @listener && connections.length < MAX_CONNECTIONS ? [@listener] : []
+        listeners = @listener && authenticated_count < MAX_CONNECTIONS ? [@listener] : []
         readable, writable = IO.select(
           [*listeners, *reading.map(&:socket)],
           writing.map(&:socket),
@@ -156,21 +165,53 @@ module MeshyDcc
         writable&.each { |socket| process_writable(connections[socket]) if connections.key?(socket) }
       end
 
+      # At most one pool's worth of new connections per pump, so a flood of
+      # connects cannot hold the UI thread here.
       def accept_pending_connections
-        while connections.length < MAX_CONNECTIONS
+        MAX_PENDING_CONNECTIONS.times do
+          break if authenticated_count >= MAX_CONNECTIONS
+
           connection = @listener.accept_nonblock
           connection.set_encoding(Encoding::BINARY)
           disable_connection_linger(connection)
+          make_room_for_pending_connection
+          now = monotonic_now
           connections[connection] = ConnectionState.new(
             socket: connection,
             buffer: +''.b,
             phase: :reading,
             output_offset: 0,
-            io_deadline: monotonic_now + 5.0
+            authenticated: false,
+            accepted_at: now,
+            io_deadline: now + AUTH_DEADLINE_SECS
           )
         end
       rescue IO::WaitReadable, Errno::EINTR
         nil
+      end
+
+      def authenticated_count
+        connections.values.count(&:authenticated)
+      end
+
+      # Close the oldest connections that still have not shown the token until
+      # the pending pool has room. One whose request is already waiting in its
+      # socket is read first and kept if it authenticates.
+      def make_room_for_pending_connection
+        loop do
+          pending = connections.values.reject(&:authenticated)
+          return if pending.length < MAX_PENDING_CONNECTIONS
+
+          oldest = pending.min_by { |state| state.accepted_at || 0 }
+          read_before_dropping(oldest)
+          close_connection_state(oldest) if connections.key?(oldest.socket) && !oldest.authenticated
+        end
+      end
+
+      # Give a connection about to be dropped one last read: SketchUp may have
+      # been busy on the main thread while its request sat in the socket.
+      def read_before_dropping(state)
+        process_readable(state) if state.phase == :reading && connections.key?(state.socket)
       end
 
       def process_readable(state)
@@ -214,6 +255,7 @@ module MeshyDcc
         envelope = JSON.parse(payload)
         state.request_id = envelope['id'] if envelope.is_a?(Hash)
         validate_envelope(envelope)
+        state.authenticated = true
         response_queue = Queue.new
         deadline = response_deadline(envelope)
         request = Request.new(
@@ -247,7 +289,12 @@ module MeshyDcc
         wall_clock = Time.now.to_f
         connections.values.each do |state|
           case state.phase
-          when :reading, :writing, :closing
+          when :reading
+            next if monotonic < state.io_deadline
+
+            read_before_dropping(state)
+            close_connection_state(state) if state.phase == :reading
+          when :writing, :closing
             close_connection_state(state) if monotonic >= state.io_deadline
           when :waiting
             if wall_clock >= state.request_deadline

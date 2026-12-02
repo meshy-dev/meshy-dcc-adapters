@@ -270,6 +270,7 @@ class RuntimeTest < Minitest::Test
       connections[socket] = MeshyDcc::SketchupAdapter::ConnectionState.new(
         socket: socket,
         phase: :waiting,
+        authenticated: true,
         response_queue: Queue.new,
         request_deadline: Time.now.to_f + 1
       )
@@ -284,6 +285,104 @@ class RuntimeTest < Minitest::Test
     end
 
     assert_empty read_sets.first
+  end
+
+  # --- connections that have not shown the token --------------------------
+
+  def health_request(request_id)
+    JSON.generate(
+      'jsonrpc' => '2.0', 'id' => request_id, 'token' => 'local-secret', 'method' => 'bridge.health', 'params' => {}
+    ) + "\n"
+  end
+
+  def poll_until
+    Timeout.timeout(2) do
+      @runtime.stub(:check_child_liveness, nil) do
+        until yield
+          @runtime.send(:poll)
+          sleep(0.005)
+        end
+      end
+    end
+  end
+
+  def pending_states
+    @runtime.send(:connections).values.reject(&:authenticated)
+  end
+
+  def test_unauthenticated_connections_have_a_short_deadline_and_their_own_cap
+    assert_operator MeshyDcc::SketchupAdapter::AUTH_DEADLINE_SECS, :<=, 2.0
+    assert_operator MeshyDcc::SketchupAdapter::MAX_PENDING_CONNECTIONS, :<, MeshyDcc::SketchupAdapter::MAX_CONNECTIONS
+  end
+
+  def test_a_silent_connection_is_closed_once_its_auth_deadline_passes
+    Dir.mktmpdir do |directory|
+      silent = nil
+      begin
+        port = start_network_runtime(directory)
+        silent = TCPSocket.new('127.0.0.1', port)
+        poll_until { pending_states.length == 1 }
+        pending_states.first.io_deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) - 0.1
+
+        poll_until { @runtime.send(:connections).empty? }
+
+        assert_nil silent.read_nonblock(1, exception: false) # closed by the bridge
+      ensure
+        silent&.close
+        stop_network_runtime
+      end
+    end
+  end
+
+  def test_silent_connections_cannot_take_the_slots_of_an_authenticated_sidecar
+    Dir.mktmpdir do |directory|
+      silent = []
+      valid = nil
+      begin
+        port = start_network_runtime(directory)
+        # More silent connections than the bridge has slots at all; each one is
+        # accepted before the next connects.
+        (MeshyDcc::SketchupAdapter::MAX_CONNECTIONS + 4).times do
+          silent << TCPSocket.new('127.0.0.1', port)
+          listener = @runtime.instance_variable_get(:@listener)
+          poll_until { IO.select([listener], nil, nil, 0).nil? }
+        end
+        assert_equal MeshyDcc::SketchupAdapter::MAX_PENDING_CONNECTIONS, pending_states.length
+
+        valid = TCPSocket.new('127.0.0.1', port)
+        valid.write(health_request('e' * 32))
+        response = pump_responses(valid).first
+
+        assert_equal 'ok', response.dig('result', 'status')
+      ensure
+        silent.each(&:close)
+        valid&.close
+        stop_network_runtime
+      end
+    end
+  end
+
+  def test_a_request_that_arrived_before_its_deadline_is_served_not_dropped
+    Dir.mktmpdir do |directory|
+      client = nil
+      begin
+        port = start_network_runtime(directory)
+        client = TCPSocket.new('127.0.0.1', port)
+        poll_until { pending_states.length == 1 }
+        # The frame is already in the socket, but SketchUp was busy past the
+        # deadline (a long command on the main thread) before reading it.
+        client.write(health_request('f' * 32))
+        sleep(0.05)
+        pending_states.first.io_deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) - 0.1
+
+        response = pump_responses(client).first
+
+        assert_equal 'ok', response.dig('result', 'status')
+      ensure
+        client&.close
+        stop_network_runtime
+      end
+    end
   end
 
   def test_stop_timer_pump_closes_slow_clients

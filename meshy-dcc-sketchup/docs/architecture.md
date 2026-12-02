@@ -11,9 +11,12 @@ The adapter has two process boundaries and one mandatory thread-affinity hop.
    SketchUp PID, and sends only allowlisted command names over authenticated
    newline-delimited JSON-RPC.
 3. A repeating `UI.start_timer` callback is the only owner of accepted sockets.
-   It multiplexes at most 16 connections with zero-timeout `IO.select` and
-   nonblocking accept, read, and write operations. Complete one-line frames are
-   validated before entering a one-request queue.
+   It multiplexes at most 16 authenticated connections with zero-timeout
+   `IO.select` and nonblocking accept, read, and write operations. Complete
+   one-line frames are validated before entering a one-request queue.
+   Connections that have not shown the token yet have 2 seconds to send their
+   request and a separate pool of 8 (the oldest makes room for a new one), so a
+   local process without the token cannot take the sidecar's slots.
 4. The same callback executes at most one typed command per tick on SketchUp's
    UI thread, then pumps the correlated response without blocking. There is no
    Ruby network worker thread.
@@ -31,7 +34,11 @@ The adapter has two process boundaries and one mandatory thread-affinity hop.
 - The extension launches one sidecar and terminates it on SketchUp shutdown.
 - `session.quit` is the only lifecycle call: it refuses an unsaved model with
   `unsaved_changes` unless `discard_unsaved` is set, answers, and quits from a
-  one-shot UI timer so the answer leaves first.
+  one-shot UI timer so the answer leaves first. The Ruby API shows only the
+  focused model (`Sketchup.active_model`) and cannot list other model windows,
+  so where several can be open (macOS; `Sketchup.mdi?` from 2026.2) a stop
+  without `discard_unsaved` is refused with `unsaved_state_unknown`, and with
+  it every window SketchUp focuses in turn is closed without saving.
 
 ## Mutation invariants
 
@@ -48,6 +55,11 @@ The adapter has two process boundaries and one mandatory thread-affinity hop.
   `destructive_hint` annotations.
 - File output rejects an existing target unless `overwrite=true`, and any
   output path that is a symbolic link.
+- `entity.transform` reads back a pure translation from the bounding-box
+  centre, a rotation or scaling of a group or component from its
+  transformation matrix, and of loose faces and edges from their vertex
+  positions (a rotation moves an asymmetric shape's box centre). Other entity
+  types can only be translated.
 - PBR normal and ambient occlusion textures are written before their channel
   is enabled; the enable setters exist only from SketchUp 2025.0.2 and raise
   without a texture.
