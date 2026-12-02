@@ -14,8 +14,9 @@ Multi-version strategy (mirrors pymel's cmdcache approach):
      then fall back to live ``inspect``.
 
 Thread affinity:
-  ``list_module``, ``signature``, ``search`` — no DAG access, ``affinity: any``.
-  ``eval`` — must run on the main thread, ``affinity: main``.
+  Every entry point declares ``affinity: main``: ``list_module``,
+  ``signature`` and ``search`` call ``maya.cmds`` / ``maya.mel``, and
+  ``eval`` runs arbitrary expressions.
 """
 
 from __future__ import annotations

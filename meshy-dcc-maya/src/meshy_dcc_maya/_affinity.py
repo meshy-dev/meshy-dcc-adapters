@@ -8,8 +8,8 @@ sibling file.
 Why this matters
 ----------------
 A skill tagged ``affinity: any`` (pure filesystem / no ``maya.cmds``
-access — e.g. ``introspect_list_module``, ``introspect_signature``,
-``introspect_search``) can safely run on the calling HTTP worker thread
+access — e.g. ``maya-asset-source`` ``search_assets`` or
+``maya-geometry`` ``file_exists``) can safely run on the calling HTTP worker thread
 instead of being serialised behind the Maya UI thread.  Routing every
 action through the UI dispatcher regardless of affinity:
 

@@ -272,8 +272,8 @@ def execute_in_process(
     affinity = _affinity.resolve_affinity(script_path)
 
     # 1. ``affinity: any`` is the explicit opt-out — these actions are
-    #    declared safe to run on a worker thread (introspect_*, pure
-    #    filesystem helpers). The agent contract is documented in
+    #    declared safe to run on a worker thread (pure filesystem or
+    #    subprocess helpers). The agent contract is documented in
     #    AGENTS.md; mis-declaring is a skill-author bug.
     if affinity != "main":
         return run_skill_script(script_path, params)

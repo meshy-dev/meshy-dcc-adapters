@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 # Import built-in modules
+import importlib.util
 import sys
 import threading
 import types
@@ -228,6 +229,84 @@ def test_an_already_imported_binding_is_tried_before_importing_another(qt, monke
 
     assert imported == []
     assert bindings["PySide2"].timers[0].parent is app
+    host.detach_tick()
+
+
+class _ServeBindings:
+    """Import hook for bindings that are installed but not imported yet."""
+
+    def __init__(self, bindings):
+        self.bindings = bindings
+        self.imported = []
+
+    def find_spec(self, name, path=None, target=None):
+        top = name.split(".")[0]
+        if top not in self.bindings:
+            return None
+        self.imported.append(name)
+        fake = self.bindings[top]
+        return importlib.util.spec_from_loader(
+            name, _ExistingModule(fake.package if name == top else fake.qtcore), is_package=name == top
+        )
+
+
+class _ExistingModule:
+    def __init__(self, module):
+        self.module = module
+
+    def create_module(self, spec):
+        return self.module
+
+    def exec_module(self, module):
+        pass
+
+
+@pytest.fixture
+def importable_qt(monkeypatch):
+    """Both bindings installed, neither imported; Maya reports *api_version*."""
+
+    def install(api_version, running):
+        for name in ("PySide6", "PySide6.QtCore", "PySide2", "PySide2.QtCore"):
+            # Recorded so teardown removes whatever the test imports.
+            monkeypatch.setitem(sys.modules, name, None)
+            del sys.modules[name]
+        apps = {name: (object() if name == running else None) for name in ("PySide6", "PySide2")}
+        bindings = {name: _FakeBinding(name, app) for name, app in apps.items()}
+        hook = _ServeBindings(bindings)
+        monkeypatch.setattr(sys, "meta_path", [hook] + sys.meta_path)
+        cmds = MagicMock()
+        cmds.about.side_effect = lambda **kwargs: api_version if kwargs.get("apiVersion") else None
+        maya = MagicMock()
+        maya.cmds = cmds
+        monkeypatch.setitem(sys.modules, "maya", maya)
+        monkeypatch.setitem(sys.modules, "maya.cmds", cmds)
+        return bindings, hook.imported
+
+    return install
+
+
+def test_maya_2024_uses_pyside2_without_importing_pyside6(importable_qt):
+    # A stray PySide6 wheel next to Maya 2024 must not load a second Qt.
+    from meshy_dcc_maya.host import MayaHost
+
+    bindings, imported = importable_qt(api_version=20240300, running="PySide2")
+    host = MayaHost(_Dispatcher())
+    host.attach_tick(MagicMock(return_value=0.5))
+
+    assert not any(name.startswith("PySide6") for name in imported), imported
+    assert bindings["PySide2"].timers[0].parent is bindings["PySide2"].app
+    host.detach_tick()
+
+
+def test_maya_2025_uses_pyside6_without_importing_pyside2(importable_qt):
+    from meshy_dcc_maya.host import MayaHost
+
+    bindings, imported = importable_qt(api_version=20250000, running="PySide6")
+    host = MayaHost(_Dispatcher())
+    host.attach_tick(MagicMock(return_value=0.5))
+
+    assert not any(name.startswith("PySide2") for name in imported), imported
+    assert bindings["PySide6"].timers[0].parent is bindings["PySide6"].app
     host.detach_tick()
 
 

@@ -213,10 +213,10 @@ TOOL_OVERRIDES: Dict[Tuple[str, str], ExecAffinity] = {
     # maya-dev diagnostics
     ("maya-dev", "capture_ui"): ("async", "main", 60),
     ("maya-dev", "run_check"): ("async", "main", 300),
-    # maya-scripting introspect tools: list/signature/search are worker-safe (no DAG access)
-    ("maya-scripting", "introspect_list_module"): ("sync", "any", None),
-    ("maya-scripting", "introspect_signature"): ("sync", "any", None),
-    ("maya-scripting", "introspect_search"): ("sync", "any", None),
+    # maya-scripting introspect tools call maya.cmds / maya.mel: main thread only
+    ("maya-scripting", "introspect_list_module"): ("sync", "main", None),
+    ("maya-scripting", "introspect_signature"): ("sync", "main", None),
+    ("maya-scripting", "introspect_search"): ("sync", "main", None),
     # introspect_eval touches DAG via expression, must stay main-thread
     ("maya-scripting", "introspect_eval"): ("sync", "main", None),
 }
