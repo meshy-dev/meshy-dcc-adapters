@@ -48,17 +48,22 @@ these tools never send work to ZBrush. They run in the sidecar process:
   `destructive_confirmation`. On a destructive note every button except
   Cancel needs `allow_destructive=true`; pass it only after the user approves.
 - `dialog_text` holds every line in the note's font from its heading down to
-  the button row, including a warning in its own paragraph. Smaller text in
-  that area is palette text showing through the note; it is listed in
+  the lowest button row, including a warning in its own paragraph. Smaller
+  text in that area is palette text showing through the note; it is listed in
   `other_labels`. Destructive wording in any of these lines, or in a button
-  label, makes the note destructive.
+  label, makes the note destructive. Text on the lowest button row or under
+  it that is not a button is listed in `other_labels` too, but does not
+  count: it is usually palette text outside the note.
 - While ZBrush is blocked, call only the tools of this skill. After a click,
   call `get_active_dialog` again and use other ZBrush tools only once it
   reports that ZBrush is not blocked: they wait behind an open note.
-- If a click fails with `click_sent: true` (the click was posted and only
-  giving the focus back failed) or `click_sent: "unknown"` (osascript failed
+- Every `click_dialog_button` result says whether a click went out:
+  `click_sent: false` means nothing was clicked. If it fails with
+  `click_sent: true` (the click was posted, then giving the focus back or
+  checking the result failed) or `click_sent: "unknown"` (osascript failed
   while posting it), do not click again: call `get_active_dialog` to see
-  whether ZBrush is still blocked.
+  whether ZBrush is still blocked. `focus_restored: false` means the app
+  that was in front did not get the focus back.
 - A long native operation (for example a big remesh) also stops ping replies.
   Check the returned text: if no dialog text is visible, wait instead of
   clicking.
@@ -85,7 +90,8 @@ The capture and the click need ZBrush on screen (macOS hands out a stale frame
 for a window that is not), so ZBrush briefly jumps to the front, for about a
 second: when `get_active_dialog` finds ZBrush blocked (or `force_capture=true`)
 and on every `click_dialog_button`. Afterwards the tools give the focus back
-to the app that was in front and move the mouse pointer back to where it was.
+to the app that was in front. Only a click moves the mouse pointer: it goes
+to the button and then back to where it was.
 Tell the user before the first call so the window switch is not a surprise.
 
 ## Refusals

@@ -461,6 +461,46 @@ class MacOSBackendGuardTests(unittest.TestCase):
         self.assertIn("do not click again", raised.exception.prompt)
         self.assertEqual(len(self.calls("click")), 1)
 
+    def test_refused_click_keeps_its_reason_when_giving_focus_back_also_fails(self):
+        self.ocr = _alert_ocr("Remesh finished. Keep the new mesh?", ("OK", "Cancel"))
+        original = self.backend._jxa.side_effect
+        for refusal in ("DIALOG_NOT_FRONTMOST", "ACCESSIBILITY_PERMISSION_REQUIRED"):
+            with self.subTest(refusal=refusal):
+
+                def refused_then_restore_fails(source, *args, refusal=refusal):
+                    result = original(source, *args)
+                    if source is _dialogs._JXA_CLICK:
+                        return {"ok": False, "error": refusal}
+                    if source is _dialogs._JXA_RESTORE_FOCUS:
+                        raise _dialogs.DialogError("OSASCRIPT_FAILED", "osascript did not complete")
+                    return result
+
+                self.backend._jxa.side_effect = refused_then_restore_fails
+                with self.assertRaises(_dialogs.DialogError) as raised:
+                    self.click("OK")
+                self.assertEqual(raised.exception.code, refusal)
+                self.assertIs(raised.exception.context["click_sent"], False)
+                self.assertIs(raised.exception.context["focus_restored"], False)
+
+    def test_failed_window_check_after_the_click_reports_click_sent(self):
+        self.ocr = _alert_ocr("Remesh finished. Keep the new mesh?", ("OK", "Cancel"))
+        original = self.backend._jxa.side_effect
+
+        def second_window_lookup_fails(source, *args):
+            if source is _dialogs._JXA_WINDOWS and self.calls("windows"):
+                self.jxa_calls.append(("windows", args))
+                raise _dialogs.DialogError("OSASCRIPT_FAILED", "osascript did not complete")
+            return original(source, *args)
+
+        self.backend._jxa.side_effect = second_window_lookup_fails
+        with self.assertRaises(_dialogs.DialogError) as raised:
+            self.click("OK", "blocked", "blocked")
+        self.assertEqual(raised.exception.code, "OSASCRIPT_FAILED")
+        self.assertIs(raised.exception.context["click_sent"], True)
+        self.assertEqual(len(self.calls("click")), 1)
+        self.assertEqual(self.calls("restore_focus"), [(111,)])
+        self.assertEqual(len(self.calls("windows")), 2)
+
     def test_capture_runs_screencapture_by_absolute_path_without_a_shell(self):
         self.ocr = _alert_ocr("Remesh finished. Keep the new mesh?", ("OK", "Cancel"))
         self.click("OK")

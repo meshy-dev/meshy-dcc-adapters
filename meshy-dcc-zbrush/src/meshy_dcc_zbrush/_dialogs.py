@@ -244,8 +244,9 @@ def locate_dialog(lines: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     other line from the heading down to the button row in the note's font is
     part of the message too. Smaller text in that area is palette text that
     shows through the translucent note: it is reported in ``other_labels`` and
-    still counts when deciding whether the note is destructive. Smaller labels
-    at the button row are listed as well but do not count. None is clickable.
+    still counts when deciding whether the note is destructive. Other text on
+    the lowest button row or under it is listed as well but does not count.
+    None is clickable.
     """
     lines = [item for item in lines if not item.get("in_window_chrome")]
     block = _message_block(lines)
@@ -282,9 +283,15 @@ def locate_dialog(lines: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         and min(_right(item), right) > max(item["bounds"]["x"], left)
     ]
     # So is every other line under the message down to the button row, such as
-    # a warning in its own paragraph ("This cannot be undone."). Without a
-    # button row, look as far below the message as headings may sit above it.
-    button_top = min((item["bounds"]["y"] for item in buttons), default=bottom + _HEADING_LINES * line_height)
+    # a warning in its own paragraph ("This cannot be undone."). The button row
+    # is the lowest one: a short unpunctuated line such as "Note" above a
+    # warning also reads as a button and must not cut the warning off. Without
+    # a button row, look as far below the message as headings may sit above it.
+    if buttons:
+        lowest = max(item["bounds"]["y"] for item in buttons)
+        button_top = min(item["bounds"]["y"] for item in buttons if lowest - item["bounds"]["y"] <= 0.5 * line_height)
+    else:
+        button_top = bottom + _HEADING_LINES * line_height
     taken = in_block | kept | {id(item) for item in headings}
     between = [
         item
@@ -302,6 +309,16 @@ def locate_dialog(lines: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     other = [item for item in candidates if id(item) not in kept and id(item) not in in_message]
     listed = {id(item) for item in other}
     other += [item for item in inside if id(item) not in listed]
+    # Anything else on the button row or under it, such as a sentence, is
+    # listed too so the caller can see it, but does not count.
+    listed = {id(item) for item in other} | in_message | taken
+    other += [
+        item
+        for item in lines
+        if id(item) not in listed
+        and button_top - 0.25 * line_height <= item["bounds"]["y"] <= bottom + 8 * line_height
+        and left - 2 * line_height <= item["center"]["x"] <= right + 4 * line_height
+    ]
     message = sorted(headings + block + paragraphs, key=lambda item: (item["bounds"]["y"], item["bounds"]["x"]))
     return _dialog_result(
         message,
@@ -522,25 +539,29 @@ def click_dialog_button(
     verify_attempts: int = 3,
 ) -> Dict[str, Any]:
     """Click one visible dialog button and verify that the bridge answers again."""
-    if output_dir:
-        _existing_output_dir(output_dir)
-    before = probe_bridge(bridge, probe_timeout).get("status")
-    if before == STATUS_UNREACHABLE and not _startup_dialog_visible(backend, process_id):
-        raise DialogError(
-            "ZBRUSH_UNREACHABLE",
-            "The ZBrush socket bridge is not listening",
-            prompt="Start ZBrush with `meshy-dcc start-instance --dcc-type zbrush --project <folder>`, then retry.",
-            bridge_state=before,
-        )
-    if before in {STATUS_READY, STATUS_BUSY} and not force:
-        raise DialogError(
-            "DIALOG_NOT_DETECTED",
-            "ZBrush answers the bridge, so no modal dialog is blocking it",
-            prompt="Nothing to click. Pass force=true only for a non-blocking note you have seen.",
-            bridge_state=before,
-        )
-    backend = backend or default_backend()
-    window = backend.find_window(process_id)
+    try:
+        if output_dir:
+            _existing_output_dir(output_dir)
+        before = probe_bridge(bridge, probe_timeout).get("status")
+        if before == STATUS_UNREACHABLE and not _startup_dialog_visible(backend, process_id):
+            raise DialogError(
+                "ZBRUSH_UNREACHABLE",
+                "The ZBrush socket bridge is not listening",
+                prompt="Start ZBrush with `meshy-dcc start-instance --dcc-type zbrush --project <folder>`, then retry.",
+                bridge_state=before,
+            )
+        if before in {STATUS_READY, STATUS_BUSY} and not force:
+            raise DialogError(
+                "DIALOG_NOT_DETECTED",
+                "ZBrush answers the bridge, so no modal dialog is blocking it",
+                prompt="Nothing to click. Pass force=true only for a non-blocking note you have seen.",
+                bridge_state=before,
+            )
+        backend = backend or default_backend()
+        window = backend.find_window(process_id)
+    except DialogError as exc:
+        exc.context.setdefault("click_sent", False)
+        raise
     hold = backend.foreground(window) if hasattr(backend, "foreground") else nullcontext()
     click: Optional[Dict[str, Any]] = None
     clicking = False
@@ -553,22 +574,40 @@ def click_dialog_button(
     except DialogError as exc:
         if click is not None:
             # The click went out; only giving the focus back failed.
-            sent: Any = True
+            _note_click_sent(exc, True, target)
         elif clicking and exc.code == "OSASCRIPT_FAILED":
             # osascript died after it may have posted the click.
-            sent = "unknown"
+            _note_click_sent(exc, "unknown", target)
         else:
-            raise
-        # Say so, or a retry would answer the next note (or click the canvas) a second time.
-        exc.context.update(click_sent=sent, button=target["text"], clicked_at=target["center"])
-        exc.prompt = (
-            "The click may already have been sent; do not click again. Call zbrush_dialog__get_active_dialog "
-            "to see whether ZBrush is still blocked."
-        )
+            # Refused or failed before any mouse event was posted.
+            exc.context.setdefault("click_sent", False)
         raise
-    return _verify_click(
-        bridge, backend, window, observed, dialog, target, click, before, probe_timeout, settle_seconds, verify_attempts
-    )
+    try:
+        return _verify_click(
+            bridge,
+            backend,
+            window,
+            observed,
+            dialog,
+            target,
+            click,
+            before,
+            probe_timeout,
+            settle_seconds,
+            verify_attempts,
+        )
+    except DialogError as exc:
+        # Checking the outcome failed (for example the window lookup), but the click went out.
+        if "click_sent" not in exc.context:
+            _note_click_sent(exc, True, target)
+        raise
+
+
+def _note_click_sent(exc: DialogError, sent: Any, target: Dict[str, Any]) -> None:
+    """Record that the click went out (or may have), or a retry would click a second time."""
+    exc.context.update(click_sent=sent, button=target["text"], clicked_at=target["center"])
+    sent_text = "The click was sent" if sent is True else "The click may have been sent"
+    exc.prompt = f"{sent_text}; do not click again. Call zbrush_dialog__get_active_dialog to see whether ZBrush is still blocked."
 
 
 def _choose_button(
@@ -908,6 +947,7 @@ class MacOSDialogBackend:
             return
         activation = self._jxa(_JXA_ACTIVATE, int(window["process_id"]), int(window["window_id"]))
         previous = int(activation.get("previous_pid") or 0)
+        failure: Optional[BaseException] = None
         try:
             if not activation.get("ok"):
                 raise DialogError(
@@ -918,10 +958,21 @@ class MacOSDialogBackend:
             self._front_depth = 1
             time.sleep(0.5)  # let ZBrush redraw its canvas, including an open note
             yield
+        except BaseException as exc:
+            failure = exc
+            raise
         finally:
             self._front_depth = 0
             if previous:
-                self._jxa(_JXA_RESTORE_FOCUS, previous)
+                try:
+                    self._jxa(_JXA_RESTORE_FOCUS, previous)
+                except DialogError:
+                    if failure is None:
+                        raise
+                    # Keep the reason the operation stopped (such as a covered
+                    # button); only record that the focus was not given back.
+                    if isinstance(failure, DialogError):
+                        failure.context["focus_restored"] = False
 
     def capture(self, window: Dict[str, Any], output_path: str) -> None:
         with self.foreground(window):

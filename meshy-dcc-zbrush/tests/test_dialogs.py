@@ -81,6 +81,8 @@ def _window_ocr(
     heading: str = "",
     trailing: str = "",
     small_label: str = "",
+    middle: tuple = (),
+    after_buttons: tuple = (),
 ) -> dict:
     """Return Vision-style OCR for the whole window, optionally with a note."""
     width, height = _WINDOW["width"], _WINDOW["height"]
@@ -127,6 +129,12 @@ def _window_ocr(
         if small_label:
             # Smaller palette text showing through the note above the buttons.
             lines.append(obs(small_label, left + 400, top + 115, 40, 10.0))
+        for index, text in enumerate(middle):
+            # Lines between the message and the buttons, one after another.
+            lines.append(obs(text, left + 108, top + 20 + 18.7 + (1.5 + 1.6 * index) * 18.7, 8.0 * len(text), 18.7))
+        for x, y, text in after_buttons:
+            # Text on the button row (y=140) or under it.
+            lines.append(obs(text, left + x, top + y, 8.0 * len(text), 18.7))
         for index, label in enumerate(buttons):
             lines.append(obs(label, left + 117 + 150 * index, top + 140, 100, 15.0))
     return {"width": int(width * 2), "height": int(height * 2), "lines": lines}
@@ -373,6 +381,7 @@ def test_click_dialog_button_refuses_without_a_blocking_dialog() -> None:
     with pytest.raises(_dialogs.DialogError) as caught:
         _dialogs.click_dialog_button(_FakeBridge(["ready"]), "OK", backend=backend)
     assert caught.value.code == "DIALOG_NOT_DETECTED"
+    assert caught.value.context["click_sent"] is False
     assert backend.clicks == []
 
 
@@ -533,6 +542,37 @@ def test_text_beside_or_far_below_the_message_stays_out_of_it() -> None:
     assert dialog["buttons"] == []
 
 
+@pytest.mark.parametrize("label", ["Note", "Warning"])
+def test_a_short_line_above_the_warning_does_not_cut_it_off(label: str) -> None:
+    # A short unpunctuated line also reads as a button; the button row is still the lowest one.
+    ocr = _window_ocr(
+        note=False, message=_BENIGN_MESSAGE, middle=(label, "This cannot be undone."), buttons=("OK", "Cancel")
+    )
+    dialog = _dialogs.locate_dialog(_dialogs.text_lines_from_ocr(ocr, _WINDOW))
+    assert "This cannot be undone." in dialog["message"].splitlines()
+    assert (dialog["kind"], dialog["destructive"]) == ("destructive_confirmation", True)
+
+    backend = _FakeBackend(ocr)
+    with pytest.raises(_dialogs.DialogError) as caught:
+        _dialogs.click_dialog_button(_FakeBridge(["blocked"]), "OK", backend=backend, settle_seconds=0)
+    assert caught.value.code == "DESTRUCTIVE_CONFIRMATION"
+    assert backend.clicks == []
+
+
+def test_sentences_on_or_under_the_button_row_are_listed_but_do_not_count() -> None:
+    ocr = _window_ocr(
+        note=False,
+        message=_BENIGN_MESSAGE,
+        buttons=("OK", "Cancel"),
+        after_buttons=((420, 140, "This cannot be undone."), (108, 175, "All unsaved work will be lost.")),
+    )
+    dialog = _dialogs.locate_dialog(_dialogs.text_lines_from_ocr(ocr, _WINDOW))
+    assert dialog["message"] == _BENIGN_MESSAGE
+    assert [item["text"] for item in dialog["buttons"]] == ["OK", "Cancel"]
+    assert dialog["other_labels"] == ["This cannot be undone.", "All unsaved work will be lost."]
+    assert dialog["destructive"] is False
+
+
 def test_click_dialog_button_refuses_on_a_locked_screen() -> None:
     class _LockedBackend(_FakeBackend):
         def find_window(self, process_id: Optional[int] = None) -> Dict[str, Any]:
@@ -603,6 +643,35 @@ def test_output_dir_must_already_exist(tmp_path, make_target) -> None:
     assert not (tmp_path / "missing").exists()
 
 
+def test_click_reports_click_sent_when_checking_the_alert_window_fails() -> None:
+    # A message box answered before the bridge listens is checked through the
+    # window list; if that lookup fails, the click has still gone out.
+    class _AlertBackend(_FakeBackend):
+        def __init__(self) -> None:
+            super().__init__(
+                {
+                    "lines": [
+                        _alert_line("Your most recent session was abnormally terminated.", 120, w=230),
+                        _alert_line("OK", 180, 14, x=110, w=40),
+                    ]
+                }
+            )
+
+        def find_window(self, process_id: Optional[int] = None) -> Dict[str, Any]:
+            return dict(_ALERT, kind="dialog_window")
+
+        def window_exists(self, window: Dict[str, Any]) -> bool:
+            raise _dialogs.DialogError("OSASCRIPT_FAILED", "osascript did not complete")
+
+    backend = _AlertBackend()
+    with pytest.raises(_dialogs.DialogError) as caught:
+        _dialogs.click_dialog_button(_FakeBridge(["unreachable"]), "OK", backend=backend, settle_seconds=0)
+    assert caught.value.code == "OSASCRIPT_FAILED"
+    assert caught.value.context["click_sent"] is True
+    assert "do not click again" in caught.value.prompt
+    assert len(backend.clicks) == 1
+
+
 def test_click_reports_click_sent_when_giving_focus_back_fails(tmp_path) -> None:
     class _FocusBackend(_FakeBackend):
         @contextmanager
@@ -625,7 +694,7 @@ def test_click_reports_click_sent_when_giving_focus_back_fails(tmp_path) -> None
     refused = _FocusBackend()
     with pytest.raises(_dialogs.DialogError) as caught:
         _dialogs.click_dialog_button(_FakeBridge(["blocked"]), "Delete All", backend=refused, settle_seconds=0)
-    assert "click_sent" not in caught.value.context
+    assert caught.value.context["click_sent"] is False
     assert refused.clicks == []
 
     class _ClickFails(_FakeBackend):
@@ -645,7 +714,8 @@ def test_click_reports_click_sent_when_giving_focus_back_fails(tmp_path) -> None
         _dialogs.click_dialog_button(
             _FakeBridge(["blocked"]), "Symmetrical Triangles Only", backend=_ClickFails("DIALOG_NOT_FRONTMOST")
         )
-    assert "click_sent" not in caught.value.context
+    assert caught.value.code == "DIALOG_NOT_FRONTMOST"
+    assert caught.value.context["click_sent"] is False
 
     click_mod = _load_skill_script("click_dialog_button.py")
     with (
