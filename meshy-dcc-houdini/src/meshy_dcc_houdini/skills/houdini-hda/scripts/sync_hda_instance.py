@@ -8,8 +8,18 @@ from typing import Optional
 from _hda_common import validate_hda_path  # noqa: E402
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
 
+_LEFT_CURRENT = "The library stays installed and its definitions stay current; this call does not undo that."
 
-class _MissingLibraryDefinition(Exception):
+
+class _LibraryProblem(Exception):
+    """The requested library cannot be used for the node type."""
+
+
+class _UnreadableLibrary(_LibraryProblem):
+    """The library or one of its definitions could not be read."""
+
+
+class _MissingLibraryDefinition(_LibraryProblem):
     """The requested library has no definition for the node type."""
 
 
@@ -29,37 +39,70 @@ def _version_key(version: str) -> list:
     return key
 
 
-def _library_definitions(hou, file_path: str, node_type_name: str) -> Optional[list]:
-    """Return the definitions *file_path* has for *node_type_name*.
+def _read_library(hou, file_path: str) -> tuple:
+    try:
+        return tuple(hou.hda.definitionsInFile(file_path))
+    except Exception as exc:  # noqa: BLE001 - reported to the caller, never skipped
+        raise _UnreadableLibrary("could not read HDA library {!r}: {}".format(file_path, exc)) from exc
 
-    Return ``None`` when the library cannot be read, so the caller skips the
-    version check. Raise :class:`_MissingLibraryDefinition` when the library is
-    readable but has no definition for *node_type_name*: the caller asked for
-    this library, so that is an error, not something to skip.
+
+def _missing(file_path: str, category_name: str, node_type_name: str) -> _MissingLibraryDefinition:
+    return _MissingLibraryDefinition(
+        "library {!r} has no {} definition for node type {!r}".format(file_path, category_name, node_type_name)
+    )
+
+
+def _check_library_before_install(hou, file_path: str, node_type_name: str, category_name: str) -> None:
+    """Reject a library that cannot provide the node type without installing it.
+
+    SideFX documents ``HDADefinition.nodeTypeCategory()`` as safe on a definition
+    that is not installed, while ``nodeTypeName()`` raises hou.OperationFailed
+    for one. The category is always checked; the name only when every candidate
+    is already installed. Anything else is checked after the install.
     """
     try:
-        definitions = [d for d in hou.hda.definitionsInFile(file_path) if d.nodeTypeName() == node_type_name]
-    except Exception:  # noqa: BLE001 - an unreadable library must not mask the sync result
-        return None
+        candidates = [d for d in _read_library(hou, file_path) if d.nodeTypeCategory().name() == category_name]
+        if candidates and all(d.isInstalled() for d in candidates):
+            candidates = [d for d in candidates if d.nodeTypeName() == node_type_name]
+    except _LibraryProblem:
+        raise
+    except Exception as exc:  # noqa: BLE001 - reported to the caller, never skipped
+        raise _UnreadableLibrary("could not read HDA library {!r}: {}".format(file_path, exc)) from exc
+    if not candidates:
+        raise _missing(file_path, category_name, node_type_name)
+
+
+def _library_definitions(hou, file_path: str, node_type_name: str, category_name: str) -> list:
+    """Return the installed definitions *file_path* has for the node type.
+
+    ``nodeTypeName()`` is only called on installed definitions; one the install
+    left uninstalled cannot be the definition the instance binds to.
+    """
+    try:
+        definitions = [
+            d
+            for d in _read_library(hou, file_path)
+            if d.nodeTypeCategory().name() == category_name and d.isInstalled() and d.nodeTypeName() == node_type_name
+        ]
+    except _LibraryProblem:
+        raise
+    except Exception as exc:  # noqa: BLE001 - reported to the caller, never skipped
+        raise _UnreadableLibrary("could not read HDA library {!r}: {}".format(file_path, exc)) from exc
     if not definitions:
-        raise _MissingLibraryDefinition(
-            "library {!r} has no definition for node type {!r}".format(file_path, node_type_name)
-        )
+        raise _missing(file_path, category_name, node_type_name)
     return definitions
 
 
-def _library_definition_version(hou, file_path: str, node_type_name: str, node_category) -> Optional[str]:
-    """Return the version *file_path* provides for *node_type_name*.
+def _library_definition_version(hou, file_path: str, node_type_name: str, node_category) -> str:
+    """Return the version an installed *file_path* provides for the node type.
 
     A library usually holds one definition per operator but may hold several
     versions. Prefer the definition Houdini currently resolves the operator to
     when it comes from this library (after the forced install, that is the one
     ``matchCurrentDefinition`` binds to), then the preferred definition, then the
-    highest version. Returns ``None`` and raises like :func:`_library_definitions`.
+    highest version. Raises :class:`_LibraryProblem` subclasses.
     """
-    definitions = _library_definitions(hou, file_path, node_type_name)
-    if definitions is None:
-        return None
+    definitions = _library_definitions(hou, file_path, node_type_name, node_category.name())
     if len(definitions) == 1:
         return definitions[0].version()
 
@@ -81,6 +124,16 @@ def _library_definition_version(hou, file_path: str, node_type_name: str, node_c
         except Exception:  # noqa: BLE001
             continue
     return max(definitions, key=lambda d: _version_key(d.version())).version()
+
+
+def _library_error(exc: _LibraryProblem, *, installed: bool, **context) -> dict:
+    message = (
+        "Could not read the HDA library"
+        if isinstance(exc, _UnreadableLibrary)
+        else "HDA library does not define the node type"
+    )
+    note = _LEFT_CURRENT if installed else "Nothing was installed."
+    return skill_error(message, "{}. {}".format(str(exc).rstrip("."), note), **context)
 
 
 def sync_hda_instance(
@@ -112,29 +165,33 @@ def sync_hda_instance(
 
         target_version = None
         if path is not None:
+            library_context = {
+                "node_path": node.path(),
+                "node_type_name": node_type_name,
+                "library_path": str(path),
+                "from_version": from_version,
+            }
+            normalized = os.path.normcase(os.path.abspath(str(path)))
+            if normalized in {os.path.normcase(os.path.abspath(item)) for item in hou.hda.loadedFiles()}:
+                # Pick up changes saved to the file outside this session before
+                # checking what it defines.
+                hou.hda.reloadFile(str(path))
             try:
-                # Check before installing so a wrong library changes nothing.
-                _library_definitions(hou, str(path), node_type_name)
-                normalized = os.path.normcase(os.path.abspath(str(path)))
-                if normalized in {os.path.normcase(os.path.abspath(item)) for item in hou.hda.loadedFiles()}:
-                    # Pick up changes saved to the file outside this session.
-                    hou.hda.reloadFile(str(path))
-                # Houdini makes the most recently installed definition current,
-                # not the highest version, so installing or reloading a library
-                # that is already loaded can leave another definition current.
-                # force_use_assets=True makes this library's definitions current
-                # so matchCurrentDefinition() below binds to them.
-                hou.hda.installFile(str(path), force_use_assets=True)
+                # Check what can be checked before installing, so an unreadable
+                # or wrong library changes nothing.
+                _check_library_before_install(hou, str(path), node_type_name, node_type.category().name())
+            except _LibraryProblem as exc:
+                return _library_error(exc, installed=False, **library_context)
+            # Houdini makes the most recently installed definition current, not
+            # the highest version, so installing or reloading a library that is
+            # already loaded can leave another definition current.
+            # force_use_assets=True makes every definition in this library current
+            # so matchCurrentDefinition() below binds to them.
+            hou.hda.installFile(str(path), force_use_assets=True)
+            try:
                 target_version = _library_definition_version(hou, str(path), node_type_name, node_type.category())
-            except _MissingLibraryDefinition as exc:
-                return skill_error(
-                    "HDA library does not define the node type",
-                    str(exc),
-                    node_path=node.path(),
-                    node_type_name=node_type_name,
-                    library_path=str(path),
-                    from_version=from_version,
-                )
+            except _LibraryProblem as exc:
+                return _library_error(exc, installed=True, **library_context)
 
         if node_type.definition() is None:
             raise ValueError("Node is not a Houdini Digital Asset: {}".format(node_path))
@@ -165,8 +222,8 @@ def sync_hda_instance(
                 return skill_error(
                     "HDA instance was not upgraded to the target version",
                     "target version {!r} was not reached (the node type resolves to version {!r}; "
-                    "instance matches the current definition: {})".format(
-                        target_version, version, context["matched_current_definition"]
+                    "instance matches the current definition: {}). {}".format(
+                        target_version, version, context["matched_current_definition"], _LEFT_CURRENT
                     ),
                     **context,
                 )

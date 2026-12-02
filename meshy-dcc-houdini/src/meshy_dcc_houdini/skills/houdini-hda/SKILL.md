@@ -62,10 +62,15 @@ press button parms, and cook the node.
    run its native `SyncNodeVersion` handler. With `hda_file`, the library is
    reloaded if it is already loaded and then installed with
    `force_use_assets=True`, which makes **every** definition in that library
-   current, not only the instance's type. A library with no definition for the
-   instance's type is rejected before anything is installed. The call fails
-   instead of reporting success when the instance does not end up matching that
-   library's version.
+   current, not only the instance's type. Before installing, the call rejects a
+   library it cannot read and one with no definition in the instance's category
+   (SOP, Object and so on). Houdini reports a definition's node type name only
+   once it is installed, so for a library that is not loaded yet the type name
+   is checked after the install. When that check or the version readback fails,
+   the call returns an error, and the library stays installed with its
+   definitions current; the call does not undo that. It also fails instead of
+   reporting success when the instance does not end up matching that library's
+   version.
 6. Use `houdini-hda-automation` graph cooking tools when a reusable
    asset needs pipeline-level verification.
 
