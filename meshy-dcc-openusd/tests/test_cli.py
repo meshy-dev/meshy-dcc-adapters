@@ -1,4 +1,4 @@
-"""Tests for the dcc-mcp-openusd CLI and daemon integration."""
+"""Tests for the meshy-dcc-openusd CLI and daemon integration."""
 
 from __future__ import annotations
 
@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-import dcc_mcp_openusd.cli as cli
-from dcc_mcp_openusd.cli import _build_parser, _build_server, _run_daemon, main
-from dcc_mcp_openusd.server import DEFAULT_PORT
+import meshy_dcc_openusd.cli as cli
+from meshy_dcc_openusd.cli import _build_parser, _build_server, _run_daemon, main
+from meshy_dcc_openusd.server import DEFAULT_PORT
 
 
 def test_cli_parser_has_daemon_flags():
@@ -39,10 +39,9 @@ def test_cli_help_exits_zero():
     assert exc_info.value.code == 0
 
 
-def test_uvx_discoverable():
-    """dcc-mcp-openusd must be discoverable by uvx."""
-    # We don't actually launch uvx (it would start a long-lived server),
-    # just verify the package metadata declares the script entry point.
+def test_console_script_is_declared():
+    """The installed package declares the meshy-dcc-openusd console script."""
+    # Starting it would run a long-lived server; the metadata is enough.
     import sys
 
     if sys.version_info >= (3, 12):
@@ -60,8 +59,8 @@ def test_uvx_discoverable():
         eps = entry_points().get("console_scripts", [])  # type: ignore[attr-defined]
 
     script_names = {ep.name for ep in eps}
-    assert "dcc-mcp-openusd" in script_names, (
-        "Missing 'dcc-mcp-openusd' console_scripts entry point — uvx will not discover it"
+    assert "meshy-dcc-openusd" in script_names, (
+        "Missing 'meshy-dcc-openusd' console_scripts entry point"
     )
 
 
@@ -72,10 +71,10 @@ def test_default_port_is_known():
 
 def test_package_imports_without_pxr():
     """Package must import cleanly even without pxr at import time."""
-    import dcc_mcp_openusd
+    import meshy_dcc_openusd
 
-    assert dcc_mcp_openusd.__version__
-    assert dcc_mcp_openusd.SERVER_NAME == "dcc-mcp-openusd"
+    assert meshy_dcc_openusd.__version__
+    assert meshy_dcc_openusd.SERVER_NAME == "meshy-dcc-openusd"
 
 
 def test_cli_pidfile_flag_accepted():
@@ -160,7 +159,7 @@ def test_run_daemon_consumes_signal_flag(monkeypatch: pytest.MonkeyPatch):
 
     stop_calls: list[str] = []
 
-    monkeypatch.setattr("dcc_mcp_core.daemon_launch.Daemon", FakeDaemon)
+    monkeypatch.setattr("meshy_dcc_core.daemon_launch.Daemon", FakeDaemon)
     monkeypatch.setattr(cli, "_build_server", lambda args: FakeServer())
     monkeypatch.setattr(cli, "stop_server", lambda: stop_calls.append("stop"))
     monkeypatch.setattr(cli, "_install_signal_handlers", lambda: setattr(cli, "_signal_received", True))
@@ -205,8 +204,8 @@ def test_port_absent_delegates_resolution_to_core(monkeypatch: pytest.MonkeyPatc
 
 
 def test_cli_port_beats_env(monkeypatch: pytest.MonkeyPatch):
-    """CLI --port must take priority over DCC_MCP_OPENUSD_PORT env var."""
-    monkeypatch.setenv("DCC_MCP_OPENUSD_PORT", "9999")
+    """CLI --port must take priority over MESHY_DCC_OPENUSD_PORT env var."""
+    monkeypatch.setenv("MESHY_DCC_OPENUSD_PORT", "9999")
 
     captured: dict[str, object] = {}
 
@@ -224,7 +223,7 @@ def test_cli_port_beats_env(monkeypatch: pytest.MonkeyPatch):
 
 def test_env_port_resolution_is_delegated_to_core(monkeypatch: pytest.MonkeyPatch):
     """The adapter CLI must not duplicate core's environment precedence."""
-    monkeypatch.setenv("DCC_MCP_OPENUSD_PORT", "9999")
+    monkeypatch.setenv("MESHY_DCC_OPENUSD_PORT", "9999")
 
     captured: dict[str, object] = {}
 

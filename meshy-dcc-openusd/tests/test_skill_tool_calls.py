@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 def _load_script(relative_path: str):
-    path = Path(__file__).parents[1] / "src" / "dcc_mcp_openusd" / "skills" / relative_path
+    path = Path(__file__).parents[1] / "src" / "meshy_dcc_openusd" / "skills" / relative_path
     spec = importlib.util.spec_from_file_location("openusd_test_tool", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -30,7 +30,7 @@ def test_create_project_tool_accepts_schema_arguments(tmp_path: Path) -> None:
 
 
 def test_all_tool_entry_points_return_result_envelopes() -> None:
-    scripts = Path(__file__).parents[1] / "src" / "dcc_mcp_openusd" / "skills"
+    scripts = Path(__file__).parents[1] / "src" / "meshy_dcc_openusd" / "skills"
 
     for path in scripts.glob("*/scripts/*.py"):
         relative_path = path.relative_to(scripts).as_posix()

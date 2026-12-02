@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from dcc_mcp_openusd.runtime import (
+from meshy_dcc_openusd.runtime import (
     RuntimeInfo,
     detect_runtime,
     find_unresolved_references,
@@ -41,7 +41,7 @@ def runtime_mode(request, monkeypatch):
     mode = request.param
     if mode == "pxr" and not REAL_HAS_PXR:
         pytest.skip("pxr runtime requested but usd-core is not installed")  # noqa: B028
-    monkeypatch.setattr("dcc_mcp_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=mode == "pxr"))
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=mode == "pxr"))
     return mode
 
 
@@ -395,7 +395,7 @@ def test_commented_out_reference_is_not_rewritten(runtime_mode, tmp_path, librar
 
 def test_binary_layer_without_pxr_is_not_reported_clean(tmp_path, monkeypatch):
     """A binary layer the collector cannot read must not look like a clean stage."""
-    monkeypatch.setattr("dcc_mcp_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
     stage = binary_stage(tmp_path)
 
     result = fix_reference_path(str(stage))
@@ -407,7 +407,7 @@ def test_binary_layer_without_pxr_is_not_reported_clean(tmp_path, monkeypatch):
 
 def test_binary_layer_is_still_rejected_when_apply_is_requested(tmp_path, monkeypatch):
     """The same refusal holds for apply=true, not just a dry run."""
-    monkeypatch.setattr("dcc_mcp_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
     stage = binary_stage(tmp_path)
 
     result = fix_reference_path(str(stage), apply=True)

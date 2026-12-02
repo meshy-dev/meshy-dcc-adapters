@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 import yaml
-from dcc_mcp_core import parse_skill_md
+from meshy_dcc_core import parse_skill_md
 
-SKILLS = Path(__file__).parents[1] / "src" / "dcc_mcp_openusd" / "skills"
+SKILLS = Path(__file__).parents[1] / "src" / "meshy_dcc_openusd" / "skills"
 
 
 @pytest.mark.parametrize("skill_dir", sorted(SKILLS.glob("openusd-*")), ids=lambda path: path.name)

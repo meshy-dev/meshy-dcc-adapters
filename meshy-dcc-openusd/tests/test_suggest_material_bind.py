@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from dcc_mcp_openusd.runtime import RuntimeInfo, detect_runtime, suggest_material_bind, validate_stage
+from meshy_dcc_openusd.runtime import RuntimeInfo, detect_runtime, suggest_material_bind, validate_stage
 from tests.conftest import binary_stage, headerless_stage  # noqa: F401  (shared stage builders)
 
 REAL_HAS_PXR = detect_runtime().has_pxr
@@ -29,7 +29,7 @@ def runtime_mode(request, monkeypatch):
     mode = request.param
     if mode == "pxr" and not REAL_HAS_PXR:
         pytest.skip("pxr runtime requested but usd-core is not installed")  # noqa: B028
-    monkeypatch.setattr("dcc_mcp_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=mode == "pxr"))
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=mode == "pxr"))
     return mode
 
 
@@ -174,7 +174,7 @@ def test_suggestions_are_identical_across_runtimes():
     if not REAL_HAS_PXR:
         pytest.skip("runtime parity requires usd-core; the test-openusd CI job provides it")  # noqa: B028
 
-    import dcc_mcp_openusd.runtime as runtime_module
+    import meshy_dcc_openusd.runtime as runtime_module
 
     original = runtime_module._RUNTIME_INFO
     try:
@@ -238,7 +238,7 @@ def test_unmatched_filter_warns_while_other_issues_exist(tmp_path):
 
     def load(relative):
         spec = importlib.util.spec_from_file_location(
-            "smb", Path(__file__).parents[1] / "src" / "dcc_mcp_openusd" / "skills" / relative
+            "smb", Path(__file__).parents[1] / "src" / "meshy_dcc_openusd" / "skills" / relative
         )
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -290,7 +290,7 @@ def test_apply_requires_both_sides(runtime_mode, stage):
 
 def test_apply_without_pxr_fails_explicitly(stage, monkeypatch, tmp_path):
     """Without pxr the binding cannot be written, so the call fails."""
-    monkeypatch.setattr("dcc_mcp_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
     result = suggest_material_bind(
         str(stage),
         prim_path="/World/Prop",
@@ -328,7 +328,7 @@ def test_apply_writes_a_binding_that_validate_stage_accepts(stage):
 
 def test_binary_layer_without_pxr_yields_no_false_clean_suggestions(tmp_path, monkeypatch):
     """A binary layer the collector cannot read must not read as 'nothing to bind'."""
-    monkeypatch.setattr("dcc_mcp_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
     stage = binary_stage(tmp_path)
 
     result = suggest_material_bind(str(stage))

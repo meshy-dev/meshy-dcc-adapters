@@ -10,7 +10,7 @@ from pxr import Sdf, Usd, UsdShade
 
 def test_material_binding_golden_path(tmp_path):
     """Create Material → Preview Surface → bind → pxr verify material binding relationship."""
-    from dcc_mcp_openusd.runtime import create_stage
+    from meshy_dcc_openusd.runtime import create_stage
 
     stage_file = tmp_path / "scene.usda"
     create_stage(str(stage_file), name="material_test")

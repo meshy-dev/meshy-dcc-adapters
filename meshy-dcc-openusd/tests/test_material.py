@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from dcc_mcp_openusd.runtime import detect_runtime
+from meshy_dcc_openusd.runtime import detect_runtime
 
 _HAS_PXR = detect_runtime().has_pxr
 
@@ -12,7 +12,7 @@ class TestMaterialPxrMissing:
     """All material tools fail fast when pxr is not available."""
 
     def test_create_material_fails_without_pxr(self, tmp_path):
-        from dcc_mcp_openusd.runtime import OpenUsdError, create_material
+        from meshy_dcc_openusd.runtime import OpenUsdError, create_material
 
         stage = tmp_path / "scene.usda"
         stage.write_text("#usda 1.0\n", encoding="utf-8")
@@ -20,7 +20,7 @@ class TestMaterialPxrMissing:
             create_material(str(stage), "/World/Mat")
 
     def test_create_preview_surface_fails_without_pxr(self, tmp_path):
-        from dcc_mcp_openusd.runtime import OpenUsdError, create_preview_surface
+        from meshy_dcc_openusd.runtime import OpenUsdError, create_preview_surface
 
         stage = tmp_path / "scene.usda"
         stage.write_text("#usda 1.0\n", encoding="utf-8")
@@ -28,7 +28,7 @@ class TestMaterialPxrMissing:
             create_preview_surface(str(stage), "/World/Mat")
 
     def test_bind_material_fails_without_pxr(self, tmp_path):
-        from dcc_mcp_openusd.runtime import OpenUsdError, bind_material
+        from meshy_dcc_openusd.runtime import OpenUsdError, bind_material
 
         stage = tmp_path / "scene.usda"
         stage.write_text("#usda 1.0\n", encoding="utf-8")
@@ -41,7 +41,7 @@ class TestMaterialPxrAvailable:
     """Material tools use the pxr runtime when present."""
 
     def test_create_material_creates_prim(self, tmp_path):
-        from dcc_mcp_openusd.runtime import create_material, create_stage
+        from meshy_dcc_openusd.runtime import create_material, create_stage
 
         stage_file = str(tmp_path / "scene.usda")
         create_stage(stage_file)
@@ -50,7 +50,7 @@ class TestMaterialPxrAvailable:
         assert result["runtime"] == "pxr"
 
     def test_preview_surface_and_bind(self, tmp_path):
-        from dcc_mcp_openusd.runtime import (
+        from meshy_dcc_openusd.runtime import (
             bind_material,
             create_material,
             create_preview_surface,

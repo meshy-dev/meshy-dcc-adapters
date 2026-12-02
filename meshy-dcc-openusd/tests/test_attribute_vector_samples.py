@@ -9,7 +9,7 @@ import pytest
 pytest.importorskip("pxr")
 from pxr import Gf, Sdf, Usd  # noqa: E402
 
-from dcc_mcp_openusd.runtime import OpenUsdError, author_attribute_samples, create_stage, define_prim  # noqa: E402
+from meshy_dcc_openusd.runtime import OpenUsdError, author_attribute_samples, create_stage, define_prim  # noqa: E402
 
 
 @pytest.mark.parametrize(

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from dcc_mcp_openusd.runtime import detect_runtime
+from meshy_dcc_openusd.runtime import detect_runtime
 
 _HAS_PXR = detect_runtime().has_pxr
 
@@ -17,25 +17,25 @@ class TestCompositionPxrMissing:
         return str(stage)
 
     def test_add_sublayer_fails_without_pxr(self, tmp_path):
-        from dcc_mcp_openusd.runtime import OpenUsdError, add_sublayer
+        from meshy_dcc_openusd.runtime import OpenUsdError, add_sublayer
 
         with pytest.raises(OpenUsdError, match="pxr runtime"):
             add_sublayer(self._make_stage(tmp_path), "props.usda")
 
     def test_add_payload_fails_without_pxr(self, tmp_path):
-        from dcc_mcp_openusd.runtime import OpenUsdError, add_payload
+        from meshy_dcc_openusd.runtime import OpenUsdError, add_payload
 
         with pytest.raises(OpenUsdError, match="pxr runtime"):
             add_payload(self._make_stage(tmp_path), "/World/Payload", "asset.usda")
 
     def test_add_variant_set_fails_without_pxr(self, tmp_path):
-        from dcc_mcp_openusd.runtime import OpenUsdError, add_variant_set
+        from meshy_dcc_openusd.runtime import OpenUsdError, add_variant_set
 
         with pytest.raises(OpenUsdError, match="pxr runtime"):
             add_variant_set(self._make_stage(tmp_path), "/World/X", "lod")
 
     def test_set_variant_selection_fails_without_pxr(self, tmp_path):
-        from dcc_mcp_openusd.runtime import OpenUsdError, set_variant_selection
+        from meshy_dcc_openusd.runtime import OpenUsdError, set_variant_selection
 
         with pytest.raises(OpenUsdError, match="pxr runtime"):
             set_variant_selection(self._make_stage(tmp_path), "/World/X", "lod", "high")
@@ -46,7 +46,7 @@ class TestCompositionPxrAvailable:
     """Composition tools succeed when pxr is present."""
 
     def test_add_sublayer(self, tmp_path):
-        from dcc_mcp_openusd.runtime import add_sublayer, create_stage
+        from meshy_dcc_openusd.runtime import add_sublayer, create_stage
 
         stage_file = str(tmp_path / "scene.usda")
         sub = tmp_path / "props.usda"
@@ -57,7 +57,7 @@ class TestCompositionPxrAvailable:
         assert result["runtime"] == "pxr"
 
     def test_add_payload(self, tmp_path):
-        from dcc_mcp_openusd.runtime import add_payload, create_stage
+        from meshy_dcc_openusd.runtime import add_payload, create_stage
 
         stage_file = str(tmp_path / "scene.usda")
         asset = tmp_path / "asset.usda"
@@ -68,7 +68,7 @@ class TestCompositionPxrAvailable:
         assert result["runtime"] == "pxr"
 
     def test_variant_set_and_selection(self, tmp_path):
-        from dcc_mcp_openusd.runtime import (
+        from meshy_dcc_openusd.runtime import (
             add_variant_set,
             create_stage,
             define_xform,

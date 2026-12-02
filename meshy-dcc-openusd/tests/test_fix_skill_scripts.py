@@ -14,9 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from dcc_mcp_openusd.runtime import RuntimeInfo
+from meshy_dcc_openusd.runtime import RuntimeInfo
 
-SCRIPTS = Path(__file__).parents[1] / "src" / "dcc_mcp_openusd" / "skills"
+SCRIPTS = Path(__file__).parents[1] / "src" / "meshy_dcc_openusd" / "skills"
 DATA_DIR = Path(__file__).parent / "data" / "usd"
 
 ASSET_TEMPLATE = '#usda 1.0\n(\n    defaultPrim = "Prop"\n)\n\ndef Mesh "Prop"\n{\n}\n'
@@ -34,7 +34,7 @@ def _load_script(relative_path: str):
 @pytest.fixture(autouse=True)
 def text_runtime(monkeypatch):
     """Fix skills must work without pxr, so pin the offline runtime."""
-    monkeypatch.setattr("dcc_mcp_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
 
 
 # ── fix_reference_path script ──────────────────────────────────────────────

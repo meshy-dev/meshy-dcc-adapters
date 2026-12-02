@@ -5,7 +5,7 @@ import pytest
 pytest.importorskip("pxr")
 from pxr import Usd, UsdGeom  # noqa: E402
 
-from dcc_mcp_openusd.runtime import create_camera, create_stage  # noqa: E402
+from meshy_dcc_openusd.runtime import create_camera, create_stage  # noqa: E402
 
 
 @pytest.mark.parametrize("meters_per_unit", [1.0, 0.01, 0.001])

@@ -6,7 +6,7 @@ import zipfile
 
 import pytest
 
-from dcc_mcp_openusd.runtime import OpenUsdError, package_usdz, validate_stage
+from meshy_dcc_openusd.runtime import OpenUsdError, package_usdz, validate_stage
 
 pxr = pytest.importorskip("pxr")
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdVol  # noqa: E402

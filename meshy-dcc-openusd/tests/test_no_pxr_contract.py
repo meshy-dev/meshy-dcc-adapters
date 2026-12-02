@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from dcc_mcp_openusd.runtime import (
+from meshy_dcc_openusd.runtime import (
     OpenUsdError,
     RuntimeInfo,
     create_stage,
@@ -21,7 +21,7 @@ from dcc_mcp_openusd.runtime import (
 @pytest.fixture
 def force_no_pxr(monkeypatch):
     """Force detect_runtime() to report has_pxr=False."""
-    monkeypatch.setattr("dcc_mcp_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
 
 
 def test_require_pxr_raises_clean_error(force_no_pxr):

@@ -1,10 +1,10 @@
-# Install dcc-mcp-openusd
+# Install meshy-dcc-openusd
 
 ## Requirements
 
 - Python 3.9 or newer.
-- DCC-MCP Core 0.19.45 or newer.
-- A wheel for `dcc-mcp-openusd` from PyPI or a trusted release/build source.
+- Meshy DCC Core 0.2.x (`meshy-dcc-core>=0.2.0,<0.3.0`).
+- A wheel for `meshy-dcc-openusd` from PyPI or a trusted release/build source.
 - Optional `usd-core` 24.11 or newer, below 27, for full Pixar `pxr` capabilities.
 
 The base wheel is directly usable in **text-fallback** mode for bounded USDA
@@ -31,10 +31,10 @@ exact published version and verify its release/PyPI SHA-256 before installing
 the downloaded file:
 
 ```text
-python -m pip download --only-binary=:all: --no-deps "dcc-mcp-openusd==<version>" --dest wheels
-python -m pip install wheels/dcc_mcp_openusd-<version>-py3-none-any.whl
-dcc-mcp-openusd doctor --json
-dcc-mcp-openusd verify --json
+python -m pip download --only-binary=:all: --no-deps "meshy-dcc-openusd==<version>" --dest wheels
+python -m pip install wheels/meshy_dcc_openusd-<version>-py3-none-any.whl
+meshy-dcc-openusd doctor --json
+meshy-dcc-openusd verify --json
 ```
 
 Replace `<version>` with an actual published version; agents must not infer a
@@ -42,14 +42,8 @@ future URL or checksum. To enable the complete pxr capability tier, install the
 matching wheel with the OpenUSD extra:
 
 ```text
-python -m pip install --only-binary=:all: "dcc-mcp-openusd[openusd]==<version>"
-dcc-mcp-openusd verify --json
-```
-
-The intended catalog instructions URL is:
-
-```text
-https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-openusd/main/install.md
+python -m pip install --only-binary=:all: "meshy-dcc-openusd[openusd]==<version>"
+meshy-dcc-openusd verify --json
 ```
 
 Exit codes are stable:
@@ -66,25 +60,25 @@ Exit codes are stable:
 2. Install the exact adapter wheel as shown above. The base wheel enables
    text-fallback; add `[openusd]` only when full pxr behavior is required, and
    `[timeline]` when the OTIO interop skill (`openusd-timeline`) is needed.
-3. Run `dcc-mcp-openusd doctor --json` to inspect the detected mode, package
+3. Run `meshy-dcc-openusd doctor --json` to inspect the detected mode, package
    versions, capabilities, network configuration, and daemon plan.
-4. Run `dcc-mcp-openusd verify --json`. Verification creates and reopens a
+4. Run `meshy-dcc-openusd verify --json`. Verification creates and reopens a
    temporary stage through the detected mode, then removes the temporary files.
 5. Start the foreground standalone service:
 
    ```text
-   dcc-mcp-openusd
+   meshy-dcc-openusd
    ```
 
 The server binds to loopback on an OS-assigned port unless configured
 otherwise. It has no external OpenUSD API endpoint or authentication token.
-Discover the active endpoint through `dcc-mcp-cli list`.
+Discover the active endpoint through `meshy-dcc list`.
 
 ## Verify
 
 ```text
-dcc-mcp-openusd doctor --json
-dcc-mcp-openusd verify --json
+meshy-dcc-openusd doctor --json
+meshy-dcc-openusd verify --json
 ```
 
 The JSON report includes:
@@ -105,10 +99,10 @@ Prefer an explicit, operator-owned pidfile rather than the temporary default:
 
 ```text
 # Linux and macOS
-dcc-mcp-openusd --daemon --pidfile <absolute-pidfile>
+meshy-dcc-openusd --daemon --pidfile <absolute-pidfile>
 
 # Windows: use the module entry so Core can safely respawn Python
-python -m dcc_mcp_openusd --daemon --pidfile <absolute-pidfile>
+python -m meshy_dcc_openusd --daemon --pidfile <absolute-pidfile>
 ```
 
 The Core daemon writes the PID after detaching. On POSIX it removes the pidfile
@@ -118,15 +112,15 @@ itself because a stale PID may have been reused.
 ### Safe stop on Linux and macOS
 
 Read the exact pidfile, verify that the live process belongs to the expected
-user and its command line contains `dcc-mcp-openusd`, then send SIGTERM:
+user and its command line contains `meshy-dcc-openusd`, then send SIGTERM:
 
 ```bash
-pidfile="$HOME/.dcc-mcp/run/openusd.pid"
+pidfile="$HOME/.meshy-dcc/run/openusd.pid"
 pid="$(cat "$pidfile")"
 command="$(ps -p "$pid" -o command=)"
 owner="$(ps -p "$pid" -o user= | tr -d ' ')"
 case "$owner:$command" in
-  "$(id -un)":*dcc-mcp-openusd*) kill -TERM "$pid" ;;
+  "$(id -un)":*meshy-dcc-openusd*) kill -TERM "$pid" ;;
   *) echo "PID identity mismatch; refusing to stop" >&2; exit 1 ;;
 esac
 ```
@@ -138,15 +132,15 @@ that the recorded PID is no longer running.
 ### Safe stop on Windows
 
 Windows detached processes do not have POSIX SIGTERM semantics. Start them
-through `python -m dcc_mcp_openusd` as shown above. Verify the
+through `python -m meshy_dcc_openusd` as shown above. Verify the
 exact PID and command line, terminate that one process without `-Force`, wait
 for exit, then remove a same-PID stale pidfile if Core could not clean it:
 
 ```powershell
-$pidFile = "$env:LOCALAPPDATA\dcc-mcp\openusd.pid"
+$pidFile = "$env:LOCALAPPDATA\meshy-dcc\openusd.pid"
 $daemonPid = [int](Get-Content -Raw -LiteralPath $pidFile)
 $process = Get-CimInstance Win32_Process -Filter "ProcessId=$daemonPid"
-if (-not $process -or $process.CommandLine -notmatch 'dcc[-_]mcp[-_]openusd') {
+if (-not $process -or $process.CommandLine -notmatch 'meshy[-_]dcc[-_]openusd') {
     throw 'PID identity mismatch; refusing to stop'
 }
 Stop-Process -Id $daemonPid
@@ -169,7 +163,7 @@ adapter thread, pump, or job registry beyond Core's existing runtime.
 3. Upgrade the wheel file:
 
    ```text
-   python -m pip install --upgrade <verified-dcc-mcp-openusd-wheel>
+   python -m pip install --upgrade <verified-meshy-dcc-openusd-wheel>
    ```
 
 4. Reinstall the matching `[openusd]` extra if full pxr capability is needed.
@@ -185,7 +179,7 @@ with the operator's normal pip cache policy.
 Stop the foreground or daemon service first, then uninstall the wheel:
 
 ```text
-python -m pip uninstall dcc-mcp-openusd
+python -m pip uninstall meshy-dcc-openusd
 ```
 
 This does not remove user USD projects or pip's shared cache. If a stale
@@ -196,7 +190,7 @@ not an active OpenUSD service.
 
 ### `core_version_below_floor` / exit 10
 
-Upgrade DCC-MCP Core to at least 0.19.45 in the same Python environment.
+Install a Meshy DCC Core 0.2.x wheel in the same Python environment.
 
 ### `pxr_version_below_floor` / exit 10
 
@@ -214,7 +208,7 @@ light/camera, animation, or composition tools are required, and the
 
 The detected mode could not create and reopen a temporary stage. Check wheel
 compatibility, filesystem temporary-directory access, and native pxr library
-loading, then rerun `dcc-mcp-openusd verify --json`.
+loading, then rerun `meshy-dcc-openusd verify --json`.
 
 ### `invalid_port` or `invalid_gateway_port` / exit 10
 
@@ -222,8 +216,8 @@ Use `0` for OS assignment or a value from 1 through 65535.
 
 ### Service is not discovered
 
-Doctor does not start the server. Start `dcc-mcp-openusd`, then use
-`dcc-mcp-cli list`. The adapter uses a local standalone MCP endpoint and has no
+Doctor does not start the server. Start `meshy-dcc-openusd`, then use
+`meshy-dcc list`. The adapter uses a local standalone MCP endpoint and has no
 remote OpenUSD authentication/configuration step.
 
 ### Pidfile exists but the service does not

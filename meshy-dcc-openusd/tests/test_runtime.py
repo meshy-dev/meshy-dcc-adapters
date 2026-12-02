@@ -4,7 +4,7 @@ import zipfile
 
 import pytest
 
-from dcc_mcp_openusd.runtime import (
+from meshy_dcc_openusd.runtime import (
     OpenUsdError,
     _build_nested_block,
     _insert_into_usda,
@@ -321,9 +321,9 @@ def test_set_xform_ops_none_present_raises(tmp_path):
 
 def _force_text_fallback(monkeypatch):
     """Force detect_runtime() to report has_pxr=False."""
-    from dcc_mcp_openusd.runtime import RuntimeInfo
+    from meshy_dcc_openusd.runtime import RuntimeInfo
 
-    monkeypatch.setattr("dcc_mcp_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
 
 
 def test_set_stage_metadata_meters_per_unit_regex_fix(tmp_path, monkeypatch):
@@ -492,9 +492,9 @@ def test_set_stage_metadata_no_duplicate_header_all_fields(tmp_path, monkeypatch
 
 
 def test_fallback_packaging_does_not_claim_dependency_completeness(tmp_path, monkeypatch):
-    from dcc_mcp_openusd.runtime import RuntimeInfo
+    from meshy_dcc_openusd.runtime import RuntimeInfo
 
-    monkeypatch.setattr("dcc_mcp_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
     path = tmp_path / "scene.usda"
     create_stage(str(path))
     result = package_usdz(str(path), str(tmp_path / "scene.usdz"))

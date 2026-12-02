@@ -7,8 +7,8 @@ import pytest
 otio = pytest.importorskip("opentimelineio")
 from opentimelineio.opentime import RationalTime, TimeRange  # noqa: E402
 
-from dcc_mcp_openusd.runtime import create_stage, define_xform, set_time_codes  # noqa: E402
-from dcc_mcp_openusd.timeline import export_timeline, import_timeline, verify_timeline_parity  # noqa: E402
+from meshy_dcc_openusd.runtime import create_stage, define_xform, set_time_codes  # noqa: E402
+from meshy_dcc_openusd.timeline import export_timeline, import_timeline, verify_timeline_parity  # noqa: E402
 
 
 def _shot_timeline() -> "otio.schema.Timeline":

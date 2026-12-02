@@ -1,108 +1,37 @@
-# dcc-mcp-openusd
-
-<p align="center">
-  <img src="docs/assets/dcc-mcp-openusd.svg" alt="DCC-MCP · OPENUSD" width="600">
-</p>
-
-## Scene gallery · 场景展示
-
-Real renders of USD-authored scenes, from a stylized assembly study to an
-architectural greenhouse. OpenUSD stores and composes the scene; Blender
-imports it and produces the Cycles render.
-
-| Garden Light · architectural study / 写实温室 | Seedlight · stylized assembly / 风格化装配 |
-| --- | --- |
-| ![Garden Light greenhouse with glass, brickwork and original procedural plants](docs/assets/gallery/garden-light.png) | ![Seedlight three-bay conservatory with amber foliage](docs/assets/gallery/seedlight-amber.png) |
-| An approved still with typed UV/texture authoring and CC0 surface/environment assets. | The original modular study: native instances, relative references, a payload and foliage variants. |
-
-Authoring combines typed DCC-MCP calls with explicit native `pxr` steps;
-Blender supplies rendering and final look development. These stills do not
-claim that every Blender shader node round-trips through USD.
-[What was tested, runtime boundaries and image credits](docs/gallery.md).
-
-两图均为真实 USD 场景的 Blender/Cycles 渲染：左为已认可的写实温室单帧，右为
-早期 Seedlight 三联温室技术样例。OpenUSD 负责存储、组合与互换，Blender 负责
-渲染及最终材质调整；原生 pxr 补足步骤不冒称 typed 接口能力。毛发、粒子、体积和
-动力学已有小型数据验证，尚未作为动态渲染作品展示。图片来源与独立于代码许可的
-[媒体权利说明](docs/gallery.md#artwork-rights)见详情。
-
-<!-- dcc-mcp-coverage-pointer:start -->
-<!-- Generated from dcc-mcp-catalog.yml by scripts/generate_adapter_pointer.py in dcc-mcp/dcc-mcp-core. Do not edit by hand. -->
-## Part of the DCC-MCP host matrix
-
-**dcc-mcp-openusd** — OpenUSD adapter and skills for DCC-MCP.
-
-It is one of **47 host adapters** in the DCC-MCP catalog. Every adapter speaks the same
-MCP protocol and builds on the same core runtime contract; each one exposes the tools
-its own host needs on top of that.
-
-- [All host adapters and install metadata](https://dcc-mcp.github.io/ecosystem)
-- [Host matrix on the core README](https://github.com/dcc-mcp/dcc-mcp-core#readme)
-- [Showcase](https://dcc-mcp.github.io/showcase)
-
-This block is generated from the catalog entry in
-[`dcc-mcp-catalog.yml`](https://github.com/dcc-mcp/dcc-mcp-core/blob/main/dcc-mcp-catalog.yml).
-Re-run the generator after changing the catalog.
-<!-- dcc-mcp-coverage-pointer:end -->
+# meshy-dcc-openusd
 
 ## Agent workflow
 
-AI agents should use the shared gateway through `dcc-mcp-cli`; IDE users may
+AI agents should use the shared gateway through `meshy-dcc`; IDE users may
 continue to use the MCP endpoint. Prefer typed skills and tools over raw scripts.
 
-### Install or update the CLI
-
-`dcc-mcp-cli` is the preferred control path for every shell-capable agent. If
-it is missing, ask the user before installing the latest official release:
-
 ```bash
-# Linux/macOS
-curl -fsSL https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-core/main/scripts/install-cli.sh | sh
-
-# Windows PowerShell
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-core/main/scripts/install-cli.ps1 | iex"
-```
-
-Keep an official build current through the release manifest:
-
-```bash
-dcc-mcp-cli update check
-dcc-mcp-cli update apply
-```
-
-`update apply` downloads and stages the latest CLI for the next launch. It
-does not update a running `dcc-mcp-server`; update that server in its own
-environment.
-
-```bash
-dcc-mcp-cli dcc-types
-dcc-mcp-cli list
-dcc-mcp-cli search --query "<task>" --dcc-type openusd
-dcc-mcp-cli describe <tool-slug>
-dcc-mcp-cli call <tool-slug> --json '{"key":"value"}'
+meshy-dcc dcc-types
+meshy-dcc list
+meshy-dcc search --query "<task>" --dcc-type openusd
+meshy-dcc describe <tool-slug>
+meshy-dcc call <tool-slug> --json '{"key":"value"}'
 ```
 
 `dcc-types` reports release-catalog support; `list` reports live sessions. If a
-tool belongs to an inactive progressive skill, call `dcc-mcp-cli load-skill <skill-name> --dcc-type openusd` before retrying. For post-task improvement,
-attach a stable session id with `--meta-json`, query `dcc-mcp-cli stats --range 24h --session-id <task-id>`, then pass the bounded evidence to the
-`review_skill_improvement` prompt from `dcc-mcp-skills-creator`.
+tool belongs to an inactive progressive skill, call `meshy-dcc load-skill <skill-name> --dcc-type openusd` before retrying. 
 
 
-OpenUSD adapter and skills for the DCC Model Context Protocol ecosystem.
+The Meshy DCC Core adapter for OpenUSD.
 
-`dcc-mcp-openusd` runs a headless OpenUSD-oriented MCP server that can create
+`meshy-dcc-openusd` runs a headless OpenUSD-oriented MCP server that can create
 portable USD project folders, author simple stages, add references, validate
 stages, and package USDZ-like archives. It is designed to plug into the
-`dcc-mcp-core` gateway and skills-first workflow.
+`meshy-dcc-core` gateway and skills-first workflow.
 
 ## Install
 
 Follow the [wheel-first installation and lifecycle guide](install.md). The
-adapter requires `dcc-mcp-core>=0.19.45`. After installing a trusted wheel, run:
+adapter requires `meshy-dcc-core>=0.2.0,<0.3.0`. After installing a trusted wheel, run:
 
 ```bash
-dcc-mcp-openusd doctor --json
-dcc-mcp-openusd verify --json
+meshy-dcc-openusd doctor --json
+meshy-dcc-openusd verify --json
 ```
 
 The base install operates in **text-fallback mode**: it reads and writes USDA
@@ -113,13 +42,13 @@ are unavailable.
 For full OpenUSD runtime behavior, install the optional Pixar USD bindings:
 
 ```bash
-python -m pip install --only-binary=:all: "dcc-mcp-openusd[openusd]"
+python -m pip install --only-binary=:all: "meshy-dcc-openusd[openusd]"
 ```
 
 Timeline interop (`openusd-timeline`) additionally needs OpenTimelineIO:
 
 ```bash
-python -m pip install "dcc-mcp-openusd[timeline]"
+python -m pip install "meshy-dcc-openusd[timeline]"
 ```
 
 The `[openusd]` extra pulls in `usd-core>=24.11` (the Pixar open-source USD
@@ -130,7 +59,7 @@ and composition-arc operations go through the native USD runtime.
 ### Runtime mode detection
 
 ```python
-from dcc_mcp_openusd.runtime import detect_runtime
+from meshy_dcc_openusd.runtime import detect_runtime
 
 runtime = detect_runtime()
 print(runtime.has_pxr)  # True when pxr is installed
@@ -174,7 +103,7 @@ silently downgrades a failed native package to a root-only ZIP. Its result inclu
 `dependency_check`, `complete`, and `unresolved_assets`; text-fallback reports
 `complete: null` and `dependency_check: "unavailable"`. See the
 [validation and packaging boundaries (English / 中文)](docs/native-validation.md).
-The registry is `dcc_mcp_openusd.runtime.VALIDATION_RULES`.
+The registry is `meshy_dcc_openusd.runtime.VALIDATION_RULES`.
 
 The result is a `ValidationResult`
 (`{success, message, stage_file, issues, summary, next_steps}`): `summary` counts
@@ -186,8 +115,8 @@ whose `location` is a discriminated object —
 tell a prim path from a layer or a line number by reading `kind` instead of
 re-parsing brackets. `strict_promoted` marks issues that only became errors
 because the run was strict. See
-`dcc_mcp_openusd.validation` for the schema and
-[`openusd-validate/SKILL.md`](src/dcc_mcp_openusd/skills/openusd-validate/SKILL.md)
+`meshy_dcc_openusd.validation` for the schema and
+[`openusd-validate/SKILL.md`](src/meshy_dcc_openusd/skills/openusd-validate/SKILL.md)
 for the agent-facing contract.
 
 Issues point at the skill that can fix them: `UNRESOLVED_REFERENCE` suggests
@@ -212,11 +141,11 @@ packaging, and renderer boundaries.
 ## Run
 
 ```bash
-dcc-mcp-openusd
+meshy-dcc-openusd
 ```
 
 The instance uses an OS-assigned direct port. Connect through the stable local
-gateway, or discover the exact direct URL with `dcc-mcp-cli list`.
+gateway, or discover the exact direct URL with `meshy-dcc list`.
 
 Daemon startup, explicit pidfiles, identity-verified platform-specific stop,
 upgrade, and uninstall are documented in [install.md](install.md). Doctor and
@@ -237,7 +166,7 @@ The package ships eight bundled skills:
 | `openusd-composition` | Add sublayers, payloads, variant sets, and variant selections for multi-layer scenes. |
 | `openusd-timeline` | Import an OpenTimelineIO timeline into the stage time axis, export a stage back to OTIO, and assert round-trip parity. |
 
-Agents should follow the normal DCC-MCP flow:
+Agents should follow the normal Meshy DCC flow:
 
 1. `search_skills(query="openusd stage")`
 2. `load_skill("openusd-stage")`
@@ -248,7 +177,7 @@ Agents should follow the normal DCC-MCP flow:
 ## Scope
 
 This repository is intentionally an adapter/domain-skill package, not a new
-core USD engine. `dcc-mcp-core` remains the shared transport, gateway,
+core USD engine. `meshy-dcc-core` remains the shared transport, gateway,
 validation, telemetry, and skill-loading foundation. This package owns
 OpenUSD-specific project semantics, stage authoring tools, validation policy,
 and packaging workflows.
@@ -266,12 +195,3 @@ pytest tests/e2e/ -v
 ruff check src tests tools
 python -m build
 ```
-
-The CI matrix enforces both modes:
-- **`test-minimal`** — no pxr, runs unit tests + contract test (text-fallback baseline)
-- **`test-openusd`** — with pxr, runs the e2e golden-path suite
-
-## Release
-
-The repository uses `release-please`; PyPI publishing is wired through the
-`pypi` GitHub environment.

@@ -10,7 +10,7 @@ from pxr import Gf, Usd, UsdGeom
 
 def test_xform_animation_golden_path(tmp_path):
     """Write time samples → pxr verify sample times and values."""
-    from dcc_mcp_openusd.runtime import create_stage, define_xform
+    from meshy_dcc_openusd.runtime import create_stage, define_xform
 
     stage_file = tmp_path / "scene.usda"
     create_stage(str(stage_file), name="animation_test")

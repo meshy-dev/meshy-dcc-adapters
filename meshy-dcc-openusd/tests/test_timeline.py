@@ -13,9 +13,9 @@ from pathlib import Path
 
 import pytest
 
-import dcc_mcp_openusd.runtime as runtime_module
-import dcc_mcp_openusd.timeline as timeline_module
-from dcc_mcp_openusd.runtime import (
+import meshy_dcc_openusd.runtime as runtime_module
+import meshy_dcc_openusd.timeline as timeline_module
+from meshy_dcc_openusd.runtime import (
     OpenUsdError,
     RuntimeInfo,
     author_xform_samples,
@@ -25,7 +25,7 @@ from dcc_mcp_openusd.runtime import (
     list_stage,
     set_time_codes,
 )
-from dcc_mcp_openusd.timeline import (
+from meshy_dcc_openusd.timeline import (
     OtioRuntimeInfo,
     detect_otio,
     export_timeline,
@@ -138,7 +138,7 @@ def test_require_otio_names_the_timeline_extra(monkeypatch):
     message = str(caught.value)
     assert "Importing an OTIO timeline" in message
     assert "opentimelineio" in message.lower()
-    assert "dcc-mcp-openusd[timeline]" in message
+    assert "meshy-dcc-openusd[timeline]" in message
 
 
 @needs_otio
@@ -147,11 +147,11 @@ def test_timeline_tools_fail_loudly_when_otio_is_missing(monkeypatch, tmp_path):
     create_stage(str(stage_file))
     monkeypatch.setattr(timeline_module, "_OTIO_RUNTIME_INFO", OtioRuntimeInfo(has_otio=False))
 
-    with pytest.raises(OpenUsdError, match="dcc-mcp-openusd"):
+    with pytest.raises(OpenUsdError, match="meshy-dcc-openusd"):
         import_timeline(str(stage_file), otio_json="{}")
-    with pytest.raises(OpenUsdError, match="dcc-mcp-openusd"):
+    with pytest.raises(OpenUsdError, match="meshy-dcc-openusd"):
         export_timeline(str(stage_file))
-    with pytest.raises(OpenUsdError, match="dcc-mcp-openusd"):
+    with pytest.raises(OpenUsdError, match="meshy-dcc-openusd"):
         verify_timeline_parity(str(stage_file))
 
 
@@ -609,7 +609,7 @@ def test_import_rejects_unusable_arguments(tmp_path):
 
 def _load_skill_script(name: str):
     path = (
-        Path(__file__).parents[1] / "src" / "dcc_mcp_openusd" / "skills" / "openusd-timeline" / "scripts" / f"{name}.py"
+        Path(__file__).parents[1] / "src" / "meshy_dcc_openusd" / "skills" / "openusd-timeline" / "scripts" / f"{name}.py"
     )
     spec = importlib.util.spec_from_file_location(f"openusd_timeline_{name}", path)
     assert spec and spec.loader
@@ -721,7 +721,7 @@ def test_on_failure_binding_declares_the_base_reset(tmp_path):
     binding. This runs without pxr/opentimelineio: it only reads the YAML.
     """
     yaml_path = (
-        Path(__file__).resolve().parents[1] / "src" / "dcc_mcp_openusd" / "skills" / "openusd-timeline" / "tools.yaml"
+        Path(__file__).resolve().parents[1] / "src" / "meshy_dcc_openusd" / "skills" / "openusd-timeline" / "tools.yaml"
     )
     text = yaml_path.read_text(encoding="utf-8")
 

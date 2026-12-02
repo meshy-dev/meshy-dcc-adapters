@@ -10,7 +10,7 @@ from pxr import Usd
 
 def test_composition_sublayer_reference(tmp_path):
     """Sublayer + reference composition → pxr verify composition structure."""
-    from dcc_mcp_openusd.runtime import add_reference, create_stage
+    from meshy_dcc_openusd.runtime import add_reference, create_stage
 
     # Create an asset to reference
     ref_dir = tmp_path / "assets"
@@ -61,7 +61,7 @@ def test_composition_sublayer_reference(tmp_path):
 
 def test_composition_reference_relative_path(tmp_path):
     """Reference with relative asset path must resolve correctly."""
-    from dcc_mcp_openusd.runtime import add_reference, create_stage
+    from meshy_dcc_openusd.runtime import add_reference, create_stage
 
     # Create asset inside a directory relative to the stage
     asset_dir = tmp_path / "props"

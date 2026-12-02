@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from dcc_mcp_openusd.server import OpenUsdMcpServer
+from meshy_dcc_openusd.server import OpenUsdMcpServer
 
 
 def test_optional_otio_is_detected_before_http_start(monkeypatch):
-    from dcc_mcp_core.server_base import DccServerBase
+    from meshy_dcc_core.server_base import DccServerBase
 
-    from dcc_mcp_openusd import timeline
+    from meshy_dcc_openusd import timeline
 
     order = []
     monkeypatch.setattr(timeline, "detect_otio", lambda: order.append("optional runtime"))

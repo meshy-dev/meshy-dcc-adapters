@@ -5,7 +5,7 @@ import pytest
 pytest.importorskip("pxr")
 from pxr import Usd, UsdGeom  # noqa: E402
 
-from dcc_mcp_openusd.runtime import (  # noqa: E402
+from meshy_dcc_openusd.runtime import (  # noqa: E402
     author_xform_samples,
     create_stage,
     define_xform,

@@ -2,13 +2,13 @@
 
 These tests run without the pxr Pixar USD runtime so they exercise the
 text-fallback path and are fast enough for CI.  The contract objects come from
-dcc_mcp_core.asset_import — the module that PIP-1924 (Guido) authored.
+meshy_dcc_core.asset_import — the module that PIP-1924 (Guido) authored.
 """
 
 from __future__ import annotations
 
 import pytest
-from dcc_mcp_core.asset_import import (
+from meshy_dcc_core.asset_import import (
     AssetDescriptor,
     AssetFileVariant,
     AssetFormat,
@@ -19,7 +19,7 @@ from dcc_mcp_core.asset_import import (
     UnitHint,
 )
 
-from dcc_mcp_openusd.runtime import (
+from meshy_dcc_openusd.runtime import (
     asset_source,
     create_stage,
     import_to_scene,
@@ -76,7 +76,7 @@ def test_asset_source_reads_meters_per_unit(tmp_path):
 
 
 def test_asset_source_usdz_variant_format(tmp_path):
-    from dcc_mcp_openusd.runtime import package_usdz
+    from meshy_dcc_openusd.runtime import package_usdz
 
     stage_file = tmp_path / "scene.usda"
     create_stage(str(stage_file), name="scene")
@@ -99,7 +99,7 @@ def test_asset_source_descriptor_validates(tmp_path):
 
 
 def test_asset_source_missing_file_raises(tmp_path):
-    from dcc_mcp_openusd.runtime import OpenUsdError
+    from meshy_dcc_openusd.runtime import OpenUsdError
 
     with pytest.raises(OpenUsdError):
         asset_source(str(tmp_path / "nonexistent.usda"))
@@ -168,7 +168,7 @@ def test_import_to_scene_payload_arc(tmp_path):
 
     # payload requires pxr; without it we expect an OpenUsdError propagated
     # as a failure result (not a Python exception)
-    from dcc_mcp_openusd.runtime import detect_runtime
+    from meshy_dcc_openusd.runtime import detect_runtime
 
     if detect_runtime().has_pxr:
         result = import_to_scene(str(scene_stage), request)
@@ -217,7 +217,7 @@ def test_import_to_scene_no_usd_variant_fails():
 
 
 def test_import_to_scene_placement_hint_text_fallback(tmp_path):
-    from dcc_mcp_openusd.runtime import detect_runtime
+    from meshy_dcc_openusd.runtime import detect_runtime
 
     if detect_runtime().has_pxr:
         pytest.skip("placement text-fallback path requires no pxr")

@@ -1,4 +1,4 @@
-"""Validate bundled DCC-MCP skill metadata."""
+"""Validate the bundled skills against meshy_dcc_core."""
 
 from __future__ import annotations
 
@@ -12,14 +12,14 @@ def main() -> int:
     parser.add_argument("--warnings-as-errors", action="store_true")
     args = parser.parse_args()
 
-    skills_dir = Path(__file__).resolve().parents[1] / "src" / "dcc_mcp_openusd" / "skills"
+    skills_dir = Path(__file__).resolve().parents[1] / "src" / "meshy_dcc_openusd" / "skills"
     skill_dirs = sorted(path for path in skills_dir.iterdir() if path.is_dir())
     failures = []
     warnings = []
     try:
-        from dcc_mcp_core import validate_skill
+        from meshy_dcc_core import validate_skill
     except Exception as exc:
-        failures.append(f"dcc_mcp_core.validate_skill unavailable: {exc}")
+        failures.append(f"meshy_dcc_core.validate_skill unavailable: {exc}")
         validate_skill = None
 
     for skill_dir in skill_dirs:

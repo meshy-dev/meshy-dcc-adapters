@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 import os
 
-import dcc_mcp_openusd.doctor as doctor
-import dcc_mcp_openusd.runtime as runtime
-from dcc_mcp_openusd.cli import main
-from dcc_mcp_openusd.runtime import RuntimeInfo
+import meshy_dcc_openusd.doctor as doctor
+import meshy_dcc_openusd.runtime as runtime
+from meshy_dcc_openusd.cli import main
+from meshy_dcc_openusd.runtime import RuntimeInfo
 
 
 def test_doctor_reports_the_real_runtime_mode_without_overstating_capabilities(capsys) -> None:
@@ -19,7 +19,7 @@ def test_doctor_reports_the_real_runtime_mode_without_overstating_capabilities(c
     assert report["schema_version"] == "1.0"
     assert report["operation"] == "doctor"
     assert report["directly_usable"] is True
-    assert report["requirements"]["min_core_version"] == "0.19.45"
+    assert report["requirements"]["min_core_version"] == "0.2.0"
     assert report["requirements"]["min_pxr_version"] == "24.11"
     assert report["runtime"]["mode"] in {"pxr", "text-fallback"}
     if report["runtime"]["mode"] == "pxr":
@@ -34,7 +34,7 @@ def test_doctor_reports_the_real_runtime_mode_without_overstating_capabilities(c
 
 
 def test_doctor_rejects_core_below_the_supported_floor(monkeypatch, capsys) -> None:
-    monkeypatch.setattr(doctor, "core_version", "0.19.1")
+    monkeypatch.setattr(doctor, "core_version", "0.1.9")
 
     exit_code = main(["doctor", "--json"])
 
@@ -129,7 +129,7 @@ def test_doctor_reports_daemon_pidfile_and_no_provisioning(tmp_path, capsys) -> 
     assert report["daemon"]["requested"] is True
     assert report["daemon"]["pidfile"] == str(pidfile)
     assert report["daemon"]["pidfile_present"] is False
-    expected_entry = ["python", "-m", "dcc_mcp_openusd"] if os.name == "nt" else ["dcc-mcp-openusd"]
+    expected_entry = ["python", "-m", "meshy_dcc_openusd"] if os.name == "nt" else ["meshy-dcc-openusd"]
     assert report["daemon"]["start_command"] == [
         *expected_entry,
         "--daemon",
@@ -148,7 +148,7 @@ def test_doctor_reports_daemon_pidfile_and_no_provisioning(tmp_path, capsys) -> 
     assert report["endpoint"]["requires_external_endpoint"] is False
     assert report["endpoint"]["server_started_by_doctor"] is False
     assert report["endpoint"]["authentication_required"] is False
-    assert report["endpoint"]["discovery_command"] == ["dcc-mcp-cli", "list"]
+    assert report["endpoint"]["discovery_command"] == ["meshy-dcc", "list"]
     assert report["configuration"]["project_dir"] == str(tmp_path)
     assert report["configuration"]["metrics_enabled"] is True
     assert report["configuration"]["gateway_failover_enabled"] is True

@@ -16,8 +16,8 @@ otio = pytest.importorskip("opentimelineio")
 
 def test_otio_export_then_parity_survives_repeated_http_callbacks(tmp_path):
     """A subprocess turns a native abort into a bounded test failure."""
-    from dcc_mcp_openusd.runtime import create_stage
-    from dcc_mcp_openusd.timeline import import_timeline
+    from meshy_dcc_openusd.runtime import create_stage
+    from meshy_dcc_openusd.timeline import import_timeline
 
     stage = tmp_path / "timeline.usda"
     reference = tmp_path / "input.otio"
@@ -35,7 +35,7 @@ def test_otio_export_then_parity_survives_repeated_http_callbacks(tmp_path):
     import_timeline(str(stage), otio_file=str(reference), start_time_code=1001)
     code = textwrap.dedent("""
         import json, pathlib, socket, sys, urllib.request
-        from dcc_mcp_openusd.server import OpenUsdMcpServer
+        from meshy_dcc_openusd.server import OpenUsdMcpServer
         root = pathlib.Path(sys.argv[1])
         # Do not import opentimelineio in this subprocess before server start.
         with socket.socket() as listener:
@@ -74,7 +74,7 @@ def test_otio_export_then_parity_survives_repeated_http_callbacks(tmp_path):
         finally:
             server.stop()
     """)
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path), DCC_MCP_DISABLE_UPDATE_CHECK="1", RUST_LOG="warn")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path), MESHY_DCC_DISABLE_UPDATE_CHECK="1", RUST_LOG="warn")
     for variable, directory in [
         ("HOME", "home"),
         ("XDG_DATA_HOME", "data"),

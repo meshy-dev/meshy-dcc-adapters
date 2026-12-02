@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import pytest
 
-from dcc_mcp_openusd.runtime import detect_runtime
+from meshy_dcc_openusd.runtime import detect_runtime
 
 _HAS_PXR = detect_runtime().has_pxr
 
 
 @pytest.mark.skipif(not _HAS_PXR, reason="pxr not available")
 def test_create_points_authors_portable_fx_prim(tmp_path):
-    from dcc_mcp_openusd.runtime import create_points, create_stage
+    from meshy_dcc_openusd.runtime import create_points, create_stage
 
     stage_file = str(tmp_path / "scene.usda")
     create_stage(stage_file)

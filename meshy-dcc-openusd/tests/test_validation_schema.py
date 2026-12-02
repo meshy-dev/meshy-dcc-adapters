@@ -1,7 +1,7 @@
 """The frozen ``ValidationIssue`` / ``ValidationResult`` schema.
 
 These tests pin the schema itself, not the rules that produce it. Every rule is
-covered by parameterizing over :data:`~dcc_mcp_openusd.runtime.VALIDATION_RULES`
+covered by parameterizing over :data:`~meshy_dcc_openusd.runtime.VALIDATION_RULES`
 so a newly registered code cannot ship without guidance, severity and a
 non-empty ``next_steps``.
 """
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from dcc_mcp_openusd.runtime import (
+from meshy_dcc_openusd.runtime import (
     _FIX_SKILL_BY_CODE,
     _GUIDANCE_BY_CODE,
     _RULE_SEVERITY,
@@ -22,7 +22,7 @@ from dcc_mcp_openusd.runtime import (
     _next_steps_for,
     validate_stage,
 )
-from dcc_mcp_openusd.validation import (
+from meshy_dcc_openusd.validation import (
     SEVERITIES,
     VALIDATION_FAILED,
     ValidationIssue,
@@ -424,7 +424,7 @@ def test_envelope_keeps_adapter_metadata_in_context():
 
 def test_envelope_round_trips_through_the_core_validator():
     """The produced dict is accepted by core's own strict envelope parser."""
-    from dcc_mcp_core.result_envelope import ToolResultEnvelope
+    from meshy_dcc_core.result_envelope import ToolResultEnvelope
 
     payload = _envelope_for(BROKEN_REFERENCE).to_dict(prune_empty=False)
     restored = ToolResultEnvelope.from_dict(payload, strict=True)
@@ -461,7 +461,7 @@ def _load_script(relative_path: str):
     """Load a skill tool script the way the runtime does."""
     import importlib.util
 
-    path = Path(__file__).parents[1] / "src" / "dcc_mcp_openusd" / "skills" / relative_path
+    path = Path(__file__).parents[1] / "src" / "meshy_dcc_openusd" / "skills" / relative_path
     spec = importlib.util.spec_from_file_location("openusd_validation_tool", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -490,7 +490,7 @@ def test_validate_stage_tool_maps_the_result_onto_the_envelope():
 
 def test_validate_stage_tool_succeeds_on_a_clean_stage(tmp_path):
     """A stage with no error-severity issue is a success with ``error=None``."""
-    from dcc_mcp_openusd.runtime import create_stage
+    from meshy_dcc_openusd.runtime import create_stage
 
     tool = _load_script("openusd-validate/scripts/validate_stage.py")
     stage_file = tmp_path / "scene.usda"

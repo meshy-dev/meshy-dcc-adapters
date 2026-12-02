@@ -1,0 +1,10 @@
+Meshy DCC for OpenUSD
+Copyright (c) 2026 Meshy
+
+This product contains code derived from dcc-mcp-openusd
+(https://github.com/dcc-mcp/dcc-mcp-openusd), used under the MIT License.
+The original copyright notice and permission notice are kept in LICENSE.
+
+Prebuilt release archives bundle Pixar's usd-core Python package,
+distributed under the Modified Apache 2.0 License (license metadata is
+retained in the bundled usd_core.dist-info directory).

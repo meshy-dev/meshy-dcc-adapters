@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from dcc_mcp_openusd import runtime
+from meshy_dcc_openusd import runtime
 
 
 @pytest.fixture

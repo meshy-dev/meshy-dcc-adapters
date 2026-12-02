@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from dcc_mcp_openusd.runtime import OpenUsdError, create_mesh, create_stage, detect_runtime
+from meshy_dcc_openusd.runtime import OpenUsdError, create_mesh, create_stage, detect_runtime
 
 _HAS_PXR = detect_runtime().has_pxr
 

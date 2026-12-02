@@ -10,7 +10,7 @@ from pxr import Gf, Usd, UsdGeom, UsdLux
 
 def test_light_camera_golden_path(tmp_path):
     """Create Camera + Light → pxr verify UsdGeomCamera / UsdLux schema."""
-    from dcc_mcp_openusd.runtime import create_stage
+    from meshy_dcc_openusd.runtime import create_stage
 
     stage_file = tmp_path / "scene.usda"
     create_stage(str(stage_file), name="light_camera_test")

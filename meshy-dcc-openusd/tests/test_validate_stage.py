@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from dcc_mcp_openusd.runtime import (
+from meshy_dcc_openusd.runtime import (
     VALIDATION_RULES,
     RuntimeInfo,
     _detect_reference_cycle,
@@ -74,7 +74,7 @@ def runtime_mode(request, monkeypatch):
     if mode == "pxr" and not REAL_HAS_PXR:
         pytest.skip("pxr runtime requested but usd-core is not installed")  # noqa: B028
     monkeypatch.setattr(
-        "dcc_mcp_openusd.runtime._RUNTIME_INFO",
+        "meshy_dcc_openusd.runtime._RUNTIME_INFO",
         RuntimeInfo(has_pxr=mode == "pxr"),
     )
     return mode
@@ -160,7 +160,7 @@ def test_pxr_and_fallback_report_the_same_codes_on_every_fixture():
 
 
 def _validate_with(sample: Path, has_pxr: bool, strict: bool = False):
-    import dcc_mcp_openusd.runtime as runtime_module
+    import meshy_dcc_openusd.runtime as runtime_module
 
     original = runtime_module._RUNTIME_INFO
     runtime_module._RUNTIME_INFO = RuntimeInfo(has_pxr=has_pxr)
@@ -539,7 +539,7 @@ def test_comments_are_ignored_when_parsing_metadata(runtime_mode, tmp_path):
 
 def test_validate_stage_tool_contract_is_unchanged():
     """tools.yaml must keep the stage_file / strict signature."""
-    tools_path = Path(__file__).parents[1] / "src" / "dcc_mcp_openusd" / "skills" / "openusd-validate" / "tools.yaml"
+    tools_path = Path(__file__).parents[1] / "src" / "meshy_dcc_openusd" / "skills" / "openusd-validate" / "tools.yaml"
     tools = yaml.safe_load(tools_path.read_text(encoding="utf-8"))["tools"]
     tool = next(item for item in tools if item["name"] == "validate_stage")
 
@@ -624,7 +624,7 @@ def test_collection_binding_is_not_treated_as_a_material_binding(runtime_mode):
 
 def test_binding_name_filter_is_shared_by_both_collectors():
     """The pxr and text collectors must accept the same relationship names."""
-    from dcc_mcp_openusd.runtime import _is_material_binding_name
+    from meshy_dcc_openusd.runtime import _is_material_binding_name
 
     assert _is_material_binding_name("material:binding")
     assert _is_material_binding_name("material:binding:preview")
@@ -649,7 +649,7 @@ def test_sublayers_differing_only_by_case_are_both_checked(runtime_mode, tmp_pat
     """
     import os
 
-    from dcc_mcp_openusd.runtime import _layer_key
+    from meshy_dcc_openusd.runtime import _layer_key
 
     upper = tmp_path / "Set.usda"
     lower = tmp_path / "set.usda"
@@ -722,7 +722,7 @@ def test_nested_variant_sets_are_counted_once(runtime_mode):
 
 def test_variant_spans_are_not_double_counted():
     """Each variantSet and variant block contributes exactly one span."""
-    from dcc_mcp_openusd.runtime import _variant_block_spans
+    from meshy_dcc_openusd.runtime import _variant_block_spans
 
     text = VARIANT_NESTED.read_text(encoding="utf-8")
     spans = _variant_block_spans(text)
@@ -740,7 +740,7 @@ def test_braces_inside_strings_do_not_shift_prim_nesting():
     _matching_delimiter() does, otherwise a brace in a customData value
     de-balances the nesting level of every prim authored after it.
     """
-    from dcc_mcp_openusd.runtime import _parse_usda_blocks
+    from meshy_dcc_openusd.runtime import _parse_usda_blocks
 
     text = (
         '#usda 1.0\n(\n    defaultPrim = "World"\n)\n\n'
@@ -755,7 +755,7 @@ def test_braces_inside_strings_do_not_shift_prim_nesting():
 
 def test_prim_types_are_flat_under_multiple_variants():
     """The text parser must not nest a second variant under the first."""
-    from dcc_mcp_openusd.runtime import _parse_usda_blocks
+    from meshy_dcc_openusd.runtime import _parse_usda_blocks
 
     text = VARIANT_MULTI.read_text(encoding="utf-8")
     paths = [block["path"] for block in _parse_usda_blocks(text)]
@@ -782,7 +782,7 @@ def test_same_named_prim_in_two_variants_merges(runtime_mode):
 
 def test_merge_prim_type_keeps_the_first_non_empty_value():
     """The merge helper must not let an empty type overwrite a real one."""
-    from dcc_mcp_openusd.runtime import _merge_prim_type
+    from meshy_dcc_openusd.runtime import _merge_prim_type
 
     assert _merge_prim_type(None, "Mesh") == "Mesh"
     assert _merge_prim_type("Mesh", "") == "Mesh"
@@ -823,7 +823,7 @@ def test_multiline_sublayers_are_all_parsed(runtime_mode):
 
 def test_sublayer_assets_parse_across_line_breaks():
     """The subLayers parser handles multi-line, single-line and bare forms."""
-    from dcc_mcp_openusd.runtime import _find_sublayer_assets
+    from meshy_dcc_openusd.runtime import _find_sublayer_assets
 
     assert _find_sublayer_assets("subLayers = [\n    @./a.usda@,\n    @./b.usda@\n]") == [
         "./a.usda",

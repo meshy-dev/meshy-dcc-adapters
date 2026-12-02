@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from dcc_mcp_openusd.runtime import detect_runtime
+from meshy_dcc_openusd.runtime import detect_runtime
 
 _HAS_PXR = detect_runtime().has_pxr
 
@@ -17,31 +17,31 @@ class TestLightCameraPxrMissing:
         return str(stage)
 
     def test_create_camera_fails_without_pxr(self, tmp_path):
-        from dcc_mcp_openusd.runtime import OpenUsdError, create_camera
+        from meshy_dcc_openusd.runtime import OpenUsdError, create_camera
 
         with pytest.raises(OpenUsdError, match="pxr runtime"):
             create_camera(self._make_stage(tmp_path), "/World/Camera")
 
     def test_create_distant_light_fails_without_pxr(self, tmp_path):
-        from dcc_mcp_openusd.runtime import OpenUsdError, create_distant_light
+        from meshy_dcc_openusd.runtime import OpenUsdError, create_distant_light
 
         with pytest.raises(OpenUsdError, match="pxr runtime"):
             create_distant_light(self._make_stage(tmp_path), "/World/Light")
 
     def test_create_sphere_light_fails_without_pxr(self, tmp_path):
-        from dcc_mcp_openusd.runtime import OpenUsdError, create_sphere_light
+        from meshy_dcc_openusd.runtime import OpenUsdError, create_sphere_light
 
         with pytest.raises(OpenUsdError, match="pxr runtime"):
             create_sphere_light(self._make_stage(tmp_path), "/World/Light")
 
     def test_set_transform_fails_without_pxr(self, tmp_path):
-        from dcc_mcp_openusd.runtime import OpenUsdError, set_transform
+        from meshy_dcc_openusd.runtime import OpenUsdError, set_transform
 
         with pytest.raises(OpenUsdError, match="pxr runtime"):
             set_transform(self._make_stage(tmp_path), "/World/X", translate=[1, 0, 0])
 
     def test_set_visibility_fails_without_pxr(self, tmp_path):
-        from dcc_mcp_openusd.runtime import OpenUsdError, set_visibility
+        from meshy_dcc_openusd.runtime import OpenUsdError, set_visibility
 
         with pytest.raises(OpenUsdError, match="pxr runtime"):
             set_visibility(self._make_stage(tmp_path), "/World/X", visible=False)
@@ -52,7 +52,7 @@ class TestLightCameraPxrAvailable:
     """Light/camera tools succeed when pxr is present."""
 
     def test_create_camera(self, tmp_path):
-        from dcc_mcp_openusd.runtime import create_camera, create_stage
+        from meshy_dcc_openusd.runtime import create_camera, create_stage
 
         stage_file = str(tmp_path / "scene.usda")
         create_stage(stage_file)
@@ -61,7 +61,7 @@ class TestLightCameraPxrAvailable:
         assert result["runtime"] == "pxr"
 
     def test_create_lights_and_transform(self, tmp_path):
-        from dcc_mcp_openusd.runtime import (
+        from meshy_dcc_openusd.runtime import (
             create_camera,
             create_distant_light,
             create_dome_light,
@@ -105,7 +105,7 @@ class TestLightCameraPxrAvailable:
         assert xf["runtime"] == "pxr"
 
     def test_set_visibility(self, tmp_path):
-        from dcc_mcp_openusd.runtime import create_stage, define_xform, set_visibility
+        from meshy_dcc_openusd.runtime import create_stage, define_xform, set_visibility
 
         stage_file = str(tmp_path / "scene.usda")
         create_stage(stage_file)

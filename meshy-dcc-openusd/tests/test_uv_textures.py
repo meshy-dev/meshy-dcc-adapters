@@ -8,7 +8,7 @@ import zipfile
 
 import pytest
 
-from dcc_mcp_openusd import runtime as rt
+from meshy_dcc_openusd import runtime as rt
 
 _HAS_PXR = rt.detect_runtime().has_pxr
 UVS = [[0, 0], [1, 0], [1, 1], [0, 1]]

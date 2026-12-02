@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from dcc_mcp_openusd.runtime import RuntimeInfo, detect_runtime
+from meshy_dcc_openusd.runtime import RuntimeInfo, detect_runtime
 
 #: A .usdc-style binary layer. The collector keys off this magic, so the file
 #: needs no real payload to exercise the "cannot be inspected" path.
@@ -80,13 +80,13 @@ def partial_pxr(monkeypatch):
     """
     finder = _PartialPxrFinder()
     _drop_pxr_modules()
-    monkeypatch.setattr("dcc_mcp_openusd.runtime._RUNTIME_INFO", None)
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", None)
     sys.meta_path.insert(0, finder)
     try:
         assert detect_runtime().has_pxr is True, "the fixture must report pxr as available"
-        monkeypatch.setattr("dcc_mcp_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=True))
+        monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=True))
         yield
     finally:
         sys.meta_path.remove(finder)
         _drop_pxr_modules()
-        monkeypatch.setattr("dcc_mcp_openusd.runtime._RUNTIME_INFO", None)
+        monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", None)

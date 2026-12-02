@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from dcc_mcp_openusd.runtime import detect_runtime
+from meshy_dcc_openusd.runtime import detect_runtime
 
 _HAS_PXR = detect_runtime().has_pxr
 
@@ -17,19 +17,19 @@ class TestAnimationPxrMissing:
         return str(stage)
 
     def test_set_time_codes_fails_without_pxr(self, tmp_path):
-        from dcc_mcp_openusd.runtime import OpenUsdError, set_time_codes
+        from meshy_dcc_openusd.runtime import OpenUsdError, set_time_codes
 
         with pytest.raises(OpenUsdError, match="pxr runtime"):
             set_time_codes(self._make_stage(tmp_path))
 
     def test_author_xform_samples_fails_without_pxr(self, tmp_path):
-        from dcc_mcp_openusd.runtime import OpenUsdError, author_xform_samples
+        from meshy_dcc_openusd.runtime import OpenUsdError, author_xform_samples
 
         with pytest.raises(OpenUsdError, match="pxr runtime"):
             author_xform_samples(self._make_stage(tmp_path), "/World/X", [{"time": 1, "rotate": [0, 0, 0]}])
 
     def test_author_attribute_samples_fails_without_pxr(self, tmp_path):
-        from dcc_mcp_openusd.runtime import OpenUsdError, author_attribute_samples
+        from meshy_dcc_openusd.runtime import OpenUsdError, author_attribute_samples
 
         with pytest.raises(OpenUsdError, match="pxr runtime"):
             author_attribute_samples(self._make_stage(tmp_path), "/World/X", "myFloat", [{"time": 1, "value": 0.5}])
@@ -40,7 +40,7 @@ class TestAnimationPxrAvailable:
     """Animation tools succeed when pxr is present."""
 
     def test_set_time_codes(self, tmp_path):
-        from dcc_mcp_openusd.runtime import create_stage, set_time_codes
+        from meshy_dcc_openusd.runtime import create_stage, set_time_codes
 
         stage_file = str(tmp_path / "scene.usda")
         create_stage(stage_file)
@@ -50,7 +50,7 @@ class TestAnimationPxrAvailable:
         assert result["runtime"] == "pxr"
 
     def test_author_xform_samples_writes_keyframes(self, tmp_path):
-        from dcc_mcp_openusd.runtime import author_xform_samples, create_stage, define_xform
+        from meshy_dcc_openusd.runtime import author_xform_samples, create_stage, define_xform
 
         stage_file = str(tmp_path / "scene.usda")
         create_stage(stage_file)
@@ -65,7 +65,7 @@ class TestAnimationPxrAvailable:
         assert result["runtime"] == "pxr"
 
     def test_author_attribute_samples_writes_samples(self, tmp_path):
-        from dcc_mcp_openusd.runtime import author_attribute_samples, create_stage, define_xform
+        from meshy_dcc_openusd.runtime import author_attribute_samples, create_stage, define_xform
 
         stage_file = str(tmp_path / "scene.usda")
         create_stage(stage_file)
