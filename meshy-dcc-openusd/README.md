@@ -1,197 +1,88 @@
 # meshy-dcc-openusd
 
-## Agent workflow
+The Meshy DCC Core adapter for OpenUSD: a headless service that imports Meshy
+USDZ models into USD stages, reads back their meshes, UVs, materials and
+textures, composes scenes (references, payloads, sublayers, variants, lights,
+cameras, animation) and packages self-contained USDZ files.
 
-AI agents should use the shared gateway through `meshy-dcc`; IDE users may
-continue to use the MCP endpoint. Prefer typed skills and tools over raw scripts.
+Runs on macOS (Apple Silicon) and Windows x64. It needs no DCC application:
+the package carries Pixar's `usd-core` 26.8 (`pxr`).
 
-```bash
-meshy-dcc dcc-types
-meshy-dcc list
-meshy-dcc search --query "<task>" --dcc-type openusd
-meshy-dcc describe <tool-slug>
-meshy-dcc call <tool-slug> --json '{"key":"value"}'
-```
-
-`dcc-types` reports release-catalog support; `list` reports live sessions. If a
-tool belongs to an inactive progressive skill, call `meshy-dcc load-skill <skill-name> --dcc-type openusd` before retrying. 
-
-
-The Meshy DCC Core adapter for OpenUSD.
-
-`meshy-dcc-openusd` runs a headless OpenUSD-oriented MCP server that can create
-portable USD project folders, author simple stages, add references, validate
-stages, and package USDZ-like archives. It is designed to plug into the
-`meshy-dcc-core` gateway and skills-first workflow.
-
-## Install
-
-Follow the [wheel-first installation and lifecycle guide](install.md). The
-adapter requires `meshy-dcc-core>=0.2.0,<0.3.0`. After installing a trusted wheel, run:
+## With Meshy DCC
 
 ```bash
-meshy-dcc-openusd doctor --json
-meshy-dcc-openusd verify --json
+meshy-dcc install --dcc-type openusd --project /path/to/scene --execute
+meshy-dcc start-instance --dcc-type openusd --project /path/to/scene --wait-ready --yes
 ```
 
-The base install operates in **text-fallback mode**: it reads and writes USDA
-text without requiring the Pixar USD runtime. This mode is suitable for
-lightweight agents, CI gates, and environments where native USD libraries
-are unavailable.
+The package is a relocatable CPython 3.11 with `meshy_dcc_core`, this adapter
+and `usd-core`. `install` runs the package's `install-project`, which checks
+that `pxr` imports and records the project's start-instance launch plan in
+`.meshy-dcc/`. The instance is the adapter process. Its first workspace root
+and working directory is the project, so `scene.usda`, `assets/` and
+`packages/` resolve there. See [`install.md`](install.md).
 
-For full OpenUSD runtime behavior, install the optional Pixar USD bindings:
+## Meshy models
 
-```bash
-python -m pip install --only-binary=:all: "meshy-dcc-openusd[openusd]"
+```text
+meshy_openusd__import_model {"model_path": "/Downloads/robot.usdz"}
+meshy_openusd__inspect_model {}
+meshy_openusd__validate_and_package {}
 ```
 
-Timeline interop (`openusd-timeline`) additionally needs OpenTimelineIO:
+`import_model` copies the model into `assets/` and references it at
+`/World/<name>` in `scene.usda` (created with the model's up axis and units
+when missing). It accepts `.usdz`, `.usd`, `.usda` and `.usdc`; a loose layer
+is packaged into one USDZ with its textures first. GLB and glTF are refused
+with `unsupported_format`: download the model from Meshy as USDZ, or import
+the GLB with the Blender connector and export USDZ from there.
 
-```bash
-python -m pip install "meshy-dcc-openusd[timeline]"
-```
+`inspect_model` reads the composed stage back: mesh, point and face counts,
+UV primvars, bound materials, UsdPreviewSurface parameters, and every
+UsdUVTexture with the surface inputs it feeds and whether its file resolves.
+`validate_and_package` validates the stage, refuses errors, unresolved
+references, unbound materials and missing textures, writes
+`packages/<stage>.usdz`, and reopens the package to confirm everything reads
+back from inside it.
 
-The `[openusd]` extra pulls in `usd-core>=24.11` (the Pixar open-source USD
-Python bindings, importable as `pxr`). With pxr installed, all stage
-authoring, material binding, camera/light definition, time-sampled animation,
-and composition-arc operations go through the native USD runtime.
-
-### Runtime mode detection
-
-```python
-from meshy_dcc_openusd.runtime import detect_runtime
-
-runtime = detect_runtime()
-print(runtime.has_pxr)  # True when pxr is installed
-print(runtime.version)  # API tuple label, for example "0.26.5"
-```
-
-Every public function returns a `"runtime"` field in its result dict —
-`"pxr"` when the native runtime was used, `"text-fallback"` otherwise.
-
-### Feature boundary
-
-| Feature | Text-fallback | pxr runtime |
-| --- | --- | --- |
-| `create_stage`, `create_project` | USDA text | Native `Usd.Stage` |
-| `list_stage`, `define_xform`, `define_prim` | USDA parse + insert | Native API |
-| `add_reference`, `set_xform_ops` | USDA text | Native API |
-| `validate_stage` | Root-layer rules (USDA parse) | Root-layer rules + composed VDB/instancer checks |
-| `fix_reference_path` (report + rewrite) | USDA text | Shared readback |
-| `suggest_material_bind` (suggest) | USDA parse | Shared readback |
-| `snapshot_stage` | File copy | File copy |
-| `package_usdz` | Unchecked root-only ZIP | Dependency preflight + native USDZ; fails on missing assets |
-| Material binding (`UsdShade`) | — | Requires pxr |
-| Camera / Light (`UsdGeomCamera`, `UsdLux`) | — | Requires pxr |
-| Time-sampled animation | — | Requires pxr |
-| Sublayer / payload composition | — | Requires pxr |
-| OTIO timeline import / export / parity | — | Requires pxr + `opentimelineio` |
-
-Advanced features that cannot be expressed through text-fallback raise
-`OpenUsdError("... requires the Pixar USD (pxr) package. Install it with: pip install usd-core")`
-when pxr is absent.
-
-`validate_stage` shares its root-layer metadata, composition and material rules
-across both runtimes. With `pxr`, it additionally validates connected OpenVDB
-field dependencies and PointInstancer parallel arrays/prototype targets on the
-composed stage, without loading payloads. Optional unrelated asset attributes
-are not treated as required volume dependencies. The `native_checks` result
-field reports `performed`, `unavailable`, or `failed`.
-
-Native `package_usdz` requires all package dependencies to resolve and never
-silently downgrades a failed native package to a root-only ZIP. Its result includes
-`dependency_check`, `complete`, and `unresolved_assets`; text-fallback reports
-`complete: null` and `dependency_check: "unavailable"`. See the
-[validation and packaging boundaries (English / 中文)](docs/native-validation.md).
-The registry is `meshy_dcc_openusd.runtime.VALIDATION_RULES`.
-
-The result is a `ValidationResult`
-(`{success, message, stage_file, issues, summary, next_steps}`): `summary` counts
-issues per severity, and `next_steps` aggregates every issue's steps so an agent
-can act without walking `issues`. Each issue is a `ValidationIssue`
-(`{code, severity, message, location, strict_promoted, suggested_fix, next_steps}`)
-whose `location` is a discriminated object —
-`{"kind": "prim"|"layer"|"line", "path": …, "line": …, "label": …}` — so callers
-tell a prim path from a layer or a line number by reading `kind` instead of
-re-parsing brackets. `strict_promoted` marks issues that only became errors
-because the run was strict. See
-`meshy_dcc_openusd.validation` for the schema and
-[`openusd-validate/SKILL.md`](src/meshy_dcc_openusd/skills/openusd-validate/SKILL.md)
-for the agent-facing contract.
-
-Issues point at the skill that can fix them: `UNRESOLVED_REFERENCE` suggests
-`openusd_stage__fix_reference_path`, and `UNBOUND_MATERIAL` /
-`DANGLING_MATERIAL_BINDING` suggest `openusd_material__suggest_material_bind`.
-Both fix skills run on the shared facts, so they agree with the validator on
-every runtime, and both read back what they write instead of claiming a fix
-that did not happen. Reporting needs no pxr; applying a material binding does.
-
-## Portable textured materials / 可移植纹理材质
-
-`set_mesh_uvs` authors static indexed or non-indexed mesh texture coordinates.
-`connect_preview_surface_texture` connects standard UV textures for color,
-roughness, metalness, opacity, clearcoat, occlusion, and tangent-space normals.
-Both require pxr and preserve relative texture asset paths. See the
-[English / 中文 guide](docs/uv-textures.md) for typed arguments, layer behavior,
-packaging, and renderer boundaries.
-
-两个新 typed 工具支持网格 UV 和标准 Preview Surface 纹理连接；相对资源路径、
-索引 UV 与保存重开均有原生测试。详细用法及限制见上述双语说明。
-
-## Run
-
-```bash
-meshy-dcc-openusd
-```
-
-The instance uses an OS-assigned direct port. Connect through the stable local
-gateway, or discover the exact direct URL with `meshy-dcc list`.
-
-Daemon startup, explicit pidfiles, identity-verified platform-specific stop,
-upgrade, and uninstall are documented in [install.md](install.md). Doctor and
-verify never start the service or daemon.
-
-## Bundled Skills
-
-The package ships eight bundled skills:
+## Skills
 
 | Skill | Purpose |
 | --- | --- |
-| `openusd-project` | Create self-contained project folders and snapshots. |
-| `openusd-stage` | Create stages, list prims, define xforms, set xform ops, modify stage metadata, add references, and repair broken reference paths. |
-| `openusd-validate` | Validate stage invariants and package a USDZ-style archive. |
-| `openusd-material` | Create UsdShadeMaterial prims, attach UsdPreviewSurface shaders, bind materials to geometry, and suggest missing bindings. |
-| `openusd-light-camera` | Create cameras (UsdGeomCamera) and lights (DistantLight, SphereLight) with transforms. |
-| `openusd-animation` | Set stage time codes and author translate/rotate/scale time samples. |
-| `openusd-composition` | Add sublayers, payloads, variant sets, and variant selections for multi-layer scenes. |
-| `openusd-timeline` | Import an OpenTimelineIO timeline into the stage time axis, export a stage back to OTIO, and assert round-trip parity. |
+| `meshy-openusd` | Import a Meshy model, read it back, validate and package a self-contained USDZ. |
+| `openusd-project` | Create project folders and snapshots. |
+| `openusd-stage` | Create stages, list prims, define xforms and meshes, author UVs, set xform ops and stage metadata, add references, and repair broken reference paths. |
+| `openusd-validate` | Validate stage invariants and package a USDZ with dependency checks. |
+| `openusd-material` | Create materials and UsdPreviewSurface shaders, connect UV textures, bind materials, and suggest missing bindings. |
+| `openusd-light-camera` | Create cameras and distant, dome and sphere lights; set transforms and visibility. |
+| `openusd-animation` | Set stage time codes and author transform and attribute time samples. |
+| `openusd-composition` | Add sublayers, payloads, variant sets and variant selections. |
+| `openusd-timeline` | OpenTimelineIO interop. Needs `opentimelineio`, which the package does not carry; the tools say so when it is missing. |
 
-Agents should follow the normal Meshy DCC flow:
+`validate_stage` returns a `ValidationResult` (`{success, message,
+stage_file, issues, summary, next_steps}`); each issue names the skill that
+fixes it in `suggested_fix`. See
+[`openusd-validate/SKILL.md`](src/meshy_dcc_openusd/skills/openusd-validate/SKILL.md),
+[validation and packaging boundaries](docs/native-validation.md) and
+[UVs and textures](docs/uv-textures.md).
 
-1. `search_skills(query="openusd stage")`
-2. `load_skill("openusd-stage")`
-3. Call a typed tool such as `openusd_stage__create_stage`
-4. Validate with `openusd_validate__validate_stage`
-5. Follow each issue's `suggested_fix` to repair the stage
-
-## Scope
-
-This repository is intentionally an adapter/domain-skill package, not a new
-core USD engine. `meshy-dcc-core` remains the shared transport, gateway,
-validation, telemetry, and skill-loading foundation. This package owns
-OpenUSD-specific project semantics, stage authoring tools, validation policy,
-and packaging workflows.
+Without `pxr` (a wheel installed without the `openusd` extra) the adapter
+falls back to bounded USDA text authoring for stages, prims and references and
+reports `runtime: "text-fallback"` in every result; materials, lights, cameras,
+animation, composition and the `meshy-openusd` tools need `pxr`.
 
 ## Development
 
 ```bash
-# Minimal setup (text-fallback, fast CI gate)
-pip install -e ".[dev]"
-pytest tests/ --ignore=tests/e2e
-
-# Full setup (pxr runtime, material/light/animation/composition/timeline tests)
-pip install -e ".[dev,openusd]"
-pytest tests/e2e/ -v
-ruff check src tests tools
-python -m build
+uv venv --python 3.11 .venv
+uv pip install --python .venv/bin/python --no-deps <meshy_dcc_core wheel>
+uv pip install --python .venv/bin/python --no-deps -e .
+uv pip install --python .venv/bin/python 'usd-core==26.8' pytest pyyaml 'jsonschema>=4.18'
+PYTHONPATH=src .venv/bin/python -m pytest tests
+.venv/bin/python tools/lint_skills.py
+uv run --python 3.11 --no-project python packaging/build_package.py \
+    --core-wheel <wheel> --platform macos-arm64 --output-dir dist
 ```
+
+`tests/` covers both runtimes: the `pxr` cases run against `usd-core`, and the
+text-fallback cases force the no-`pxr` path.

@@ -1,6 +1,8 @@
 """Command-line entry point for meshy-dcc-openusd.
 
-Runs the service in the foreground or as a daemon, or reports readiness (doctor, verify).
+Runs the service in the foreground or as a daemon, reports readiness (doctor,
+verify), or prepares a project for ``meshy-dcc start-instance``
+(``install-project``).
 """
 
 from __future__ import annotations
@@ -12,9 +14,11 @@ import os
 import signal
 import sys
 import time
+from pathlib import Path
 from typing import Optional
 
 from meshy_dcc_openusd.__version__ import __version__
+from meshy_dcc_openusd._safe_stop import attach_safe_stop
 from meshy_dcc_openusd.doctor import evaluate
 from meshy_dcc_openusd.server import OpenUsdMcpServer, start_server, stop_server
 
@@ -23,8 +27,13 @@ logger = logging.getLogger(__name__)
 
 def main(argv: Optional[list[str]] = None) -> int:
     """Run the OpenUSD MCP server or its read-only verification surface."""
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments[:1] == ["install-project"]:
+        from meshy_dcc_openusd.project import install_project
+
+        return install_project(arguments[1:])
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(arguments)
 
     _setup_logging(args.debug)
 
@@ -56,6 +65,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         return _run_daemon(args)
 
     # ── foreground mode ────────────────────────────────────────────────
+    if args.project_dir:
+        from meshy_dcc_openusd.project import enter_project
+
+        try:
+            args.project_dir = str(enter_project(Path(args.project_dir)))
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 1
     server = _build_server(args)
     server.start()
 
@@ -65,6 +82,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     print("Press Ctrl+C to stop...")
 
     _install_signal_handlers()
+    attach_safe_stop(server, _request_shutdown)
 
     try:
         _wait_for_shutdown(server)
@@ -88,7 +106,7 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs="?",
         choices=("serve", "doctor", "verify"),
         default="serve",
-        help="Run the server (default) or inspect runtime readiness",
+        help="Run the server (default) or inspect runtime readiness; install-project prepares a project",
     )
     parser.add_argument("--version", action="store_true", help="Print version and exit")
     parser.add_argument("--json", action="store_true", help="Emit the stable doctor/verify JSON contract")
@@ -102,7 +120,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # OpenUSD context
     usd = parser.add_argument_group("openusd")
-    usd.add_argument("--project-dir", default=None, help="Active OpenUSD project directory")
+    usd.add_argument(
+        "--project",
+        "--project-dir",
+        dest="project_dir",
+        default=None,
+        help="Project directory: the first workspace root and, when serving, the working directory",
+    )
 
     # Gateway / failover
     gw = parser.add_argument_group("gateway")
@@ -245,6 +269,12 @@ def _handle_signal(signum: int, _frame: object) -> None:
         stop_server()
     except Exception:
         pass
+
+
+def _request_shutdown() -> None:
+    """Leave the wait loop; ``main`` stops the server on the way out."""
+    global _signal_received
+    _signal_received = True
 
 
 def _wait_for_shutdown(server: OpenUsdMcpServer) -> None:

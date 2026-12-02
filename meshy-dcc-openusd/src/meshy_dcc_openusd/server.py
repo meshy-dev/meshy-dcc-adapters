@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _distribution_version
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -20,6 +22,19 @@ DEFAULT_PORT = 0
 
 _BUILTIN_SKILLS_DIR = Path(__file__).resolve().parent / "skills"
 _DCC_NAME = "openusd"
+
+
+def openusd_version() -> str:
+    """The host version the registry reports: the ``usd-core`` release (``26.8``),
+    else the ``pxr`` API version, else ``text-fallback``."""
+    try:
+        return _distribution_version("usd-core")
+    except PackageNotFoundError:
+        pass
+    from meshy_dcc_openusd.runtime import detect_runtime
+
+    runtime = detect_runtime()
+    return (runtime.version or "unknown") if runtime.has_pxr else "text-fallback"
 
 
 @dataclass
@@ -50,7 +65,7 @@ class OpenUsdServerOptions:
             server_version=self.server_version,
             gateway_port=self.gateway_port,
             registry_dir=self.registry_dir,
-            dcc_version="OpenUSD",
+            dcc_version=openusd_version(),
             scene=self.project_dir,
             enable_gateway_failover=self.enable_gateway_failover,
             enable_file_logging=self.enable_file_logging,
@@ -143,16 +158,8 @@ class OpenUsdMcpServer(DccServerBase):
         return str(getattr(self, "_gateway_runtime_mode", "unknown") or "unknown")
 
     def _version_string(self) -> str:
-        """Return a compact OpenUSD runtime label."""
-        try:
-            from pxr import Usd  # type: ignore
-
-            version = getattr(Usd, "GetVersion", lambda: None)()
-            if version:
-                return "OpenUSD " + ".".join(str(part) for part in version)
-        except Exception:
-            pass
-        return "OpenUSD (pxr detection fallback)"
+        """Return the OpenUSD runtime version (see :func:`openusd_version`)."""
+        return openusd_version()
 
     def register_builtin_actions(
         self,

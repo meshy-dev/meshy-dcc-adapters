@@ -211,15 +211,9 @@ def evaluate(operation: str, config: dict[str, Any]) -> dict[str, Any]:
             reason="core_version_below_floor",
             next_steps=[
                 {
+                    # meshy_dcc_core is not on PyPI; the Meshy DCC package carries a matching one.
                     "action": "upgrade_core",
-                    "command": [
-                        "python",
-                        "-m",
-                        "pip",
-                        "install",
-                        "--upgrade",
-                        "meshy-dcc-core>=%s" % MIN_CORE_VERSION,
-                    ],
+                    "command": ["meshy-dcc", "install", "--dcc-type", "openusd", "--project", "<project>", "--execute"],
                 }
             ],
         )

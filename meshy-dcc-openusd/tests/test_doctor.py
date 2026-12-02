@@ -46,6 +46,7 @@ def test_doctor_rejects_core_below_the_supported_floor(monkeypatch, capsys) -> N
         "reason": "core_version_below_floor",
     }
     assert report["next_steps"][0]["action"] == "upgrade_core"
+    assert report["next_steps"][0]["command"][:4] == ["meshy-dcc", "install", "--dcc-type", "openusd"]
 
 
 def test_verify_rejects_an_unsupported_pxr_distribution(monkeypatch, capsys) -> None:

@@ -1,0 +1,132 @@
+"""Per-project install and serve for ``meshy-dcc install`` / ``start-instance``."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from meshy_dcc_openusd import cli, project, server
+from meshy_dcc_openusd.runtime import RuntimeInfo
+
+
+def _install(tmp_path: Path, capsys, *, make_project: bool = True, make_sidecar: bool = True):
+    proj = tmp_path / "usd-project"
+    if make_project:
+        proj.mkdir()
+    sidecar = tmp_path / "pkg" / "bin" / "meshy-dcc-openusd"
+    if make_sidecar:
+        sidecar.parent.mkdir(parents=True)
+        sidecar.write_text("#!/bin/sh\n", encoding="utf-8")
+    code = cli.main(["install-project", str(proj), "--sidecar", str(sidecar)])
+    return code, json.loads(capsys.readouterr().out), proj, sidecar
+
+
+def test_install_project_writes_the_launch_plan(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=True, version="0.26.8"))
+    monkeypatch.setattr(server, "openusd_version", lambda: "26.8")
+
+    code, report, proj, sidecar = _install(tmp_path, capsys)
+
+    assert code == 0 and report["ok"] is True, report
+    assert report["openusd"] == {"runtime": "pxr", "version": "26.8"}
+    plan_file = proj / ".meshy-dcc" / "launch-plan.json"
+    assert report["launch_plan"] == str(plan_file)
+    plan = json.loads(plan_file.read_text(encoding="utf-8"))
+    assert plan == {
+        "schema_version": 1,
+        "dcc_type": "openusd",
+        "executable": str(sidecar),
+        "argv": ["{executable}", "serve", "--project", "{project}"],
+    }
+    assert (proj / ".meshy-dcc" / ".gitignore").read_text(encoding="utf-8") == "*\n"
+    assert sorted(path.name for path in (proj / ".meshy-dcc").iterdir()) == [".gitignore", "launch-plan.json"]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"make_project": False}, "project is not a directory"),
+        ({"make_sidecar": False}, "sidecar not found"),
+    ],
+)
+def test_install_project_refuses_bad_paths(tmp_path, capsys, kwargs, message):
+    code, report, proj, _ = _install(tmp_path, capsys, **kwargs)
+
+    assert code == 1 and report["ok"] is False
+    assert message in report["error"]
+    assert not (proj / ".meshy-dcc").exists()
+
+
+def test_install_project_needs_the_pxr_runtime(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
+
+    code, report, proj, _ = _install(tmp_path, capsys)
+
+    assert code == 1 and report["ok"] is False
+    assert "pxr" in report["error"]
+    assert not (proj / ".meshy-dcc").exists()
+
+
+class _FakeServer:
+    is_running = False
+    mcp_url = "http://127.0.0.1:1/mcp"
+    gateway_url = None
+
+    def start(self):
+        return self
+
+
+def test_serve_makes_the_project_the_first_root_and_working_directory(tmp_path, monkeypatch):
+    proj = tmp_path / "usd-project"
+    proj.mkdir()
+    downloads = str(tmp_path / "downloads")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(project.ROOTS_ENV, os.pathsep.join([downloads, str(proj)]))
+    started = {}
+
+    def fake_start_server(**kwargs):
+        started.update(kwargs)
+        return _FakeServer()
+
+    attached = []
+    monkeypatch.setattr(cli, "start_server", fake_start_server)
+    monkeypatch.setattr(cli, "stop_server", lambda: None)
+    monkeypatch.setattr(cli, "attach_safe_stop", lambda srv, stop: attached.append(srv))
+
+    assert cli.main(["serve", "--project", str(proj)]) == 0
+
+    assert started["project_dir"] == str(proj)
+    assert os.environ[project.ROOTS_ENV].split(os.pathsep) == [str(proj), downloads]
+    assert Path.cwd() == proj.resolve()
+    assert len(attached) == 1
+
+
+def test_serve_refuses_a_missing_project(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "start_server", lambda **kwargs: pytest.fail("must not start"))
+
+    assert cli.main(["serve", "--project", str(tmp_path / "missing")]) == 1
+    assert "project is not a directory" in capsys.readouterr().err
+
+
+def test_the_registry_reports_the_usd_core_release(monkeypatch):
+    pytest.importorskip("pxr")
+    from importlib.metadata import version
+
+    expected = version("usd-core")
+    assert server.openusd_version() == expected
+    assert server.OpenUsdServerOptions().to_core_options().gateway.dcc_version == expected
+
+
+def test_without_pxr_the_registry_says_text_fallback(monkeypatch):
+    from importlib.metadata import PackageNotFoundError
+
+    def missing(name):
+        raise PackageNotFoundError(name)
+
+    monkeypatch.setattr(server, "_distribution_version", missing)
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=False))
+
+    assert server.openusd_version() == "text-fallback"

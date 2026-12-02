@@ -59,9 +59,7 @@ def test_console_script_is_declared():
         eps = entry_points().get("console_scripts", [])  # type: ignore[attr-defined]
 
     script_names = {ep.name for ep in eps}
-    assert "meshy-dcc-openusd" in script_names, (
-        "Missing 'meshy-dcc-openusd' console_scripts entry point"
-    )
+    assert "meshy-dcc-openusd" in script_names, "Missing 'meshy-dcc-openusd' console_scripts entry point"
 
 
 def test_default_port_is_known():

@@ -7,3 +7,23 @@ adapter this one was forked from.
 
 - Meshy-owned adapter: the Python package is `meshy_dcc_openusd`, environment
   variables are `MESHY_DCC_OPENUSD_*`, and it runs on `meshy_dcc_core` 0.2.x.
+- New `meshy-openusd` skill. `import_model` copies a Meshy `.usdz` (or a
+  `.usd`/`.usda`/`.usdc`, packaged into one USDZ with its textures) into the
+  project's `assets/` and references it from the stage; `inspect_model` reads
+  back meshes, UVs, material bindings, UsdPreviewSurface parameters and every
+  texture with its resolution status; `validate_and_package` validates the
+  stage, writes a self-contained USDZ and reads it back. GLB and glTF are
+  refused with the USDZ route: download USDZ from Meshy, or convert with the
+  Blender connector.
+- One instance per project. `install-project <project> --sidecar <launcher>`
+  checks that `pxr` imports and writes `<project>/.meshy-dcc/launch-plan.json`;
+  `serve --project <dir>` runs the adapter with the project as its first
+  workspace root (`MESHY_DCC_OPENUSD_ALLOWED_ROOTS`) and working directory.
+- An instance launched by `meshy-dcc start-instance` advertises a safe stop.
+  Every tool saves before it returns, so a stop for that instance always
+  proceeds.
+- The registry reports the `usd-core` version (for example `26.8`).
+- `packaging/build_package.py` builds the macOS arm64 and Windows x64
+  packages: a pinned CPython 3.11.15 with `meshy_dcc_core`, this adapter and
+  `usd-core` 26.8, plus `bin/meshy-dcc-openusd` (`.cmd` on Windows).
+  OpenTimelineIO is not bundled; `openusd-timeline` reports it missing.
