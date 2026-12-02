@@ -37,6 +37,11 @@ is packaged into one USDZ with its textures first. GLB and glTF are refused
 with `unsupported_format`: download the model from Meshy as USDZ, or import
 the GLB with the Blender connector and export USDZ from there.
 
+Packages carry USD layers and images only: any other file a loose layer
+points at is left out and listed in `skipped_dependencies`, and files from
+outside the source's folder are listed in `external_dependencies`. Import
+loose USD files only from a source you trust; a USDZ is copied as it is.
+
 `inspect_model` reads the composed stage back: mesh, point and face counts,
 UV primvars, bound materials, UsdPreviewSurface parameters, and every
 UsdUVTexture with the surface inputs it feeds and whether its file resolves.
@@ -46,6 +51,8 @@ references, unbound materials and missing textures, writes
 back from inside it.
 
 ## Skills
+
+Nine skills; `skills/recipes/` holds worked examples, not a skill.
 
 | Skill | Purpose |
 | --- | --- |
@@ -66,7 +73,7 @@ fixes it in `suggested_fix`. See
 [validation and packaging boundaries](docs/native-validation.md) and
 [UVs and textures](docs/uv-textures.md).
 
-Without `pxr` (a wheel installed without the `openusd` extra) the adapter
+Without `pxr` (a source install without `usd-core`) the adapter
 falls back to bounded USDA text authoring for stages, prims and references and
 reports `runtime: "text-fallback"` in every result; materials, lights, cameras,
 animation, composition and the `meshy-openusd` tools need `pxr`.

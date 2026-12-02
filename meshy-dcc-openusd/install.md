@@ -40,19 +40,21 @@ verification creates and reopens a temporary stage.
 
 ```shell
 python -m pip install --no-deps <meshy_dcc_core wheel>
-python -m pip install "./meshy-dcc-openusd[openusd]"
+python -m pip install --no-deps ./meshy-dcc-openusd
+python -m pip install "usd-core>=24.11,<27"
 meshy-dcc-openusd install-project /path/to/scene --sidecar "$(command -v meshy-dcc-openusd)"
 meshy-dcc-openusd serve --project /path/to/scene
 ```
 
 `meshy_dcc_core` comes from the meshy-dcc-core GitHub releases, not PyPI, and
-this adapter from a checkout of this repository.
+this adapter from a checkout of this repository. Both install with `--no-deps`:
+the core wheel declares a server package that is not on PyPI.
 `MESHY_DCC_OPENUSD_ALLOWED_ROOTS` (a path list with the platform separator)
-adds workspace roots after the project. Without the `openusd` extra the
-adapter runs in text-fallback mode: bounded USDA authoring for stages, prims
-and references, reported as `runtime: "text-fallback"`; the material, light,
+adds workspace roots after the project. Without `usd-core` the adapter runs
+in text-fallback mode: bounded USDA authoring for stages, prims and
+references, reported as `runtime: "text-fallback"`; the material, light,
 camera, animation, composition and `meshy-openusd` tools need `pxr`.
-`openusd-timeline` also needs the `timeline` extra (OpenTimelineIO).
+`openusd-timeline` also needs `opentimelineio`.
 
 `meshy-dcc-openusd` with no command runs the service in the foreground;
 `--daemon --pidfile <file>` detaches it. Stop a daemon only after checking
@@ -79,7 +81,7 @@ temporary stage. `doctor` and `verify` never start the service.
 - `pxr_version_below_floor`: `usd-core` is older than 24.11; install 24.11 or
   newer below 27.
 - `install-project` reports that `pxr` is not importable: reinstall the
-  package; a wheel install needs the `openusd` extra.
+  package; a source install needs `usd-core`.
 - `path_outside_roots`: write inside the project, or add a root with
   `MESHY_DCC_OPENUSD_ALLOWED_ROOTS`.
 - `unsupported_format` for a `.glb`: download the model from Meshy as USDZ,

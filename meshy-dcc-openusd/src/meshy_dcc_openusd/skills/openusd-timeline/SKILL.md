@@ -5,7 +5,7 @@ description: >-
   into a USD stage time axis, export a stage back to OTIO, and assert
   round-trip parity.
 license: MIT
-compatibility: "Python 3.9+; meshy-dcc-core 0.2.x; requires pxr (usd-core) OpenUSD runtime; requires opentimelineio (pip install \"meshy-dcc-openusd[timeline]\")"
+compatibility: "Python 3.9+; meshy-dcc-core 0.2.x; requires pxr (usd-core) OpenUSD runtime; requires opentimelineio (not bundled in the Meshy DCC package)"
 allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:
@@ -23,17 +23,18 @@ Move an edit between OpenTimelineIO and a USD stage without hand-converting
 `RationalTime` into `startTimeCode` / `endTimeCode`.
 
 Requires the optional `opentimelineio` package. When it is missing every tool
-in this skill fails with an actionable error naming the extra instead of
-returning an empty result:
+in this skill fails with an actionable error naming the package instead of
+returning an empty result. The Meshy DCC package does not carry it; install it
+into the adapter's Python:
 
 ```bash
-pip install "meshy-dcc-openusd[timeline]"
+pip install "opentimelineio>=0.15,<1.0"
 ```
 
 ## Model
 
 `import_timeline` authors the edit under `/World/Timeline` (override with
-`timeline_prim_path`) as `Scope` prims carrying a `dccMcpOtio` `customData`
+`timeline_prim_path`) as `Scope` prims carrying a `meshyDccOtio` `customData`
 dictionary — one prim per track, and one per clip or gap — next to the stage
 time codes. That subtree is what `export_timeline` reads back, so a stage with
 no authored timeline still exports a single video track covering its time axis.
@@ -71,8 +72,8 @@ Always re-supply `start_time_code` when retrying an anchored import:
 
 ```bash
 # not: import_timeline(stage_file, otio_file)              # resets to 1..84
-meshy-dcc call openusd_timeline__import_timeline \
-  stage_file=shot.usda otio_file=shot.otio start_time_code=1001
+meshy-dcc call openusd_timeline__import_timeline --dcc-type openusd \
+  --json '{"stage_file": "shot.usda", "otio_file": "shot.otio", "start_time_code": 1001}'
 ```
 
 ## Workflow

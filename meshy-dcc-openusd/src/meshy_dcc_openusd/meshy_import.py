@@ -6,22 +6,27 @@ workspace roots (``MESHY_DCC_OPENUSD_ALLOWED_ROOTS``, the project first). A
 model may be read from anywhere: it is copied into the project's ``assets/``
 as one self-contained USDZ before the stage references it, so the project
 carries everything it needs.
+
+Packages built here carry only USD layers and images. A loose layer can point
+at any file on disk; every other file type is left out and listed in
+``skipped_dependencies``, and every dependency from outside the source's own
+folder is listed in ``external_dependencies``.
 """
 
 from __future__ import annotations
 
 import filecmp
+import hashlib
 import os
 import re
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from meshy_dcc_openusd.runtime import (
     OpenUsdError,
     _reuse_xform_op,
     create_stage,
-    package_usdz,
     require_pxr,
     validate_stage,
 )
@@ -38,6 +43,27 @@ GLTF_SOLUTIONS = [
     "Download the model from Meshy in USDZ format and import the .usdz file.",
     "Import the GLB with the Blender connector, export the scene as USDZ, and import that file.",
 ]
+#: What a package built here may carry: USD layers and the image formats OpenUSD
+#: reads (png, jpeg, bmp, tga and hdr through stb_image, OpenEXR, AVIF, and TIFF
+#: through OpenImageIO). Anything else a loose layer points at is left out.
+PACKAGE_SUFFIXES = frozenset(
+    (
+        ".usd",
+        ".usda",
+        ".usdc",
+        ".usdz",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".bmp",
+        ".tga",
+        ".hdr",
+        ".exr",
+        ".avif",
+        ".tif",
+        ".tiff",
+    )
+)
 #: Validation codes that block packaging on top of every error.
 BLOCKING_CODES = ("UNRESOLVED_REFERENCE", "UNBOUND_MATERIAL")
 #: The readback lists at most this many meshes; counts always cover all of them.
@@ -106,9 +132,7 @@ def import_model(
     require_pxr("Importing a Meshy model")
     from pxr import Sdf, Usd, UsdGeom  # type: ignore
 
-    model = Usd.Stage.Open(str(source))
-    if model is None:
-        raise MeshyOpenUsdError(f"Could not open the model as USD: {source}", "model_unreadable")
+    model = _open_usd(source, "model_unreadable", "the model")
     model_root = model.GetDefaultPrim() or next(iter(model.GetPseudoRoot().GetChildren()), None)
     if not model_root:
         raise MeshyOpenUsdError(f"The model has no prims: {source}", "model_empty")
@@ -116,15 +140,14 @@ def import_model(
     model_meters = float(UsdGeom.GetStageMetersPerUnit(model))
 
     stage_path = writable_path(stage_file, "stage_file")
-    name = _identifier(prim_name or source.stem)
-    asset = writable_path(str(stage_path.parent / "assets" / f"{_identifier(source.stem)}.usdz"), "asset")
+    model_name = _model_name(source)
+    name = _identifier(prim_name) if prim_name else model_name
+    asset = writable_path(str(stage_path.parent / "assets" / f"{model_name}.usdz"), "asset")
 
     stage_created = not stage_path.exists()
     if not stage_created:
         # Refuse before copying anything when the target prim is already taken.
-        existing = Usd.Stage.Open(str(stage_path))
-        if existing is None:
-            raise MeshyOpenUsdError(f"Could not open the stage: {stage_path}", "stage_unreadable")
+        existing = _open_usd(stage_path, "stage_unreadable", "the stage")
         parent = existing.GetDefaultPrim()
         if parent and existing.GetPrimAtPath(parent.GetPath().AppendChild(name)):
             raise MeshyOpenUsdError(
@@ -132,15 +155,16 @@ def import_model(
                 "prim_exists",
                 ["Pass a different prim_name."],
             )
-    asset_created = _place_asset(source, asset)
-    if stage_created:
-        create_stage(str(stage_path), name=stage_path.stem, up_axis=model_up_axis, meters_per_unit=model_meters)
-    stage = Usd.Stage.Open(str(stage_path))
-    layer = stage.GetRootLayer()
+    asset_created, dependencies = _place_asset(source, asset)
     asset_path = "./" + asset.relative_to(stage_path.parent).as_posix()
+    layer = None
     # Every edit stays in memory until one save at the end; a failure leaves the
     # project as it was.
     try:
+        if stage_created:
+            create_stage(str(stage_path), name=stage_path.stem, up_axis=model_up_axis, meters_per_unit=model_meters)
+        stage = _open_usd(stage_path, "stage_unreadable", "the stage")
+        layer = stage.GetRootLayer()
         parent = stage.GetDefaultPrim()
         if not parent:
             parent = stage.DefinePrim("/World", "Xform")
@@ -166,10 +190,11 @@ def import_model(
         _place(prim, translate, rotate, scale)
         layer.Save()
     except Exception:
-        layer.Reload()
-        if stage_created:
+        if layer is not None:
+            layer.Reload()
+        if stage_created and stage_path.exists():
             stage_path.unlink()
-        if asset_created:
+        if asset_created and asset.exists():
             asset.unlink()
         raise
 
@@ -192,6 +217,8 @@ def import_model(
         "model_file": str(source),
         "asset_file": str(asset),
         "asset_path": asset_path,
+        "skipped_dependencies": dependencies["skipped"],
+        "external_dependencies": dependencies["external"],
         "warnings": warnings,
         "readback": readback,
         "runtime": "pxr",
@@ -206,9 +233,7 @@ def inspect_model(stage_file: str = "scene.usda", prim_path: Optional[str] = Non
     require_pxr("Reading a model back")
     from pxr import Usd, UsdGeom, UsdShade  # type: ignore
 
-    stage = Usd.Stage.Open(str(path))
-    if stage is None:
-        raise MeshyOpenUsdError(f"Could not open the stage: {path}", "stage_unreadable")
+    stage = _open_usd(path, "stage_unreadable", "the stage")
     root = stage.GetPrimAtPath(prim_path) if prim_path else stage.GetPseudoRoot()
     if not root or not root.IsValid():
         raise MeshyOpenUsdError(f"Prim not found: {prim_path}", "prim_not_found")
@@ -283,7 +308,7 @@ def validate_and_package(
             "The stage is not ready to package: "
             + "; ".join(
                 [f"{issue['code']}: {issue['message']}" for issue in blocking]
-                + [f"texture {texture['file']} does not resolve" for texture in unresolved]
+                + [f"texture {texture['file'] or texture['shader']} does not resolve" for texture in unresolved]
             ),
             "not_ready_to_package",
             ["Follow each issue's suggested_fix, then package again."],
@@ -291,19 +316,25 @@ def validate_and_package(
             unresolved_textures=unresolved,
         )
 
-    packaged = package_usdz(str(path), str(target))
-    after = inspect_model(str(target))
-    if (
-        after["mesh_count"] != before["mesh_count"]
-        or after["texture_count"] != before["texture_count"]
-        or after["problems"]["unresolved_textures"]
-    ):
-        target.unlink()
-        raise MeshyOpenUsdError(
-            f"The package at {target} did not read back like the stage",
-            "package_readback_failed",
-            readback=after,
-        )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # Build and check the package beside the target; a previous package is only
+    # replaced by one that reads back.
+    with tempfile.TemporaryDirectory(prefix=".package-", dir=str(target.parent)) as directory:
+        staged = Path(directory) / target.name
+        dependencies = _package(path, staged)
+        after = inspect_model(str(staged))
+        if (
+            after["mesh_count"] != before["mesh_count"]
+            or after["texture_count"] != before["texture_count"]
+            or after["problems"]["unresolved_textures"]
+        ):
+            raise MeshyOpenUsdError(
+                f"The package for {path} did not read back like the stage; {target} was left as it was",
+                "package_readback_failed",
+                readback=_rebase(after, str(staged), str(target)),
+            )
+        os.replace(str(staged), str(target))
+        after = _rebase(after, str(staged), str(target))
     return {
         "stage_file": str(path),
         "package_file": str(target),
@@ -312,36 +343,170 @@ def validate_and_package(
             "summary": validation["summary"],
             "warnings": [issue for issue in validation["issues"] if issue["severity"] == "warning"],
         },
-        "package": packaged,
+        "package": {
+            "package_file": str(target),
+            "dependency_check": "performed",
+            "complete": True,
+            "unresolved_assets": [],
+        },
+        "skipped_dependencies": dependencies["skipped"],
+        "external_dependencies": dependencies["external"],
         "readback": after,
         "runtime": "pxr",
     }
 
 
-def _place_asset(source: Path, asset: Path) -> bool:
+def _place_asset(source: Path, asset: Path) -> Tuple[bool, Dict[str, List[Dict[str, str]]]]:
     """Put a self-contained USDZ of *source* at *asset*, reusing an identical copy.
 
-    Returns whether a new file was written.
+    A USDZ is copied as it is; a loose layer is packaged with its USD layers and
+    images only. Returns whether a new file was written, and the dependency report.
     """
+    if source.suffix.lower() == ".usdz":
+        dependencies = _scan(source)
     if source == asset:
-        return False
+        return False, dependencies
     asset.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".import-", dir=str(asset.parent)) as directory:
         staged = Path(directory) / asset.name
         if source.suffix.lower() == ".usdz":
             staged.write_bytes(source.read_bytes())
         else:
-            package_usdz(str(source), str(staged))
+            dependencies = _package(source, staged)
         if asset.exists():
             if filecmp.cmp(str(staged), str(asset), shallow=False):
-                return False
+                return False, dependencies
             raise MeshyOpenUsdError(
                 f"{asset} already holds a different model",
                 "asset_exists",
                 ["Rename the model file before importing it, or remove the old asset."],
             )
         os.replace(str(staged), str(asset))
-    return True
+    return True, dependencies
+
+
+class _DependencyFilter:
+    """A ``UsdUtils`` processing function that keeps USD layers and images only.
+
+    It records every dependency it drops and every one that comes from outside
+    *folder*. A packaged layer (inside a USDZ) is carried whole, so its
+    dependencies are never dropped; one that leaves its package is still listed.
+    """
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder.resolve()
+        self.skipped: Dict[Tuple[str, str], Dict[str, str]] = {}
+        self.external: Dict[Tuple[str, str], Dict[str, str]] = {}
+
+    def __call__(self, layer: Any, info: Any) -> Any:
+        from pxr import Ar, UsdUtils  # type: ignore
+
+        asset_path = info.assetPath
+        if not asset_path:
+            return info
+        resolved = layer.ComputeAbsolutePath(asset_path)
+        key = (layer.identifier, asset_path)
+        entry = {"layer": layer.identifier, "asset_path": asset_path, "resolved_path": resolved}
+        if layer.GetFileFormat().IsPackage() or Ar.IsPackageRelativePath(layer.identifier):
+            if not Ar.IsPackageRelativePath(resolved):
+                self.external[key] = entry
+            return info
+        outer = Ar.SplitPackageRelativePathOuter(resolved)[0] if Ar.IsPackageRelativePath(resolved) else resolved
+        if not self._inside(outer):
+            self.external[key] = entry
+        member = Ar.SplitPackageRelativePathInner(resolved)[1] if Ar.IsPackageRelativePath(resolved) else resolved
+        if Path(member).suffix.lower() not in PACKAGE_SUFFIXES:
+            self.skipped[key] = entry
+            return UsdUtils.DependencyInfo()
+        return info
+
+    def _inside(self, path: str) -> bool:
+        resolved = Path(path).resolve()
+        return resolved == self.folder or self.folder in resolved.parents
+
+    def report(self) -> Dict[str, List[Dict[str, str]]]:
+        return {
+            "skipped": [self.skipped[key] for key in sorted(self.skipped)],
+            "external": [self.external[key] for key in sorted(self.external)],
+        }
+
+
+def _scan(source: Path) -> Dict[str, List[Dict[str, str]]]:
+    """The dependency report for *source* without packaging it."""
+    from pxr import Sdf, UsdUtils  # type: ignore
+
+    dependency_filter = _DependencyFilter(source.parent)
+    try:
+        UsdUtils.ComputeAllDependencies(Sdf.AssetPath(str(source)), dependency_filter)
+    except Exception as exc:
+        raise MeshyOpenUsdError(
+            f"Could not read the dependencies of {source}: {_first_line(exc)}", "model_unreadable"
+        ) from None
+    return dependency_filter.report()
+
+
+def _package(source: Path, staged: Path) -> Dict[str, List[Dict[str, str]]]:
+    """Write a USDZ of *source* at *staged* carrying only USD layers and images."""
+    from pxr import Ar, Sdf, UsdUtils  # type: ignore
+
+    dependency_filter = _DependencyFilter(source.parent)
+    asset = Sdf.AssetPath(str(source))
+    context = Ar.GetResolver().CreateDefaultContextForAsset(str(source))
+    with tempfile.TemporaryDirectory(prefix=".localize-", dir=str(staged.parent)) as directory:
+        localized = Path(directory)
+        try:
+            with Ar.ResolverContextBinder(context):
+                _, _, unresolved = UsdUtils.ComputeAllDependencies(asset, dependency_filter)
+                unresolved = sorted({str(path) for path in unresolved})
+                if unresolved:
+                    raise MeshyOpenUsdError(
+                        f"{source} has unresolved dependencies: {', '.join(unresolved)}",
+                        "dependencies_unresolved",
+                        ["Repair or remove the missing files, then try again."],
+                        unresolved_dependencies=unresolved,
+                    )
+                # Copy the layers and images into a private folder, dropping every
+                # other file type, then package that copy.
+                localized_ok = UsdUtils.LocalizeAsset(asset, str(localized), False, dependency_filter)
+            root = localized / source.name
+            if not localized_ok or not root.is_file():
+                raise MeshyOpenUsdError(f"Could not collect the files of {source}", "package_failed")
+            if not UsdUtils.CreateNewUsdzPackage(Sdf.AssetPath(str(root)), str(staged)):
+                raise MeshyOpenUsdError(f"Could not package {source}", "package_failed")
+        except MeshyOpenUsdError:
+            raise
+        except Exception as exc:
+            raise MeshyOpenUsdError(f"Could not package {source}: {_first_line(exc)}", "package_failed") from None
+    return dependency_filter.report()
+
+
+def _open_usd(path: Path, code: str, what: str) -> Any:
+    """Open *path* as a stage, turning pxr's errors into a refusal without a C++ trace."""
+    from pxr import Usd  # type: ignore
+
+    try:
+        stage = Usd.Stage.Open(str(path))
+    except Exception:
+        stage = None
+    if stage is None:
+        raise MeshyOpenUsdError(f"Could not open {what} as USD: {path}", code)
+    return stage
+
+
+def _first_line(exc: BaseException) -> str:
+    lines = [line.strip() for line in str(exc).splitlines() if line.strip()]
+    return lines[-1] if lines else type(exc).__name__
+
+
+def _rebase(value: Any, old: str, new: str) -> Any:
+    """*value* with every string that starts with *old* moved under *new*."""
+    if isinstance(value, str):
+        return new + value[len(old) :] if value.startswith(old) else value
+    if isinstance(value, dict):
+        return {key: _rebase(item, old, new) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_rebase(item, old, new) for item in value]
+    return value
 
 
 def _place(prim: Any, translate: Any, rotate: Any, scale: Any) -> None:
@@ -361,6 +526,19 @@ def _identifier(value: str) -> str:
     """A valid USD prim name from a file stem or a requested name."""
     name = re.sub(r"[^A-Za-z0-9_]", "_", value.strip()) or "Model"
     return "_" + name if name[0].isdigit() else name
+
+
+def _model_name(source: Path) -> str:
+    """The asset and default prim name for *source*.
+
+    A file name that is not already a USD identifier (``机器人.usdz``) loses
+    characters, so it gets a short hash of the source path: different files never
+    share an asset.
+    """
+    name = _identifier(source.stem)
+    if name != source.stem:
+        name += "_" + hashlib.sha256(str(source).encode("utf-8")).hexdigest()[:8]
+    return name
 
 
 def _uv_primvars(mesh: Any) -> List[str]:

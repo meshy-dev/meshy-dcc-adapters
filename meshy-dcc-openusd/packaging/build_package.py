@@ -102,7 +102,9 @@ def python_archive(platform: str, given: "Path | None", work: Path) -> Path:
     spec = PLATFORMS[platform]
     archive = given or work / "python.tar.gz"
     if given is None:
-        urllib.request.urlretrieve(PBS + spec["archive"], archive)
+        # A stalled download fails instead of hanging the build.
+        with urllib.request.urlopen(PBS + spec["archive"], timeout=60) as response:
+            archive.write_bytes(response.read())
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     if digest != spec["sha256"]:
         raise SystemExit(f"{archive}: sha256 {digest}, expected {spec['sha256']}")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import shutil
 import zipfile
 from pathlib import Path
@@ -77,6 +78,8 @@ def test_import_usdz_copies_it_into_the_project_and_reads_everything_back(projec
     assert context["asset_file"] == str(project / "assets" / "meshy_robot.usdz")
     assert context["asset_path"] == "./assets/meshy_robot.usdz"
     assert (project / "assets" / "meshy_robot.usdz").read_bytes() == download.read_bytes()
+    assert context["skipped_dependencies"] == []
+    assert context["external_dependencies"] == []
     _assert_full_material(context["readback"])
 
     readback = _tool("inspect_model")(stage_file="scene.usda", prim_path="/World/meshy_robot")
@@ -278,3 +281,215 @@ def test_without_configured_roots_the_filesystem_root_is_not_a_workspace(monkeyp
 
     assert result["success"] is False
     assert result["error"] == "path_outside_roots"
+
+
+# ── what a package may carry ────────────────────────────────────────────────
+
+TRIANGLE = """#usda 1.0
+(
+    defaultPrim = "Model"
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+def Xform "Model"
+{
+    def Mesh "Tri" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (0, 1)] (interpolation = "vertex")
+        rel material:binding = </Model/Mat>
+    }
+    def Material "Mat"
+    {
+        token outputs:surface.connect = </Model/Mat/S.outputs:surface>
+        def Shader "S"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor.connect = </Model/Mat/T.outputs:rgb>
+            token outputs:surface
+        }
+        def Shader "T"
+        {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @TEXTURE@
+            float3 outputs:rgb
+        }
+    }
+}
+"""
+SECRET = b"secret bytes that must stay out of packages"
+
+
+def _secret(tmp_path: Path) -> Path:
+    secret = tmp_path / "private" / "secret.txt"
+    secret.parent.mkdir()
+    secret.write_bytes(SECRET)
+    return secret
+
+
+def _carries(package: Path, needle: bytes) -> bool:
+    """Whether any member of the package, or of a USDZ nested in it, contains *needle*."""
+
+    def search(archive: zipfile.ZipFile) -> bool:
+        for name in archive.namelist():
+            data = archive.read(name)
+            if needle in data:
+                return True
+            if name.endswith(".usdz") and search(zipfile.ZipFile(io.BytesIO(data))):
+                return True
+        return False
+
+    return search(zipfile.ZipFile(package))
+
+
+def _resolved(entries):
+    return [Path(entry["resolved_path"]).resolve() for entry in entries]
+
+
+@pytest.mark.parametrize("reference", ["absolute", "relative"])
+def test_a_loose_layer_cannot_carry_other_files_into_the_project(project, tmp_path, reference):
+    secret = _secret(tmp_path)
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    layer = exports / "lure.usda"
+    layer.write_text(TRIANGLE.replace("TEXTURE", str(secret) if reference == "absolute" else "../private/secret.txt"))
+
+    result = _tool("import_model")(model_path=str(layer))
+
+    assert result["success"] is True, result
+    context = result["context"]
+    assert not _carries(project / "assets" / "lure.usdz", SECRET)
+    assert _resolved(context["skipped_dependencies"]) == [secret.resolve()]
+    assert secret.resolve() in _resolved(context["external_dependencies"])
+    # The dropped file shows up as a missing texture, so packaging refuses rather than ship the hole.
+    assert context["readback"]["problems"]["unresolved_textures"]
+    assert _tool("validate_and_package")()["error"] == "not_ready_to_package"
+    assert not (project / "packages").exists()
+
+
+def test_textures_in_a_sibling_folder_still_package_and_are_listed(project, tmp_path):
+    exports = tmp_path / "exports"
+    layer = write_model_layer(exports / "model", "statue")
+    shutil.move(str(exports / "model" / "textures"), str(exports / "textures"))
+    layer.write_text(layer.read_text().replace("./textures/", "../textures/"))
+
+    result = _tool("import_model")(model_path=str(layer))
+
+    assert result["success"] is True, result
+    context = result["context"]
+    assert context["skipped_dependencies"] == []
+    expected = sorted((exports / "textures" / f"{name}.png").resolve() for name in CHANNELS)
+    assert sorted(_resolved(context["external_dependencies"])) == expected
+    assert sum(name.endswith(".png") for name in zipfile.ZipFile(project / "assets" / "statue.usdz").namelist()) == 4
+    assert context["readback"]["complete"] is True
+
+    packaged = _tool("validate_and_package")()
+    assert packaged["success"] is True, packaged
+    assert packaged["context"]["external_dependencies"] == []
+    assert packaged["context"]["readback"]["complete"] is True
+
+
+def test_packaging_skips_other_files_the_stage_references(project, tmp_path, download):
+    from pxr import Sdf, Usd
+
+    secret = _secret(tmp_path)
+    assert _tool("import_model")(model_path=str(download))["success"] is True
+    stage = Usd.Stage.Open(str(project / "scene.usda"))
+    stage.GetPrimAtPath("/World").CreateAttribute("notes", Sdf.ValueTypeNames.Asset).Set(str(secret))
+    stage.GetRootLayer().Save()
+
+    result = _tool("validate_and_package")()
+
+    assert result["success"] is True, result
+    context = result["context"]
+    assert not _carries(project / "packages" / "scene.usdz", SECRET)
+    assert _resolved(context["skipped_dependencies"]) == [secret.resolve()]
+    assert _resolved(context["external_dependencies"]) == [secret.resolve()]
+    _assert_full_material(context["readback"])
+
+
+# ── unreadable input, failed output ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize("payload", [b"", b"this is not a zip", b"glTF\x02\x00\x00\x00" + bytes(64)])
+def test_a_corrupt_usdz_is_reported_unreadable(project, tmp_path, payload):
+    broken = tmp_path / "broken.usdz"
+    broken.write_bytes(payload)
+
+    result = _tool("import_model")(model_path=str(broken))
+
+    assert result["success"] is False
+    assert result["error"] == "model_unreadable"
+    assert "traceback" not in result["context"]
+    assert "Error in" not in result["message"]
+    assert list(project.iterdir()) == []
+
+    inspected = _tool("inspect_model")(stage_file=str(broken))
+    assert inspected["error"] == "stage_unreadable"
+
+
+def test_a_package_that_does_not_read_back_keeps_the_previous_one(project, download, monkeypatch):
+    from meshy_dcc_openusd import meshy_import
+
+    assert _tool("import_model")(model_path=str(download))["success"] is True
+    real_inspect = meshy_import.inspect_model
+    broken = {"on": True}
+
+    def inspect(stage_file="scene.usda", prim_path=None):
+        result = real_inspect(stage_file, prim_path)
+        if broken["on"] and str(stage_file).endswith(".usdz"):
+            result = dict(result, mesh_count=result["mesh_count"] + 1)
+        return result
+
+    monkeypatch.setattr(meshy_import, "inspect_model", inspect)
+    packages = project / "packages"
+
+    first = _tool("validate_and_package")()
+    assert first["error"] == "package_readback_failed"
+    assert list(packages.iterdir()) == []
+
+    broken["on"] = False
+    assert _tool("validate_and_package")()["success"] is True
+    previous = (packages / "scene.usdz").read_bytes()
+
+    broken["on"] = True
+    assert _tool("import_model")(model_path=str(download), prim_name="Second")["success"] is True
+    again = _tool("validate_and_package")()
+    assert again["error"] == "package_readback_failed"
+    assert (packages / "scene.usdz").read_bytes() == previous
+    assert [path.name for path in packages.iterdir()] == ["scene.usdz"]
+
+
+def test_a_stage_that_cannot_be_created_takes_the_copied_asset_with_it(project, download, monkeypatch):
+    from meshy_dcc_openusd import meshy_import
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(meshy_import, "create_stage", fail)
+
+    result = _tool("import_model")(model_path=str(download))
+
+    assert result["success"] is False
+    assert not (project / "scene.usda").exists()
+    assert list((project / "assets").iterdir()) == []
+
+
+def test_different_non_ascii_names_get_different_assets(project, tmp_path):
+    robot = write_model_usdz(tmp_path / "a", "机器人")
+    car = write_model_usdz(tmp_path / "b", "小汽车")
+
+    first = _tool("import_model")(model_path=str(robot))
+    second = _tool("import_model")(model_path=str(car))
+
+    assert first["success"] is True, first
+    assert second["success"] is True, second
+    assert first["context"]["asset_file"] != second["context"]["asset_file"]
+    assert first["context"]["prim_path"] != second["context"]["prim_path"]
+    assert len(list((project / "assets").glob("*.usdz"))) == 2
+    again = _tool("import_model")(model_path=str(robot), prim_name="RobotAgain")
+    assert again["context"]["asset_file"] == first["context"]["asset_file"]

@@ -378,9 +378,9 @@ def set_stage_metadata(
 # Stage validation
 # ---------------------------------------------------------------------------
 
-#: Stable validation rule codes. ``PIP-788`` owns the final ``ValidationIssue``
-#: schema; this map is the code registry that schema will consume. The same rule
-#: set is applied by both the pxr and the text-fallback runtime.
+#: Stable validation rule codes: the registry the ``ValidationIssue`` schema in
+#: ``validation.py`` consumes. The same rule set is applied by both the pxr and
+#: the text-fallback runtime.
 VALIDATION_RULES: Dict[str, str] = {
     "INVALID_STAGE_HEADER": "Text USD layer must start with a #usda header",
     "BINARY_LAYER_REQUIRES_PXR": "Binary USD layer can only be validated with the pxr package",
@@ -1718,7 +1718,7 @@ def _minimal_usda(name: str, up_axis: str, meters_per_unit: float) -> str:
         ")\n\n"
         'def Xform "World"\n'
         "{\n"
-        f'    custom string dccMcpProjectName = "{safe_name}"\n'
+        f'    custom string meshyDccProjectName = "{safe_name}"\n'
         "}\n"
     )
 

@@ -14,7 +14,9 @@ adapter this one was forked from.
   texture with its resolution status; `validate_and_package` validates the
   stage, writes a self-contained USDZ and reads it back. GLB and glTF are
   refused with the USDZ route: download USDZ from Meshy, or convert with the
-  Blender connector.
+  Blender connector. Packages carry USD layers and images only; other files a
+  loose layer points at are left out and listed, and files from outside the
+  source's folder are listed too.
 - One instance per project. `install-project <project> --sidecar <launcher>`
   checks that `pxr` imports and writes `<project>/.meshy-dcc/launch-plan.json`;
   `serve --project <dir>` runs the adapter with the project as its first

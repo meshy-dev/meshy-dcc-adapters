@@ -3,7 +3,7 @@
 ``opentimelineio`` is an **optional** dependency declared as the ``timeline``
 extra::
 
-    pip install "meshy-dcc-openusd[timeline]"
+    pip install "opentimelineio>=0.15,<1.0"
 
 Nothing here imports ``opentimelineio`` at module import time: the adapter must
 keep importing and working in environments without it. Every entry point that
@@ -15,7 +15,7 @@ Authored model
 --------------
 An OTIO timeline is authored into the stage as a small USD subtree built from
 ``Scope`` prims, each carrying a flat ``customData`` dictionary under
-``dccMcpOtio``::
+``meshyDccOtio``::
 
     /World/Timeline                kind="timeline"  name, rate, duration_frames
       /World/Timeline/V1           kind="track"     name, otio_kind, index
@@ -50,7 +50,7 @@ from meshy_dcc_openusd.runtime import OpenUsdError, detect_runtime, require_pxr
 DEFAULT_TIMELINE_PRIM_PATH = "/World/Timeline"
 
 #: ``customData`` key holding the flat OTIO payload dictionary.
-OTIO_CUSTOM_DATA_KEY = "dccMcpOtio"
+OTIO_CUSTOM_DATA_KEY = "meshyDccOtio"
 
 #: Fallback frame rate when neither OTIO nor the stage declares one.
 DEFAULT_RATE = 24.0
@@ -60,7 +60,7 @@ PARITY_TOLERANCE = 1e-6
 
 _MISSING_OTIO_MESSAGE = (
     "OpenTimelineIO runtime is required for this tool but is not available. "
-    'Install it with: pip install "meshy-dcc-openusd[timeline]"'
+    'Install it with: pip install "opentimelineio>=0.15,<1.0"'
 )
 
 _MAX_SAMPLE_SCAN_PRIMS = 500

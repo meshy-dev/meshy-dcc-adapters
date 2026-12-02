@@ -71,6 +71,6 @@ class TestAnimationPxrAvailable:
         create_stage(stage_file)
         define_xform(stage_file, "/World/Asset")
         samples = [{"time": 1, "value": 0.5}, {"time": 60, "value": 1.0}]
-        result = author_attribute_samples(stage_file, "/World/Asset", "dccMcp:slider", samples)
+        result = author_attribute_samples(stage_file, "/World/Asset", "meshyDcc:slider", samples)
         assert result["sample_count"] == 2
         assert result["runtime"] == "pxr"

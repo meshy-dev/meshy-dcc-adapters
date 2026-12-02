@@ -2,8 +2,9 @@ tools:
   - name: import_model
     description: >-
       Copy a Meshy .usdz/.usd/.usda/.usdc model into the project's assets/ and reference it under the
-      stage's default prim; reads back meshes, UVs, materials and textures. glTF/GLB is refused with
-      the USDZ route.
+      stage's default prim; reads back meshes, UVs, materials and textures. A loose layer is packaged
+      with its USD layers and images only; skipped and outside files are listed. glTF/GLB is refused
+      with the USDZ route.
     input_schema:
       type: object
       required: [model_path]
@@ -82,7 +83,8 @@ tools:
   - name: validate_and_package
     description: >-
       Validate the stage, refuse unresolved references, unbound materials and missing textures, then
-      write a self-contained .usdz and read the package back.
+      write a self-contained .usdz of USD layers and images, read it back, and list skipped and
+      outside files.
     input_schema:
       type: object
       properties:

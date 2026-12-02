@@ -142,3 +142,27 @@ def test_the_cli_takes_the_shared_release_arguments(builder, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["build_package.py", "--core-wheel", "x.whl", "--platform", "linux"])
     with pytest.raises(SystemExit):
         builder.main()
+
+
+def test_the_python_download_has_a_timeout(builder, tmp_path, monkeypatch):
+    seen = {}
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def urlopen(url, timeout=None):
+        seen.update(url=url, timeout=timeout)
+        return Response(b"payload")
+
+    monkeypatch.setattr(builder.urllib.request, "urlopen", urlopen)
+    monkeypatch.setitem(builder.PLATFORMS["macos-arm64"], "sha256", hashlib.sha256(b"payload").hexdigest())
+
+    archive = builder.python_archive("macos-arm64", None, tmp_path)
+
+    assert archive.read_bytes() == b"payload"
+    assert seen["url"].endswith(builder.PLATFORMS["macos-arm64"]["archive"])
+    assert seen["timeout"] and seen["timeout"] > 0

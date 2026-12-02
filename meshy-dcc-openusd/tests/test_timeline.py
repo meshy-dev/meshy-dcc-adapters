@@ -138,7 +138,7 @@ def test_require_otio_names_the_timeline_extra(monkeypatch):
     message = str(caught.value)
     assert "Importing an OTIO timeline" in message
     assert "opentimelineio" in message.lower()
-    assert "meshy-dcc-openusd[timeline]" in message
+    assert "opentimelineio" in message
 
 
 @needs_otio
@@ -609,7 +609,13 @@ def test_import_rejects_unusable_arguments(tmp_path):
 
 def _load_skill_script(name: str):
     path = (
-        Path(__file__).parents[1] / "src" / "meshy_dcc_openusd" / "skills" / "openusd-timeline" / "scripts" / f"{name}.py"
+        Path(__file__).parents[1]
+        / "src"
+        / "meshy_dcc_openusd"
+        / "skills"
+        / "openusd-timeline"
+        / "scripts"
+        / f"{name}.py"
     )
     spec = importlib.util.spec_from_file_location(f"openusd_timeline_{name}", path)
     assert spec and spec.loader

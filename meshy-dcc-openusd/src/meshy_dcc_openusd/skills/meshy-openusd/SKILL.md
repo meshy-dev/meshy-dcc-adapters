@@ -48,8 +48,25 @@ metadata:
    errors, `UNRESOLVED_REFERENCE`, `UNBOUND_MATERIAL` and textures that do not
    resolve (`not_ready_to_package`, with the issues), then writes
    `packages/<stage>.usdz` and reopens it to confirm the meshes and textures
-   read back from inside the package. The package is self-contained: it
-   opens without the project, for example in Blender's USD importer.
+   read back from inside the package. A previous package is replaced only by
+   one that reads back. The package is self-contained: it opens without the
+   project, for example in Blender's USD importer.
+
+## What a package carries
+
+Packages built by `import_model` (from a loose layer) and `validate_and_package`
+carry USD layers (`.usd`, `.usda`, `.usdc`, `.usdz`) and images (`.png`,
+`.jpg`, `.jpeg`, `.bmp`, `.tga`, `.hdr`, `.exr`, `.avif`, `.tif`, `.tiff`)
+only. Any other file a layer points at is left out and listed in
+`skipped_dependencies`; every dependency from outside the source file's folder
+is listed in `external_dependencies`, so you can see what came from elsewhere.
+
+A loose `.usd`/`.usda`/`.usdc` can point at any file on the machine, including
+images outside its folder, which are packaged. Import loose USD files only from
+a source you trust, and check `external_dependencies` before sharing a
+package. A USDZ is copied as it is and brings nothing from outside itself.
+A corrupt file is refused with `model_unreadable` (import) or
+`stage_unreadable` (`inspect_model`).
 
 `warnings` in the import result flag an up-axis or unit mismatch between the
 model and an existing stage; USD does not convert them, so rotate or scale the
