@@ -8,7 +8,7 @@ import sys
 import zipfile
 from dataclasses import replace
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -294,6 +294,7 @@ def _pending_sidecar(request, archive: Path, digest: str) -> tuple[dict, dict]:
         "selected_dcc_sha256": receipt["dcc_sha256"],
         "socket_endpoint": receipt["socket_endpoint"],
         "zbrush_commands_origin": str(zbrush_origin),
+        "zbrush_commands_origin_source": "module_file",
         "zbrush_version": "2026.1",
     }
     return receipt, session
@@ -343,7 +344,9 @@ def _commit_sidecar(
     return receipt, session
 
 
-def _embedded_readiness(request, receipt: dict, *, origin: Optional[Path] = None) -> dict:
+def _embedded_readiness(
+    request, receipt: dict, *, origin: Optional[Path] = None, source: Optional[str] = "module_file"
+) -> dict:
     adapter_path = request.asset_dir / "meshy_dcc_zbrush" / "__init__.py"
     zbrush_origin = origin
     if zbrush_origin is None:
@@ -366,6 +369,8 @@ def _embedded_readiness(request, receipt: dict, *, origin: Optional[Path] = None
         "zbrush_commands_origin": str(zbrush_origin),
         "zbrush_version": "2026.1",
     }
+    if source is not None:
+        session["zbrush_commands_origin_source"] = source
     return {
         "success": True,
         "entry": {"dcc_pid": 5252, "instance_id": instance_id, "mcp_url": mcp_url},
@@ -1616,8 +1621,14 @@ def _verify_sidecar_with_origin(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     origin,
+    *,
+    source: Any = "module_file",
+    session_overrides: Optional[dict] = None,
 ):
-    """Install the sidecar, then verify against a chosen zbrush.commands origin."""
+    """Install the sidecar, then verify against a chosen zbrush.commands origin.
+
+    ``source=None`` leaves the origin unlabelled, as a plugin loaded before this change does.
+    """
 
     from meshy_dcc_zbrush.install_lifecycle import run_lifecycle
 
@@ -1626,63 +1637,15 @@ def _verify_sidecar_with_origin(
     digest = _build_sidecar_archive(archive)
     receipt, session = _pending_sidecar(request, archive, digest)
     session["zbrush_commands_origin"] = str(origin(receipt, tmp_path))
+    session.pop("zbrush_commands_origin_source")
+    if source is not None:
+        session["zbrush_commands_origin_source"] = source
+    session.update(session_overrides or {})
     _bind_sidecar(monkeypatch, request, session)
     result = run_lifecycle(replace(request, operation="verify"))
     receipt_path = request.asset_dir / ".meshy-dcc" / "receipts" / "zbrush.json"
     stored = json.loads(receipt_path.read_text(encoding="utf-8")) if receipt_path.exists() else {}
     return receipt, stored, result
-
-
-def test_embedded_zbrush_commands_product_root_origin_passes_sidecar_host_identity(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # ZBrush 2026.2+ builds zbrush.commands into the host executable and reports the signed
-    # product root as the module origin instead of a sibling native module.
-    receipt, stored, result = _verify_sidecar_with_origin(tmp_path, monkeypatch, lambda r, _t: Path(r["dcc_root"]))
-
-    assert result["exit_code"] == 0
-    assert result["directly_usable"] is True
-    assert stored["runtime_identity"]["zbrush_commands_origin"] == str(Path(receipt["dcc_root"]).resolve())
-    assert stored["runtime_identity"]["zbrush_commands_sha256"] == receipt["dcc_sha256"]
-
-
-def test_embedded_zbrush_commands_host_executable_origin_passes_sidecar_host_identity(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    receipt, stored, result = _verify_sidecar_with_origin(tmp_path, monkeypatch, lambda r, _t: Path(r["dcc_path"]))
-
-    assert result["exit_code"] == 0
-    assert result["directly_usable"] is True
-    assert stored["runtime_identity"]["zbrush_commands_sha256"] == receipt["dcc_sha256"]
-
-
-def test_embedded_zbrush_commands_product_root_origin_passes_embedded_host_identity(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import meshy_dcc_core.install_lifecycle as core_lifecycle
-
-    import meshy_dcc_zbrush.install_lifecycle as lifecycle
-
-    request = replace(_request(tmp_path), mode="embedded")
-    archive = tmp_path / "embedded.zip"
-    with zipfile.ZipFile(archive, "w") as payload:
-        payload.writestr("embedded/meshy_dcc_zbrush/__init__.py", "PLUGIN = True\n")
-        payload.writestr("embedded/meshy_dcc_zbrush_plugin.py", "PLUGIN_ENTRY = True\n")
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    assert lifecycle.run_lifecycle(request, plugin_archive=archive, expected_sha256=digest)["exit_code"] == 50
-    receipt_path = request.asset_dir / ".meshy-dcc" / "receipts" / "zbrush.json"
-    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-    readiness = _embedded_readiness(request, receipt, origin=Path(receipt["dcc_root"]))
-    monkeypatch.setattr(core_lifecycle, "wait_for_sidecar_ready", lambda **_kwargs: readiness)
-    monkeypatch.setattr(lifecycle, "_process_executable", lambda _pid: Path(request.dcc_path))
-    monkeypatch.setattr(lifecycle, "_process_start_identity", lambda _pid: "start-5252")
-
-    result = lifecycle.run_lifecycle(replace(request, operation="verify"))
-
-    assert result["exit_code"] == 0
-    stored = json.loads(receipt_path.read_text(encoding="utf-8"))
-    assert stored["runtime_identity"]["zbrush_commands_origin"] == str(Path(receipt["dcc_root"]).resolve())
-    assert stored["runtime_identity"]["zbrush_commands_sha256"] == receipt["dcc_sha256"]
 
 
 def _write_file(path: Path, data: bytes = b"payload") -> Path:
@@ -1727,6 +1690,149 @@ def test_zbrush_commands_origin_outside_the_selected_product_is_rejected(
     assert result["exit_code"] == 40
     assert result["stage"] == "host_identity"
     assert result["directly_usable"] is False
+
+
+def test_host_executable_origin_passes_sidecar_verify_and_binds_the_product_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ZBrush 2026.2+: zbrush.commands has no __file__, so the bridge reports the running host
+    # executable and labels it as such.
+    receipt, stored, result = _verify_sidecar_with_origin(
+        tmp_path, monkeypatch, lambda r, _t: Path(r["dcc_path"]), source="host_executable"
+    )
+
+    assert result["exit_code"] == 0
+    assert result["directly_usable"] is True
+    assert stored["runtime_identity"]["zbrush_commands_origin"] == str(Path(receipt["dcc_path"]).resolve())
+    assert stored["runtime_identity"]["zbrush_commands_sha256"] == receipt["dcc_sha256"]
+
+
+@pytest.mark.parametrize(
+    ("source", "origin_name"),
+    [
+        # A working directory that happens to be the product root is not the host executable.
+        ("host_executable", "product-root"),
+        ("host_executable", "native-module"),
+        # A module __file__ is never a directory or the host binary.
+        ("module_file", "product-root"),
+        ("module_file", "host-executable"),
+        ("cwd", "host-executable"),
+        ("unresolved", "host-executable"),
+        ("", "host-executable"),
+        (["host_executable"], "host-executable"),
+        # An unlabelled origin comes from a plugin loaded before this install; for a built-in
+        # module it reported the working directory.
+        (None, "product-root"),
+        (None, "host-executable"),
+        (None, "native-module"),
+    ],
+)
+def test_untrusted_or_mislabelled_zbrush_commands_origin_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: Any, origin_name: str
+) -> None:
+    def resolve(receipt: dict, _root: Path) -> Path:
+        product_root = Path(receipt["dcc_root"])
+        origins = {
+            "product-root": lambda: product_root,
+            "native-module": lambda: _write_file(product_root / "Python" / "zbrush" / "commands.pyd"),
+            "host-executable": lambda: Path(receipt["dcc_path"]),
+        }
+        return origins[origin_name]()
+
+    _receipt, _stored, result = _verify_sidecar_with_origin(tmp_path, monkeypatch, resolve, source=source)
+
+    assert result["exit_code"] == 40
+    assert result["stage"] == "host_identity"
+    assert result["directly_usable"] is False
+
+
+@pytest.mark.parametrize("forgery", ["session-digest", "host-bytes-changed"])
+def test_host_executable_origin_still_rejects_a_forged_product_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, forgery: str
+) -> None:
+    def resolve(receipt: dict, _root: Path) -> Path:
+        if forgery == "host-bytes-changed":
+            Path(receipt["dcc_path"]).write_bytes(b"MZ" + b"\1" * 126)
+        return Path(receipt["dcc_path"])
+
+    overrides = {"selected_dcc_sha256": "b" * 64} if forgery == "session-digest" else None
+    _receipt, _stored, result = _verify_sidecar_with_origin(
+        tmp_path, monkeypatch, resolve, source="host_executable", session_overrides=overrides
+    )
+
+    assert result["exit_code"] == 40
+    assert result["stage"] == "host_identity"
+    assert result["directly_usable"] is False
+
+
+@pytest.mark.parametrize(
+    ("origin_name", "source", "exit_code"),
+    [
+        ("host-executable", "host_executable", 0),
+        ("product-root", "host_executable", 40),
+        ("product-root", None, 40),
+    ],
+)
+def test_embedded_verify_binds_a_host_executable_origin_to_the_selected_executable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, origin_name: str, source: Optional[str], exit_code: int
+) -> None:
+    import meshy_dcc_core.install_lifecycle as core_lifecycle
+
+    import meshy_dcc_zbrush.install_lifecycle as lifecycle
+
+    request = replace(_request(tmp_path), mode="embedded")
+    archive = tmp_path / "embedded.zip"
+    with zipfile.ZipFile(archive, "w") as payload:
+        payload.writestr("embedded/meshy_dcc_zbrush/__init__.py", "PLUGIN = True\n")
+        payload.writestr("embedded/meshy_dcc_zbrush_plugin.py", "PLUGIN_ENTRY = True\n")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    assert lifecycle.run_lifecycle(request, plugin_archive=archive, expected_sha256=digest)["exit_code"] == 50
+    receipt_path = request.asset_dir / ".meshy-dcc" / "receipts" / "zbrush.json"
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    origin = Path(receipt["dcc_path"] if origin_name == "host-executable" else receipt["dcc_root"])
+    readiness = _embedded_readiness(request, receipt, origin=origin, source=source)
+    monkeypatch.setattr(core_lifecycle, "wait_for_sidecar_ready", lambda **_kwargs: readiness)
+    monkeypatch.setattr(lifecycle, "_process_executable", lambda _pid: Path(request.dcc_path))
+    monkeypatch.setattr(lifecycle, "_process_start_identity", lambda _pid: "start-5252")
+
+    result = lifecycle.run_lifecycle(replace(request, operation="verify"))
+
+    assert result["exit_code"] == exit_code
+    if exit_code == 0:
+        stored = json.loads(receipt_path.read_text(encoding="utf-8"))
+        assert stored["runtime_identity"]["zbrush_commands_sha256"] == receipt["dcc_sha256"]
+    else:
+        assert result["stage"] == "host_identity"
+
+
+def test_rollback_says_restored_files_do_not_unload_the_loaded_plugin(tmp_path: Path) -> None:
+    from meshy_dcc_zbrush.install_contract import load_install_sop_schema
+    from meshy_dcc_zbrush.install_lifecycle import run_lifecycle
+
+    request = _request(tmp_path)
+    archive = tmp_path / "plugin.zip"
+    digest = _build_sidecar_archive(archive)
+    assert run_lifecycle(request, plugin_archive=archive, expected_sha256=digest)["exit_code"] == 50
+
+    result = run_lifecycle(replace(request, operation="verify", socket_port=1))
+
+    assert result["exit_code"] == 40
+    assert not (request.asset_dir / ".meshy-dcc" / "receipts" / "zbrush.json").exists()
+    assert "does not unload" in result["reason"]
+    # Quit ZBrush and reinstall, then a fresh ZBrush process, then verify: a restart before the
+    # reinstall would load the restored files and leave the new candidate unloaded.
+    steps = result["next_steps"]
+    assert [step["id"] for step in steps] == [
+        "reinstall-after-rollback",
+        "restart-zbrush-after-rollback",
+        "verify-zbrush",
+    ]
+    operations = [step["command"][step["command"].index("meshy_dcc_zbrush.cli") + 1] for step in (steps[0], steps[2])]
+    assert operations == ["install", "verify"]
+    assert "--yes" in steps[0]["command"]
+    assert steps[0]["description"].startswith("Quit ZBrush")
+    assert "unloads a plugin ZBrush already loaded" in steps[1]["why"]
+    Draft202012Validator(load_install_sop_schema()).validate(result)
 
 
 @pytest.mark.parametrize("edition", [0, 1, 2])
