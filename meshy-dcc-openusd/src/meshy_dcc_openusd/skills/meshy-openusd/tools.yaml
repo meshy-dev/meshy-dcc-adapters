@@ -1,0 +1,111 @@
+tools:
+  - name: import_model
+    description: >-
+      Copy a Meshy .usdz/.usd/.usda/.usdc model into the project's assets/ and reference it under the
+      stage's default prim; reads back meshes, UVs, materials and textures. A loose layer is packaged
+      with its USD layers and images only; skipped and outside files are listed. glTF/GLB is refused
+      with the USDZ route.
+    input_schema:
+      type: object
+      required: [model_path]
+      properties:
+        model_path:
+          type: string
+          description: The Meshy model file; may be outside the project (it is copied in).
+        stage_file:
+          type: string
+          default: scene.usda
+          description: Stage to import into, inside the project; created when missing.
+        prim_name:
+          type: string
+          description: Name of the new prim under the default prim; defaults to the model file name.
+        arc:
+          type: string
+          enum: [reference, payload]
+          default: reference
+          description: Composition arc for the model.
+        translate:
+          type: array
+          items: {type: number}
+          minItems: 3
+          maxItems: 3
+        rotate:
+          type: array
+          items: {type: number}
+          minItems: 3
+          maxItems: 3
+          description: XYZ Euler angles in degrees.
+        scale:
+          type: array
+          items: {type: number}
+          minItems: 3
+          maxItems: 3
+    read_only: false
+    destructive: false
+    idempotent: false
+    execution: sync
+    timeout_hint_secs: 120
+    source_file: scripts/import_model.py
+    annotations:
+      read_only_hint: false
+      destructive_hint: false
+      idempotent_hint: false
+    next-tools:
+      on-success:
+        - meshy_openusd__inspect_model
+        - meshy_openusd__validate_and_package
+
+  - name: inspect_model
+    description: >-
+      Read back the composed stage (or one prim): mesh, point and face counts, UV primvars, bound
+      materials, UsdPreviewSurface parameters and every texture with its resolution status.
+    input_schema:
+      type: object
+      properties:
+        stage_file:
+          type: string
+          default: scene.usda
+          description: Stage or package (.usd, .usda, .usdc, .usdz) to read.
+        prim_path:
+          type: string
+          description: Only read this prim and its descendants.
+    read_only: true
+    destructive: false
+    idempotent: true
+    execution: sync
+    timeout_hint_secs: 60
+    source_file: scripts/inspect_model.py
+    annotations:
+      read_only_hint: true
+      destructive_hint: false
+      idempotent_hint: true
+
+  - name: validate_and_package
+    description: >-
+      Validate the stage, refuse unresolved references, unbound materials and missing textures, then
+      write a self-contained .usdz of USD layers and images, read it back, and list skipped and
+      outside files.
+    input_schema:
+      type: object
+      properties:
+        stage_file:
+          type: string
+          default: scene.usda
+          description: Stage to package.
+        output_file:
+          type: string
+          description: Destination .usdz inside the project; defaults to packages/<stage name>.usdz.
+        strict:
+          type: boolean
+          default: false
+          description: Treat missing production metadata as errors.
+    read_only: false
+    destructive: false
+    idempotent: true
+    execution: sync
+    timeout_hint_secs: 180
+    source_file: scripts/validate_and_package.py
+    annotations:
+      read_only_hint: false
+      destructive_hint: false
+      idempotent_hint: true

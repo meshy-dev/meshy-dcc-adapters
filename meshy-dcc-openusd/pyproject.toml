@@ -1,0 +1,114 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "meshy-dcc-openusd"
+version = "0.1.0"
+description = "OpenUSD adapter for Meshy DCC: headless USD stage authoring, validation and USDZ packaging"
+authors = [{ name = "Meshy", email = "support@meshy.ai" }]
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+keywords = ["openusd", "usd", "usdz", "dcc", "mcp"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Graphics :: 3D Modeling",
+    "Topic :: Multimedia :: Graphics :: 3D Rendering",
+]
+
+dependencies = [
+    "meshy-dcc-core>=0.2.0,<0.3.0",
+]
+
+[project.optional-dependencies]
+openusd = [
+    "usd-core>=24.11,<27",
+]
+timeline = [
+    "opentimelineio>=0.15,<1.0",
+]
+test = [
+    "pytest>=8",
+    "ruff>=0.8",
+    "PyYAML>=6",
+    "jsonschema>=4.18",
+    "usd-core>=24.11,<27",
+]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+    "PyYAML>=6",
+    "jsonschema>=4.18",
+    "usd-core>=24.11,<27",
+    "build>=1.2",
+]
+
+[project.urls]
+Homepage = "https://github.com/meshy-dev/meshy-dcc-adapters/tree/main/meshy-dcc-openusd"
+Repository = "https://github.com/meshy-dev/meshy-dcc-adapters"
+Issues = "https://github.com/meshy-dev/meshy-dcc-adapters/issues"
+
+[project.scripts]
+meshy-dcc-openusd = "meshy_dcc_openusd.cli:main"
+
+[project.entry-points."meshy_dcc.adapters"]
+openusd = "meshy_dcc_openusd:OpenUsdMcpServer"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/meshy_dcc_openusd"]
+artifacts = [
+    "src/meshy_dcc_openusd/skills/**",
+]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/meshy_dcc_openusd",
+    "tests",
+    "tools",
+    "README.md",
+    "docs/uv-textures.md",
+    "docs/native-validation.md",
+    "install.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-v --tb=short"
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "C4"]
+ignore = [
+    "E501",
+    "B008",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["meshy_dcc_openusd"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]
+"tests/e2e/*.py" = ["E402"]
+"src/meshy_dcc_openusd/skills/**/scripts/*.py" = ["E402"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
