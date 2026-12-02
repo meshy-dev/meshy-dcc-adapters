@@ -30,8 +30,15 @@ def create_constraint_network(
         return hou_missing_error()
     try:
         relation_type = validate_choice(constraint_type, CONSTRAINT_TYPES, "constraint_type")
+        if relationship_parent and relation_type is None:
+            raise ValueError(
+                "constraint_type {!r} has no constraint relationship DOP in Houdini; "
+                "omit relationship_parent to create only the constraint network".format(constraint_type)
+            )
         validate_identifier(network_name)
-        relationship_name = validate_identifier(relationship_name or relation_type)
+        relationship_name = relationship_name or relation_type
+        if relationship_name is not None:
+            relationship_name = validate_identifier(relationship_name)
         dopnet = require_category(get_node(hou, dopnet_path), "Dop", children=True)
         relation_parent = (
             require_category(get_node(hou, relationship_parent), "Dop", children=True)

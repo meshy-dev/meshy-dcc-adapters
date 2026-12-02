@@ -277,14 +277,39 @@ def test_create_constraint_network_rolls_back_new_relationship_and_existing_edit
     assert network.parm("timescale").eval() == network.parm("size").eval() == 1
 
 
-@pytest.mark.parametrize("constraint_type", ["rope", "wire"])
-def test_create_constraint_network_rejects_unknown_type(constraint_type):
+def test_create_constraint_network_rejects_unknown_type():
     root, geo, hou = scene()
     dopnet = root.createNode("dopnet")
     with patch.dict(sys.modules, {"hou": hou}):
-        result = _load("create_constraint_network.py").create_constraint_network(dopnet.path(), constraint_type)
+        result = _load("create_constraint_network.py").create_constraint_network(dopnet.path(), "rope")
     assert not result["success"]
     assert "Unsupported constraint_type" in skill_error_detail(result)
+    assert dopnet.children() == ()
+
+
+def test_create_constraint_network_accepts_wire_without_a_relationship():
+    """Without relationship_parent, wire only creates the constraint network, as before."""
+    root, geo, hou = scene()
+    dopnet = root.createNode("dopnet")
+    with patch.dict(sys.modules, {"hou": hou}):
+        result = _load("create_constraint_network.py").create_constraint_network(dopnet.path(), "wire")
+    assert result["success"], result
+    assert result["context"]["relationship_path"] is None
+    assert [child.type().name() for child in dopnet.children()] == ["constraintnetwork"]
+    assert dopnet.children()[0].inputs() == ()
+
+
+def test_create_constraint_network_rejects_a_wire_relationship_before_mutation():
+    root, geo, hou = scene()
+    dopnet = root.createNode("dopnet")
+    with patch.dict(sys.modules, {"hou": hou}), patch.object(dopnet, "createNode", wraps=dopnet.createNode) as create:
+        result = _load("create_constraint_network.py").create_constraint_network(
+            dopnet.path(), "wire", relationship_parent=dopnet.path()
+        )
+    assert not result["success"]
+    detail = skill_error_detail(result)
+    assert "wire" in detail and "relationship DOP" in detail and "omit relationship_parent" in detail
+    create.assert_not_called()
     assert dopnet.children() == ()
 
 

@@ -82,7 +82,8 @@ relationships need a Bullet solver. `relationship_parent` must be the same DOP
 network as `dopnet_path`; a SOP parent is rejected before anything is created,
 because these relationship node types are DOPs. `network_name` and
 `relationship_name` must differ, since both nodes live in that network.
-Houdini has no wire constraint relationship node, so `wire` is not accepted.
+Houdini has no wire constraint relationship node, so `wire` only creates the
+constraint network: it is rejected when `relationship_parent` is given.
 
 ## Pyro and volumetric building blocks
 

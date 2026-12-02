@@ -132,7 +132,7 @@ tools:
     description: >-
       Create a DOP constraint network and optionally wire a glue, Bullet soft or
       cone-twist relationship DOP into input 1. Supply constraint geometry
-      through parameters.soppath.
+      through parameters.soppath. wire creates only the network.
     source_file: scripts/create_constraint_network.py
     execution: sync
     affinity: main
@@ -154,7 +154,10 @@ tools:
           description: Absolute path of a DOP network.
         constraint_type:
           type: string
-          enum: [glue, soft, cone]
+          enum: [glue, soft, wire, cone]
+          description: >-
+            Relationship type. wire has no relationship DOP in Houdini, so it is
+            rejected when relationship_parent is given.
         network_name:
           type: string
           default: constraintnetwork1
