@@ -385,6 +385,77 @@ class RuntimeTest < Minitest::Test
     end
   end
 
+  class QuietSocket
+    attr_reader :closed
+
+    def recv_nonblock(*_args, exception: true)
+      :wait_readable
+    end
+
+    def set_encoding(_encoding); end
+
+    def closed?
+      @closed == true
+    end
+
+    def close
+      @closed = true
+    end
+  end
+
+  def test_authenticated_connections_beyond_the_pending_pool_still_leave_room_to_accept
+    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    connections = {}
+    12.times do
+      socket = QuietSocket.new
+      connections[socket] = MeshyDcc::SketchupAdapter::ConnectionState.new(
+        socket: socket, phase: :waiting, authenticated: true, response_queue: Queue.new, request_deadline: Time.now.to_f + 5
+      )
+    end
+    pending = Array.new(MeshyDcc::SketchupAdapter::MAX_PENDING_CONNECTIONS) do |index|
+      socket = QuietSocket.new
+      connections[socket] = MeshyDcc::SketchupAdapter::ConnectionState.new(
+        socket: socket, phase: :reading, authenticated: false, buffer: +''.b, accepted_at: now + index, io_deadline: now + 5
+      )
+      socket
+    end
+    @runtime.instance_variable_set(:@connections, connections)
+    incoming = [QuietSocket.new]
+    listener = Object.new
+    listener.define_singleton_method(:accept_nonblock) { incoming.empty? ? raise(IO::EAGAINWaitReadable) : incoming.shift }
+    @runtime.instance_variable_set(:@listener, listener)
+    read_sets = []
+    newcomer = incoming.first
+
+    IO.stub(:select, lambda { |reads, _writes, _errors, _timeout|
+      read_sets << reads
+      [reads.include?(listener) ? [listener] : [], []]
+    }) do
+      @runtime.send(:pump_socket_events)
+    end
+
+    # 20 connections in all, but only 12 authenticated: the listener stays in
+    # the read set, the newcomer is accepted and the oldest pending one goes.
+    assert_includes read_sets.first, listener
+    assert connections.key?(newcomer)
+    assert pending.first.closed?
+    assert_equal 12, connections.values.count(&:authenticated)
+    assert_equal MeshyDcc::SketchupAdapter::MAX_PENDING_CONNECTIONS, connections.values.count { |state| !state.authenticated }
+  end
+
+  def test_a_frame_with_the_wrong_token_is_not_counted_as_authenticated
+    state = MeshyDcc::SketchupAdapter::ConnectionState.new(
+      buffer: JSON.generate(
+        'jsonrpc' => '2.0', 'id' => 'c' * 32, 'token' => 'wrong-token', 'method' => 'bridge.health', 'params' => {}
+      ).b,
+      phase: :reading,
+      authenticated: false
+    )
+
+    assert_raises(SecurityError) { @runtime.send(:process_request_payload, state) }
+    refute state.authenticated
+  end
+
   def test_stop_timer_pump_closes_slow_clients
     Dir.mktmpdir do |directory|
       slow = nil

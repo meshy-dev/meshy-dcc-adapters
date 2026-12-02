@@ -927,6 +927,67 @@ class MeshyCommandsTest < Minitest::Test
     Sketchup.version = nil
   end
 
+  # When closing stops before every window is gone, SketchUp is not quit (it
+  # would stop at a save prompt for what is left), and the outcome is kept
+  # for the next status query instead of looking like a normal exit.
+  def stop_status
+    @commands.execute('diagnostics.ping', {})['last_stop']
+  end
+
+  def test_windows_left_open_when_focus_does_not_move_are_not_quit_over
+    Sketchup.platform = :platform_osx
+    stuck = model
+    other = FakeModel.new
+    other.modified = true
+    Sketchup.windows = [stuck, other]
+    # The close is acknowledged, but the same model keeps the focus.
+    stuck.define_singleton_method(:close) do |ignore_changes = false|
+      close_calls << ignore_changes
+      true
+    end
+    assert_nil stop_status
+
+    @commands.execute('session.quit', 'discard_unsaved' => true)
+    UI.fire_timers!
+
+    assert_equal 0, Sketchup.quit_calls
+    assert_empty other.close_calls
+    status = stop_status
+    assert_equal 'windows_left_open', status['outcome']
+    assert_equal 'focus_unchanged', status['reason']
+    assert_equal 1, status['windows_closed']
+  end
+
+  def test_a_focused_model_that_is_no_longer_valid_stops_the_closing_without_a_quit
+    Sketchup.platform = :platform_osx
+    gone = model
+    gone.define_singleton_method(:valid?) { false }
+    other = FakeModel.new
+    other.modified = true
+    Sketchup.windows = [gone, other]
+
+    @commands.execute('session.quit', 'discard_unsaved' => true)
+    UI.fire_timers!
+
+    assert_equal 0, Sketchup.quit_calls
+    assert_equal [[], []], [gone.close_calls, other.close_calls]
+    assert_equal %w[windows_left_open model_invalid], stop_status.values_at('outcome', 'reason')
+  end
+
+  def test_more_windows_than_the_limit_are_not_quit_over
+    Sketchup.platform = :platform_osx
+    windows = [model] + Array.new(MeshyDcc::SketchupAdapter::Commands::MAX_WINDOWS_CLOSED + 1) { FakeModel.new }
+    Sketchup.windows = windows.dup
+
+    @commands.execute('session.quit', 'discard_unsaved' => true)
+    UI.fire_timers!
+
+    closed = windows.count { |window| window.close_calls == [true] }
+    assert_equal MeshyDcc::SketchupAdapter::Commands::MAX_WINDOWS_CLOSED, closed
+    assert_equal 0, Sketchup.quit_calls
+    assert_equal %w[windows_left_open window_limit], stop_status.values_at('outcome', 'reason')
+  end
+
   def test_a_host_that_says_it_is_not_mdi_has_one_model
     Sketchup.platform = :platform_osx
     Sketchup.mdi_answer = false

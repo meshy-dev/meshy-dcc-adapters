@@ -151,6 +151,10 @@ Ruby API shows only the focused one, so there a stop is refused with
 `unsaved_state_unknown` unless `--discard-unsaved` is given; with it, SketchUp
 is asked to close every model window without saving and then quit (the reply
 says this was requested; the instance's state afterwards shows the outcome).
+If closing stops while a window may still be open (the closed model keeps the
+focus, the focused model is no longer valid, or 64 windows were closed),
+SketchUp is not quit, since it would stop at a save prompt. `get_status` then
+reports `last_stop.outcome: "windows_left_open"` with the reason.
 Before SketchUp 2024.0, closing a model can leave no window focused while
 others stay open, so there a discard stop is refused with
 `manual_close_required`: close the other windows by hand. A SketchUp the user

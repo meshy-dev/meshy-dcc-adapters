@@ -42,6 +42,10 @@ The adapter has two process boundaries and one mandatory thread-affinity hop.
   are told apart by the live model object, not `Model#guid` (a copied file
   shares it). `Model#close` focuses the next window only from 2024.0, so an
   older multi-window host refuses the discard with `manual_close_required`.
+  SketchUp is quit only once no model is focused; when closing stops early
+  (the closed model keeps the focus, the focused model is invalid, or the
+  64-window limit) it stays up, and `diagnostics.ping` (`get_status`) reports
+  `last_stop: {outcome: "windows_left_open", reason, windows_closed}`.
 
 ## Mutation invariants
 

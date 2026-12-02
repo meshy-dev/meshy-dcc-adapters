@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'pathname'
+require 'time'
 require_relative 'verification'
 
 module MeshyDcc
@@ -126,7 +127,9 @@ module MeshyDcc
           'plugin_path' => File.expand_path(__dir__),
           'host_thread_id' => Thread.current.object_id,
           'command_count' => @commands.length,
-          'model_valid' => model.valid?
+          'model_valid' => model.valid?,
+          # How the last safe stop ended when it did not quit SketchUp.
+          'last_stop' => @last_stop
         }
       end
 
@@ -380,7 +383,10 @@ module MeshyDcc
           if discard && single
             current.close(true) if modified && current.respond_to?(:close)
           elsif discard
-            close_model_windows_without_saving
+            reason, closed = close_model_windows_without_saving
+            # A window may still be open, possibly unsaved: Sketchup.quit would
+            # stop at its save prompt, so stay up and say so instead.
+            next record_windows_left_open(reason, closed) if reason
           end
           Sketchup.quit
         end
@@ -409,20 +415,39 @@ module MeshyDcc
       end
 
       # Model#close closes only the focused model on macOS, so close whatever
-      # is focused until no other live model takes its place. The live model
-      # object names the window: Model#guid names the saved file, and a copy
-      # of a file shares it until it is modified and saved.
+      # is focused until no model is focused any more. The live model object
+      # names the window: Model#guid names the saved file, and a copy of a file
+      # shares it until it is modified and saved.
+      #
+      # Returns [nil, count] once nothing is focused, or [reason, count] when it
+      # stopped while a window may still be open: the model just closed is
+      # still focused, the focused model is no longer valid, or the window
+      # limit was reached.
       def close_model_windows_without_saving
         closed = []
         MAX_WINDOWS_CLOSED.times do
           current = Sketchup.active_model
-          break unless current.respond_to?(:close)
-          break if closed.any? { |model| model.equal?(current) }
-          break if current.respond_to?(:valid?) && !current.valid?
+          return [nil, closed.length] if current.nil?
+          return ['focus_unchanged', closed.length] if closed.any? { |model| model.equal?(current) }
+          return ['model_invalid', closed.length] if current.respond_to?(:valid?) && !current.valid?
+          return ['model_not_closable', closed.length] unless current.respond_to?(:close)
 
           closed << current
           current.close(true)
         end
+        Sketchup.active_model.nil? ? [nil, closed.length] : ['window_limit', closed.length]
+      end
+
+      def record_windows_left_open(reason, closed)
+        @last_stop = {
+          'outcome' => 'windows_left_open',
+          'reason' => reason,
+          'windows_closed' => closed,
+          'at' => Time.now.utc.iso8601
+        }
+        warn("Meshy DCC safe stop did not quit SketchUp: model windows may still be open (#{reason}, " \
+             "#{closed} closed). Close them by hand, then quit SketchUp.")
+        nil
       end
 
       def export_model(params)

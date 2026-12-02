@@ -422,6 +422,54 @@ class CommandsTest < Minitest::Test
     refute_in_delta 1.0, check['actual'][0], 0.01 # rotated and scaled, not the identity
   end
 
+  # A group or component that was already turned, scaled and mirrored: the
+  # read-back must compose the new transform with the old one, in that order.
+  def turned_scaled_mirrored
+    pivot = Geom::Point3d.new(1, 2, 3)
+    Geom::Transformation.rotation(pivot, [1, 1, 0], 40.degrees) * Geom::Transformation.scaling(pivot, 2, 0.5, -1)
+  end
+
+  def requested_transform(entity, translation_inches, axis, degrees, scale)
+    centre = entity.bounds.center
+    Geom::Transformation.translation(translation_inches) *
+      Geom::Transformation.rotation(centre, axis, degrees.degrees) *
+      Geom::Transformation.scaling(centre, *scale)
+  end
+
+  def assert_composed_on_the_old_transformation(entity)
+    before = entity.transformation
+    metres = MeshyDcc::SketchupAdapter::Commands::UNIT_FACTORS.fetch('meters')
+    requested = requested_transform(entity, [0.2 * metres, 0, 0], [0, 0, 1], 30, [1, 3, 1])
+
+    result = @commands.execute(
+      'entity.transform',
+      'entity_id' => entity.persistent_id,
+      'translation' => [0.2, 0, 0],
+      'rotation_axis' => [0, 0, 1],
+      'rotation_degrees' => 30,
+      'scale' => [1, 3, 1]
+    )
+
+    check = result['verification']['checks'].find { |entry| entry['check'] == 'transformation' }
+    (requested * before).to_a.zip(check['expected']).each { |want, got| assert_in_delta want, got, 1e-9 }
+    refute_equal (before * requested).to_a.map { |value| value.round(9) }, check['expected'].map { |value| value.round(9) }
+    assert_equal check['expected'].map { |value| value.round(9) }, check['actual'].map { |value| value.round(9) }
+  end
+
+  def test_transforming_a_group_that_was_already_turned_scaled_and_mirrored
+    group = model.entities.add_group
+    group.drift_bounds(4, 2, 1)
+    group.transform!(turned_scaled_mirrored)
+
+    assert_composed_on_the_old_transformation(group)
+  end
+
+  def test_transforming_a_component_that_was_already_turned_scaled_and_mirrored
+    instance = model.entities.add_instance(FakeDefinition.new('Chair'), turned_scaled_mirrored)
+
+    assert_composed_on_the_old_transformation(instance)
+  end
+
   def test_a_group_rotation_that_did_not_take_effect_is_rejected
     group = model.entities.add_group
     group.drift_bounds(4, 2, 1)

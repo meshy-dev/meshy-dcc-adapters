@@ -1307,6 +1307,45 @@ def test_verify_ignores_a_bootstrap_error_written_before_this_install(tmp_path, 
     assert len(asked) == 1
 
 
+@pytest.mark.parametrize("written", ["not a time", "", None])
+def test_verify_reports_a_bootstrap_error_whose_time_cannot_be_read(tmp_path, monkeypatch, written):
+    # Only an entry provably older than this install is ignored; one whose
+    # time cannot be read might be this install's own failure.
+    plugins_dir = tmp_path / "SketchUp" / "SketchUp 2026" / "SketchUp" / "Plugins"
+    plugins_dir.parent.mkdir(parents=True)
+    report = install.plan("install", plugins_dir, None, None)
+    install._install_from_report(report)
+    receipt = install._read_receipt(plugins_dir)
+    assert install._parse_timestamp(receipt["installed_at"]) is not None
+    record = {"stage": "startup", "error_class": "RuntimeError", "message": "startup failed"}
+    if written is not None:
+        record["timestamp"] = written
+    bootstrap_log = plugins_dir / install.BOOTSTRAP_ERRORS_RELATIVE_PATH
+    bootstrap_log.parent.mkdir(parents=True)
+    bootstrap_log.write_text(install.json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(
+        install,
+        "_python_import_check",
+        lambda _python, _identity: {
+            "success": True,
+            "importable": True,
+            "version": install.__version__,
+        },
+    )
+    monkeypatch.setattr(
+        install,
+        "wait_for_sidecar_ready",
+        lambda **_kwargs: (_ for _ in ()).throw(
+            AssertionError("readiness must not hide bootstrap")
+        ),
+    )
+
+    verification = install.verify_install(plugins_dir, Path(report["python"]), 0.0)
+
+    assert verification["failure_stage"] == "bootstrap"
+    assert "startup failed" in verification["failure_reason"]
+
+
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
