@@ -52,6 +52,16 @@ The bridge accepts loopback HTTP endpoints only. Run it with `affinity:any`;
 never block Unreal's game thread while making an HTTP request back into the
 same editor process.
 
+The `describe_toolset` operation keeps its name on every engine version, but
+its result is whatever the engine's description tool returns. Newer engines
+advertise `describe_toolsets` in place of `describe_toolset`; the bridge then
+reads its input schema, passes the toolset name in its single string-array
+parameter, and sets `include_schemas=true`, so the result is that tool's
+toolset list with tool schemas. A schema without exactly one such parameter and
+a boolean `include_schemas`, or one that requires other arguments, returns an
+error. Engines that advertise only `describe_toolset` keep the singular call. A
+failed plural call is not retried through the singular tool.
+
 ## Scripts
 
 - `prepare_official_mcp`
