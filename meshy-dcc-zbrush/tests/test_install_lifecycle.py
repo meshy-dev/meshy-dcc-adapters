@@ -1822,6 +1822,10 @@ def _operation(step: dict) -> str:
     return step["command"][step["command"].index("meshy_dcc_zbrush.cli") + 1]
 
 
+def _cli_operations(steps: list) -> list[str]:
+    return [_operation(step) for step in steps if "meshy_dcc_zbrush.cli" in step.get("command", [])]
+
+
 def _assert_install_sop_report(result: dict) -> None:
     from meshy_dcc_core.deployment.install_sop import validate_install_sop_report
 
@@ -1852,12 +1856,15 @@ def test_rollback_of_a_fresh_install_says_restored_files_do_not_unload_the_loade
         "restart-zbrush-after-rollback",
         "verify-zbrush",
     ]
-    assert [_operation(steps[0]), _operation(steps[2])] == ["install", "verify"]
-    assert "--yes" in steps[0]["command"]
+    # The receipt does not record the local ZIP, and an install or upgrade without
+    # --plugin-archive fetches the payload online: the retry is described, not run.
+    assert _cli_operations(steps) == ["status", "verify"]
     assert steps[0]["description"].startswith("Quit ZBrush")
+    assert "original install command" in steps[0]["description"]
+    assert "--plugin-archive" in steps[0]["description"] and "--sha256" in steps[0]["description"]
     assert "unloads a plugin ZBrush already loaded" in steps[1]["why"]
     _assert_install_sop_report(result)
-    # Following the first step puts the candidate back in place, pending verification.
+    # Rerunning the original command with the same ZIP stages the candidate again.
     retried = run_lifecycle(request, plugin_archive=archive, expected_sha256=digest)
     assert retried["exit_code"] == 50
 
@@ -1891,17 +1898,61 @@ def test_rollback_of_an_upgrade_retries_the_upgrade(tmp_path: Path, monkeypatch:
         "restart-zbrush-after-rollback",
         "verify-zbrush",
     ]
-    assert [_operation(steps[0]), _operation(steps[2])] == ["upgrade", "verify"]
+    assert _cli_operations(steps) == ["status", "verify"]
     assert steps[0]["command"][steps[0]["command"].index("--version") + 1] == "0.2.25"
-    assert "--yes" in steps[0]["command"]
     assert steps[0]["description"].startswith("Quit ZBrush")
+    assert "original upgrade command" in steps[0]["description"]
+    assert "--plugin-archive" in steps[0]["description"] and "--sha256" in steps[0]["description"]
     _assert_install_sop_report(result)
-    # Install refuses to replace the restored installation; the suggested upgrade does not.
+    # Install refuses to replace the restored installation; rerunning the upgrade does not.
     refused = run_lifecycle(replace(upgrade, operation="install"), plugin_archive=second, expected_sha256=second_digest)
     assert refused["exit_code"] == 10
     assert refused["stage"] == "existing_install"
     retried = run_lifecycle(upgrade, plugin_archive=second, expected_sha256=second_digest)
     assert retried["exit_code"] == 50
+
+
+def test_rollback_steps_use_the_rolled_back_install_settings_not_the_verify_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import meshy_dcc_zbrush.bridge as bridge_module
+    from meshy_dcc_zbrush.install_lifecycle import run_lifecycle
+
+    request = replace(_request(tmp_path), socket_port=4321)
+    archive = tmp_path / "plugin.zip"
+    digest = _build_sidecar_archive(archive)
+    assert run_lifecycle(request, plugin_archive=archive, expected_sha256=digest)["exit_code"] == 50
+    receipt_path = request.asset_dir / ".meshy-dcc" / "receipts" / "zbrush.json"
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+
+    class UnreachableBridge:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def connect(self) -> None:
+            raise ConnectionRefusedError("nothing listening")
+
+        def disconnect(self) -> None:
+            pass
+
+    monkeypatch.setattr(bridge_module, "SocketBridge", UnreachableBridge)
+
+    # The CLI fills omitted options with defaults: another release and the default port.
+    result = run_lifecycle(replace(request, operation="verify", version="9.9.9", socket_port=19876))
+
+    assert result["exit_code"] == 40
+    assert not receipt_path.exists()
+    steps = result["next_steps"]
+    assert _cli_operations(steps) == ["status", "verify"]
+    for step in (steps[0], steps[2]):
+        command = step["command"]
+        assert command[command.index("--version") + 1] == "0.2.24"
+        assert command[command.index("--mode") + 1] == "sidecar"
+        assert command[command.index("--socket-host") + 1] == "127.0.0.1"
+        assert command[command.index("--socket-port") + 1] == "4321"
+        assert command[command.index("--dcc-path") + 1] == receipt["dcc_path"]
+    assert steps[1]["command"] == [receipt["dcc_path"]]
+    _assert_install_sop_report(result)
 
 
 @pytest.mark.parametrize("edition", [0, 1, 2])
