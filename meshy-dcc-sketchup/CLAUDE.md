@@ -55,10 +55,12 @@ shares no names with one. Keep `LICENSE` and `NOTICE` intact.
   object (never `Model#guid`, which a copied file shares). Before 2024.0
   `Model#close` may leave nothing focused, so there the discard is refused with
   `manual_close_required`. The stop reply says the close was requested, not
-  done. `Sketchup.quit` runs only once no model is focused; if closing stops
-  early, SketchUp stays up and `diagnostics.ping` reports
-  `last_stop.outcome: "windows_left_open"`. Keep that conservative until a
-  real host proves otherwise.
+  done. `Sketchup.quit` runs only once no model is focused (`active_model`
+  nil or false, never only one of them); if closing stops early, SketchUp
+  stays up and `diagnostics.ping` reports `last_stop.outcome:
+  "windows_left_open"` (the `get_status` tool's `context.last_stop`), also in
+  the error's `data` when no model is focused. The next accepted stop clears
+  it. Keep that conservative until a real host proves otherwise.
 - The bridge counts a connection as authenticated once its one request frame
   passes the token check. Unauthenticated connections have
   `AUTH_DEADLINE_SECS` (2 s) and their own `MAX_PENDING_CONNECTIONS` pool; get

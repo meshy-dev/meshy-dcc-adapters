@@ -19,6 +19,9 @@
 module Sketchup
   class << self
     attr_accessor :active_model, :windows, :mdi_answer
+    # What active_model gives once the last window has closed: nil, or false,
+    # which the API documents as its return value when there is no model.
+    attr_accessor :no_model
     attr_writer :version, :platform
 
     # :platform_win by default, a host with one model.
@@ -45,7 +48,7 @@ module Sketchup
     def close_window(model)
       return unless @windows&.delete(model)
 
-      @active_model = @windows.first
+      @active_model = @windows.empty? ? @no_model : @windows.first
     end
 
     def version
@@ -66,6 +69,7 @@ module Sketchup
       @platform = nil
       @mdi_answer = nil
       @windows = nil
+      @no_model = nil
     end
   end
 

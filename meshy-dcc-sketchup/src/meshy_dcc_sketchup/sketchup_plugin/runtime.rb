@@ -359,7 +359,9 @@ module MeshyDcc
                  end
         { 'result' => result }
       rescue HostRefusal => e
-        { 'error' => { 'code' => e.code, 'message' => e.message } }
+        error = { 'code' => e.code, 'message' => e.message }
+        error['data'] = e.data if e.data
+        { 'error' => error }
       rescue VerificationFailure => e
         # The read-back payload has to survive the trip to the Python side, so
         # it is forwarded verbatim under `data` instead of being flattened into

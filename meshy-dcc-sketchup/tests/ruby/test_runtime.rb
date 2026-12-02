@@ -674,6 +674,25 @@ class RuntimeTest < Minitest::Test
     assert_equal({ 'error' => { 'code' => 'unsaved_changes', 'message' => 'save first' } }, response)
   end
 
+  def test_a_health_check_refused_with_no_model_carries_the_last_stop
+    last_stop = { 'outcome' => 'windows_left_open', 'reason' => 'focus_unchanged', 'windows_closed' => 0 }
+    commands = Object.new
+    commands.define_singleton_method(:execute) do |_method, _params|
+      raise MeshyDcc::SketchupAdapter::HostRefusal.new('host_error', 'No active SketchUp model',
+                                                       'last_stop' => last_stop)
+    end
+    @runtime.instance_variable_set(:@commands, commands)
+    request = MeshyDcc::SketchupAdapter::Request.new(id: 'e' * 32, method: 'bridge.health', params: {})
+
+    response = @runtime.send(:execute_request, request)
+
+    assert_equal(
+      { 'error' => { 'code' => 'host_error', 'message' => 'No active SketchUp model',
+                     'data' => { 'last_stop' => last_stop } } },
+      response
+    )
+  end
+
   def test_request_deadline_uses_the_meshy_dcc_field
     deadline = ((Time.now.to_f + 30) * 1000).to_i
     envelope = { 'method' => 'model.inspect', 'params' => { '_meshy_dcc_deadline_unix_ms' => deadline } }

@@ -42,10 +42,20 @@ The adapter has two process boundaries and one mandatory thread-affinity hop.
   are told apart by the live model object, not `Model#guid` (a copied file
   shares it). `Model#close` focuses the next window only from 2024.0, so an
   older multi-window host refuses the discard with `manual_close_required`.
-  SketchUp is quit only once no model is focused; when closing stops early
-  (the closed model keeps the focus, the focused model is invalid, or the
-  64-window limit) it stays up, and `diagnostics.ping` (`get_status`) reports
-  `last_stop: {outcome: "windows_left_open", reason, windows_closed}`.
+  SketchUp is quit only once no model is focused (`Sketchup.active_model` is
+  nil or false: the API documents false, `Model#close` mentions nil). When
+  closing stops early it stays up and records
+  `last_stop: {outcome: "windows_left_open", reason, windows_closed, at}`.
+  `reason` is `focus_unchanged` (a closed model keeps the focus),
+  `model_invalid` (the focused model is invalid), `model_not_closable` (what is
+  focused has no `close`) or `window_limit` (64 closed, a model still
+  focused); `windows_closed` counts the windows that went away; `at` is UTC
+  ISO 8601. `diagnostics.ping` returns it, so the `get_status` tool
+  (`bridge.health`) has it in `context.last_stop`. With no model focused,
+  `diagnostics.ping` is still refused (`host_error`, "No active SketchUp
+  model"), with `last_stop` in the error's `data`; the sidecar puts it in the
+  tool result's `context.last_stop` and in the not-ready status. The next
+  accepted `session.quit` clears it; a refused one leaves it.
 
 ## Mutation invariants
 

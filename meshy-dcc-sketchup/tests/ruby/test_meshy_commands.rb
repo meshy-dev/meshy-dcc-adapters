@@ -929,9 +929,19 @@ class MeshyCommandsTest < Minitest::Test
 
   # When closing stops before every window is gone, SketchUp is not quit (it
   # would stop at a save prompt for what is left), and the outcome is kept
-  # for the next status query instead of looking like a normal exit.
+  # for the next status query instead of looking like a normal exit. With no
+  # model focused the status query is refused, and the refusal carries it.
   def stop_status
     @commands.execute('diagnostics.ping', {})['last_stop']
+  rescue MeshyDcc::SketchupAdapter::HostRefusal => e
+    e.data.fetch('last_stop')
+  end
+
+  def stuck_on_close(window)
+    window.define_singleton_method(:close) do |ignore_changes = false|
+      close_calls << ignore_changes
+      true
+    end
   end
 
   def test_windows_left_open_when_focus_does_not_move_are_not_quit_over
@@ -955,7 +965,133 @@ class MeshyCommandsTest < Minitest::Test
     status = stop_status
     assert_equal 'windows_left_open', status['outcome']
     assert_equal 'focus_unchanged', status['reason']
-    assert_equal 1, status['windows_closed']
+    # The close was asked for, but that window did not go away.
+    assert_equal 0, status['windows_closed']
+  end
+
+  def test_windows_closed_counts_only_the_windows_that_went_away
+    Sketchup.platform = :platform_osx
+    first = model
+    stuck = FakeModel.new
+    other = FakeModel.new
+    Sketchup.windows = [first, stuck, other]
+    stuck_on_close(stuck)
+
+    @commands.execute('session.quit', 'discard_unsaved' => true)
+    UI.fire_timers!
+
+    assert_equal 0, Sketchup.quit_calls
+    assert_equal [[true], [true], []], [first.close_calls, stuck.close_calls, other.close_calls]
+    assert_equal ['focus_unchanged', 1], stop_status.values_at('reason', 'windows_closed')
+  end
+
+  # Sketchup.active_model is documented to return false when there is no
+  # model, and Model#close to leave nil: either one means nothing is focused.
+  def test_a_false_active_model_after_the_last_window_closed_still_quits
+    Sketchup.platform = :platform_osx
+    Sketchup.no_model = false
+    first = model
+    second = FakeModel.new
+    second.modified = true
+    Sketchup.windows = [first, second]
+
+    @commands.execute('session.quit', 'discard_unsaved' => true)
+    UI.fire_timers!
+
+    assert_equal 1, Sketchup.quit_calls
+    assert_equal [[true], [true]], [first.close_calls, second.close_calls]
+    assert_equal false, Sketchup.active_model
+    assert_nil stop_status
+  end
+
+  def test_a_false_active_model_after_exactly_the_window_limit_still_quits
+    Sketchup.platform = :platform_osx
+    Sketchup.no_model = false
+    windows = [model] + Array.new(Commands::MAX_WINDOWS_CLOSED - 1) { FakeModel.new }
+    Sketchup.windows = windows.dup
+
+    @commands.execute('session.quit', 'discard_unsaved' => true)
+    UI.fire_timers!
+
+    assert_equal 1, Sketchup.quit_calls
+    assert(windows.all? { |window| window.close_calls == [true] })
+    assert_nil stop_status
+  end
+
+  def test_a_false_active_model_from_the_start_still_quits
+    Sketchup.platform = :platform_osx
+    Sketchup.active_model = false
+
+    result = @commands.execute('session.quit', 'discard_unsaved' => true)
+    UI.fire_timers!
+
+    assert_equal false, result['modified']
+    assert_equal 1, Sketchup.quit_calls
+    assert_nil stop_status
+  end
+
+  def test_a_focused_object_that_cannot_be_closed_stops_the_closing_without_a_quit
+    Sketchup.platform = :platform_osx
+    first = model
+    # Neither a model's valid? nor its close.
+    stranger = Object.new
+    Sketchup.windows = [first, stranger]
+
+    @commands.execute('session.quit', 'discard_unsaved' => true)
+    UI.fire_timers!
+
+    assert_equal 0, Sketchup.quit_calls
+    assert_equal [true], first.close_calls
+    assert_same stranger, Sketchup.active_model
+    assert_equal %w[windows_left_open model_not_closable], stop_status.values_at('outcome', 'reason')
+    assert_equal 1, stop_status['windows_closed']
+  end
+
+  def test_a_later_stop_clears_the_outcome_of_the_one_that_stayed_up
+    Sketchup.platform = :platform_osx
+    stuck = model
+    stuck.modified = false
+    Sketchup.windows = [stuck]
+    stuck_on_close(stuck)
+    @commands.execute('session.quit', 'discard_unsaved' => true)
+    UI.fire_timers!
+    assert_equal 'focus_unchanged', stop_status['reason']
+
+    # A refused stop starts nothing, so what the last one left stays.
+    error = assert_raises(MeshyDcc::SketchupAdapter::HostRefusal) { @commands.execute('session.quit', {}) }
+    assert_equal 'unsaved_state_unknown', error.code
+    assert_equal 'focus_unchanged', stop_status['reason']
+
+    # Once the window can close, the next stop starts afresh and quits.
+    stuck.singleton_class.send(:remove_method, :close)
+    @commands.execute('session.quit', 'discard_unsaved' => true)
+    assert_nil stop_status
+    UI.fire_timers!
+
+    assert_equal 1, Sketchup.quit_calls
+    assert_nil Sketchup.active_model
+    assert_nil stop_status
+  end
+
+  def test_a_status_query_with_no_model_focused_still_reports_the_last_stop
+    Sketchup.platform = :platform_osx
+    stuck = model
+    other = FakeModel.new
+    Sketchup.windows = [stuck, other]
+    stuck_on_close(stuck)
+    @commands.execute('session.quit', 'discard_unsaved' => true)
+    UI.fire_timers!
+
+    # The user then closes the windows by hand and SketchUp stays up.
+    [nil, false].each do |no_model|
+      Sketchup.active_model = no_model
+      error = assert_raises(MeshyDcc::SketchupAdapter::HostRefusal) do
+        @commands.execute('diagnostics.ping', {})
+      end
+
+      assert_equal 'No active SketchUp model', error.message
+      assert_equal %w[windows_left_open focus_unchanged], error.data['last_stop'].values_at('outcome', 'reason')
+    end
   end
 
   def test_a_focused_model_that_is_no_longer_valid_stops_the_closing_without_a_quit

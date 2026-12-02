@@ -335,6 +335,39 @@ def test_with_host_context_rejects_an_unusable_bridge():
     assert skill_tools._with_host_context(_BrokenBridge(), error) is error
 
 
+def test_get_status_with_no_model_focused_still_reports_the_last_stop(monkeypatch):
+    """A safe stop that left SketchUp up must stay visible when no model is focused."""
+    last_stop = {
+        "outcome": "windows_left_open",
+        "reason": "focus_unchanged",
+        "windows_closed": 0,
+        "at": "2026-12-03T00:00:00Z",
+    }
+
+    def handler(request):
+        assert request["method"] == "bridge.health"
+        return _envelope(
+            request,
+            error={
+                "code": "host_error",
+                "message": "No active SketchUp model",
+                "data": {"last_stop": last_stop},
+            },
+        )
+
+    port, thread = _serve(handler)
+    _install_bridge(monkeypatch, _bridge(port))
+    try:
+        result = skill_tools.bridge_main("bridge.health", "SketchUp bridge is ready.")()
+    finally:
+        thread.join(timeout=2)
+
+    assert result["success"] is False
+    assert result["error"] == "BridgeError"
+    assert result["message"] == "Error: host_error: No active SketchUp model"
+    assert result["context"]["last_stop"] == last_stop
+
+
 def test_every_mutating_tool_wraps_its_bridge_call(monkeypatch):
     """A Ruby read-back failure is annotated on the way out of bridge.call.
 

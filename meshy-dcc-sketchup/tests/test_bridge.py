@@ -69,8 +69,50 @@ def test_bridge_surfaces_structured_host_error():
     )
     adapter = SketchupBridge(BridgeConfig("127.0.0.1", port, "test-token", 2.0))
 
-    with pytest.raises(BridgeError, match="invalid_request: bad input"):
+    with pytest.raises(BridgeError, match="invalid_request: bad input") as raised:
         adapter.call("model.inspect")
+    assert raised.value.data == {}
+
+
+LAST_STOP = {
+    "outcome": "windows_left_open",
+    "reason": "focus_unchanged",
+    "windows_closed": 0,
+    "at": "2026-12-03T00:00:00Z",
+}
+
+
+def _no_model(request):
+    return {
+        "jsonrpc": "2.0",
+        "id": request["id"],
+        "error": {
+            "code": "host_error",
+            "message": "No active SketchUp model",
+            "data": {"last_stop": LAST_STOP},
+        },
+    }
+
+
+def test_host_error_data_reaches_the_caller():
+    port, _, _ = _serve_once(_no_model)
+    adapter = SketchupBridge(BridgeConfig("127.0.0.1", port, "test-token", 2.0))
+
+    with pytest.raises(BridgeError, match="host_error: No active SketchUp model") as raised:
+        adapter.call("bridge.health")
+    assert raised.value.code == "host_error"
+    assert raised.value.data == {"last_stop": LAST_STOP}
+
+
+def test_status_without_a_model_still_reports_the_last_stop():
+    port, _, _ = _serve_once(_no_model)
+    adapter = SketchupBridge(BridgeConfig("127.0.0.1", port, "test-token", 2.0))
+
+    status = adapter.status()
+
+    assert status["ready"] is False
+    assert status["error"] == "host_error: No active SketchUp model"
+    assert status["last_stop"] == LAST_STOP
 
 
 @pytest.mark.parametrize(

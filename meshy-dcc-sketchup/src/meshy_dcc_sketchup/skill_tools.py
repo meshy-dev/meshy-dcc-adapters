@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Callable, Optional
 
-from meshy_dcc_core.skill import skill_entry, skill_error, skill_success
+from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
 
-from .bridge import get_bridge
+from .bridge import BridgeError, get_bridge
 from .compat import classify_host, load_matrix
 from .write_contract import (
     LIFECYCLE,
@@ -70,6 +70,12 @@ def bridge_main(
             # Ruby side reports it, so it never reaches require_verification.
             # It is the same failure class and owes the same host context.
             raise _with_host_context(bridge, exc) from None
+        except BridgeError as exc:
+            if not exc.data:
+                raise
+            # The same error result skill_entry builds, plus what the host sent
+            # with it (get_status with no model focused sends last_stop).
+            return skill_exception(exc, **exc.data)
         if kind != MUTATING:
             if isinstance(result, dict):
                 return skill_success(message, **result)

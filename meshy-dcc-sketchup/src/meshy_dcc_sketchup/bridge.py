@@ -27,11 +27,16 @@ class BridgeError(RuntimeError):
 
     ``code`` is the host's error code when SketchUp answered with one (for
     example ``unsaved_changes``), and ``None`` when the bridge itself failed.
+    ``data`` is what the host sent with the error (for example ``last_stop``
+    when a status query finds no model focused), empty otherwise.
     """
 
-    def __init__(self, message: str, code: Optional[str] = None):
+    def __init__(
+        self, message: str, code: Optional[str] = None, data: Optional[dict[str, Any]] = None
+    ):
         super().__init__(message)
         self.code = code
+        self.data = dict(data or {})
 
 
 @dataclass(frozen=True)
@@ -91,6 +96,7 @@ class SketchupBridge:
             result = self.call("bridge.health", timeout=STATUS_TIMEOUT_SECS)
         except (BridgeError, OSError, ValueError) as exc:
             return {
+                **getattr(exc, "data", {}),
                 "ready": False,
                 "bridge": self.endpoint,
                 "mode": "SketchUp Ruby extension + external Meshy DCC sidecar",
@@ -169,7 +175,10 @@ class SketchupBridge:
                     payload = error.get("data")
                     if isinstance(payload, dict):
                         raise WriteVerificationError.from_payload(payload)
-                raise BridgeError(f"{code}: {message}", code=code)
+                data = error.get("data")
+                raise BridgeError(
+                    f"{code}: {message}", code=code, data=data if isinstance(data, dict) else None
+                )
             raise BridgeError(str(error))
         if "result" not in envelope:
             raise BridgeError("SketchUp bridge response is missing result")

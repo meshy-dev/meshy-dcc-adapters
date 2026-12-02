@@ -9,10 +9,12 @@ module MeshyDcc
     # A command the host declined for a reason the caller can act on. The
     # runtime forwards `code` as the bridge error code instead of host_error.
     class HostRefusal < StandardError
-      attr_reader :code
+      attr_reader :code, :data
 
-      def initialize(code, message)
+      # data, when given, travels with the error to the sidecar.
+      def initialize(code, message, data = nil)
         @code = code
+        @data = data
         super(message)
       end
     end
@@ -118,6 +120,12 @@ module MeshyDcc
 
       def ping(params)
         require_keys(params, [])
+        current = Sketchup.active_model
+        # Still an error with no model focused, but one that carries how the
+        # last safe stop ended: a stop that left SketchUp up can leave no model
+        # focused, which is when the caller most needs to read it.
+        raise HostRefusal.new('host_error', 'No active SketchUp model', 'last_stop' => @last_stop) unless current
+
         {
           'status' => 'ok',
           'sketchup_version' => Sketchup.version.to_s,
@@ -127,8 +135,9 @@ module MeshyDcc
           'plugin_path' => File.expand_path(__dir__),
           'host_thread_id' => Thread.current.object_id,
           'command_count' => @commands.length,
-          'model_valid' => model.valid?,
-          # How the last safe stop ended when it did not quit SketchUp.
+          'model_valid' => current.respond_to?(:valid?) ? current.valid? : false,
+          # How the last safe stop ended when it did not quit SketchUp; cleared
+          # when the next stop starts.
           'last_stop' => @last_stop
         }
       end
@@ -372,6 +381,9 @@ module MeshyDcc
           )
         end
 
+        # A new stop starts: what an earlier one left behind no longer holds.
+        # A refused stop starts nothing, so it keeps the earlier outcome.
+        @last_stop = nil
         fired = false
         timer = nil
         timer = UI.start_timer(QUIT_DELAY_SECS, false) do
@@ -419,23 +431,32 @@ module MeshyDcc
       # names the window: Model#guid names the saved file, and a copy of a file
       # shares it until it is modified and saved.
       #
+      # Nothing is focused when Sketchup.active_model is nil or false: the API
+      # documents false when there is no model, and Model#close mentions nil.
+      #
       # Returns [nil, count] once nothing is focused, or [reason, count] when it
-      # stopped while a window may still be open: the model just closed is
-      # still focused, the focused model is no longer valid, or the window
-      # limit was reached.
+      # stopped while a window may still be open:
+      # - focus_unchanged: a model already closed is still focused;
+      # - model_invalid: the focused model is no longer valid;
+      # - model_not_closable: what is focused has no close;
+      # - window_limit: MAX_WINDOWS_CLOSED were closed and a model is focused.
+      # count is how many windows went away; with focus_unchanged the one
+      # still focused is not counted.
       def close_model_windows_without_saving
         closed = []
         MAX_WINDOWS_CLOSED.times do
           current = Sketchup.active_model
-          return [nil, closed.length] if current.nil?
-          return ['focus_unchanged', closed.length] if closed.any? { |model| model.equal?(current) }
+          return [nil, closed.length] unless current
+          if closed.any? { |model| model.equal?(current) }
+            return ['focus_unchanged', closed.count { |model| !model.equal?(current) }]
+          end
           return ['model_invalid', closed.length] if current.respond_to?(:valid?) && !current.valid?
           return ['model_not_closable', closed.length] unless current.respond_to?(:close)
 
           closed << current
           current.close(true)
         end
-        Sketchup.active_model.nil? ? [nil, closed.length] : ['window_limit', closed.length]
+        Sketchup.active_model ? ['window_limit', closed.length] : [nil, closed.length]
       end
 
       def record_windows_left_open(reason, closed)
