@@ -77,6 +77,11 @@ How `capture_multi_view` puts the view back depends on what it was:
 * a camera view gets the same camera back; the tool refuses to start when it
   cannot read which camera that is
 * a Perspective view gets its type and its view transform back
-* an orthographic or User view gets its type back; 3ds Max cannot write its
-  pan, zoom or orbit, so a change there is named in `data.warnings`
-* from a light, shape or grid view the tool refuses to switch views
+* a User view gets its type back and its view transform is written back too;
+  when 3ds Max does not take it, the changed pan, zoom and orbit are named in
+  `data.warnings`
+* an orthographic view gets its type back; 3ds Max cannot write its pan and
+  zoom, so a change there is named in `data.warnings`
+* from a light, shape or grid view, or an extended viewport (Track View,
+  Schematic View and the like) whose view type cannot be read, the tool
+  refuses to switch views

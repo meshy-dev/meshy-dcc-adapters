@@ -414,6 +414,7 @@ MULTI_VIEWS = ("front", "back", "left", "right", "top", "bottom", "perspective",
 # Requested view names that 3ds Max reports under another view type.
 VIEW_ALIASES = {"perspective": "persp_user", "orthographic": "iso_user", "iso": "iso_user", "user": "iso_user"}
 PERSPECTIVE_VIEW = "persp_user"
+USER_VIEW = "iso_user"
 CAMERA_VIEW = "camera"
 # View types the capture can put back: the standard views, and a camera view by its camera.
 RESTORABLE_VIEWS = frozenset([VIEW_ALIASES.get(view, view) for view in MULTI_VIEWS] + [CAMERA_VIEW])
@@ -514,14 +515,20 @@ def capture_multi_view(
             "The current view cannot be read back, so it cannot be restored; refusing to switch views",
             probed={"getters": list(VIEW_GETTERS), "transforms": list(TM_GETTERS)},
         )
-    if original["view"] is not None:
-        original_token = _view_token(original["view"])
-        if original_token == CAMERA_VIEW and original.get("camera") is None:
-            return render_error("The current viewport camera cannot be read back; refusing to switch views")
-        if original_token not in RESTORABLE_VIEWS:
-            return render_error(
-                "The current view type {} cannot be restored; refusing to switch views".format(original_token)
-            )
+    if original["view"] is None:
+        # An extended viewport (Track View, Schematic View, ...) reports no view
+        # type, and once it is switched to a standard view it cannot be put back.
+        return render_error(
+            "The current view type cannot be read, so it cannot be restored; refusing to switch views",
+            probed={"getters": list(VIEW_GETTERS)},
+        )
+    original_token = _view_token(original["view"])
+    if original_token == CAMERA_VIEW and original.get("camera") is None:
+        return render_error("The current viewport camera cannot be read back; refusing to switch views")
+    if original_token not in RESTORABLE_VIEWS:
+        return render_error(
+            "The current view type {} cannot be restored; refusing to switch views".format(original_token)
+        )
 
     captures: List[Dict[str, Any]] = []
     warnings: List[str] = []
@@ -653,11 +660,13 @@ def restore_viewport_view(
     A camera view gets its own camera back through ``setCamera``: switching the
     type to ``#view_camera`` can open a camera picker or pick another camera.
     Any other view gets its type back first, because switching the type resets
-    the view transform, and then a perspective view gets its transform back.
-    The host only writes the transform of a perspective view, so an
-    orthographic or User view gets its type back but not its pan, zoom or
-    orbit, which is named in the warnings. The restore only counts when
-    reading the viewport back shows the state the caller started from.
+    the view transform. A perspective view then gets its transform back. A
+    User view gets the same transform write, best effort: the documentation
+    says ``setTM`` only operates on perspective views, so the readback decides
+    whether its pan, zoom and orbit came back. An orthographic view gets its
+    type back only. A transform that did not come back is named in the
+    warnings. The restore only counts when reading the viewport back shows the
+    state the caller started from.
     """
     warnings: List[str] = []
     token = _view_token(state["view"]) if state.get("view") is not None else None
@@ -671,29 +680,41 @@ def restore_viewport_view(
         _switched, error = set_viewport_view(runtime, viewport, token)
         if error is not None:
             warnings.append(error)
-    if state.get("tm") is not None and token in (None, PERSPECTIVE_VIEW):
-        for name in TM_SETTERS:
-            func = _safe_getattr(viewport, name)
-            if not callable(func):
-                continue
-            try:
-                func(state["tm"])
-                break
-            except Exception as exc:  # noqa: BLE001 - try the next contract.
-                warnings.append("{} failed: {}".format(name, exc))
-                continue
-        else:
-            warnings.append("No transform restore contract (probed: {})".format(", ".join(TM_SETTERS)))
+    if state.get("tm") is not None and token in (None, PERSPECTIVE_VIEW, USER_VIEW):
+        tm_warnings = _write_view_tm(viewport, state["tm"])
+        # A User view's write may be refused; the readback below says what it lost.
+        if token != USER_VIEW:
+            warnings.extend(tm_warnings)
     after = viewport_state(runtime, viewport)
     if not after.get("readable"):
         return False, warnings, "The active view could not be read back to verify the restore"
     if _state_matches(state, after):
-        warnings.extend(_unrestored_transform_warnings(state, after))
+        lost = _unrestored_transform(state, after)
+        if lost is not None:
+            warnings.append(
+                "The {} view type was restored, but its {} changed and could not be written back".format(*lost)
+            )
         return True, warnings, None
     return False, warnings, "The active view still reads {!r} after restoring {!r}".format(
         after.get("view") if after.get("view") is not None else after.get("tm"),
         state.get("view") if state.get("view") is not None else state.get("tm"),
     )
+
+
+def _write_view_tm(viewport: Any, tm: Any) -> List[str]:
+    """Write a view transform through the first setter that takes it."""
+    warnings: List[str] = []
+    for name in TM_SETTERS:
+        func = _safe_getattr(viewport, name)
+        if not callable(func):
+            continue
+        try:
+            func(tm)
+            return warnings
+        except Exception as exc:  # noqa: BLE001 - try the next contract.
+            warnings.append("{} failed: {}".format(name, exc))
+    warnings.append("No transform restore contract (probed: {})".format(", ".join(TM_SETTERS)))
+    return warnings
 
 
 def _read_view(viewport: Any) -> Any:
@@ -1091,7 +1112,14 @@ def _verify_user_view(
         if not restored:
             return False, warnings, message + "; it could not be restored"
         return True, warnings + [message + "; the original view was restored"], None
-    return True, _unrestored_transform_warnings(before, after), None
+    lost = _unrestored_transform(before, after)
+    if lost is None:
+        return True, [], None
+    # Nothing was restored here: the view type never changed.
+    return True, [
+        "Creating the agent viewport changed the {1} of the user's {0} view; the view type is unchanged "
+        "and the {1} were left as they are".format(*lost)
+    ], None
 
 
 def _state_matches(before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
@@ -1102,7 +1130,7 @@ def _state_matches(before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
     untouched and only changes the transform, so a perspective view (or a view
     whose type cannot be read) also compares the transform. A camera view
     compares the camera it looks through. An orthographic or User view compares
-    only its type, because its transform cannot be written back. Nothing
+    only its type, because its transform may not be writable. Nothing
     comparable means not restored.
     """
     compared = False
@@ -1121,15 +1149,14 @@ def _state_matches(before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
     return compared
 
 
-def _unrestored_transform_warnings(before: Mapping[str, Any], after: Mapping[str, Any]) -> List[str]:
-    """Name what an orthographic or User view of the right type could not get back."""
+def _unrestored_transform(before: Mapping[str, Any], after: Mapping[str, Any]) -> Optional[Tuple[str, str]]:
+    """(view type, what changed) for an orthographic or User view whose transform moved, else None."""
     token = _view_token(before["view"]) if before.get("view") is not None else None
     if token in (None, PERSPECTIVE_VIEW, CAMERA_VIEW) or before.get("tm") is None:
-        return []
+        return None
     if _tm_matches(after.get("tm"), before["tm"]):
-        return []
-    lost = "pan, zoom and orbit" if token == VIEW_ALIASES["user"] else "pan and zoom"
-    return ["The {} view type was restored, but its {} changed and cannot be written back".format(token, lost)]
+        return None
+    return token, "pan, zoom and orbit" if token == USER_VIEW else "pan and zoom"
 
 
 def viewport_summary(viewport: Any) -> Dict[str, Any]:
