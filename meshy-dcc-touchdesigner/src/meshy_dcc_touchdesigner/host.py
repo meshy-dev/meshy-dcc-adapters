@@ -7,6 +7,7 @@ therefore schedules bounded dispatcher ticks with TouchDesigner's documented
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 import uuid
@@ -17,6 +18,7 @@ from meshy_dcc_core import HostUiDispatcherBase
 from meshy_dcc_core.host import BlockingDispatcher, HostAdapter, QueueDispatcher
 
 TickFn = Callable[[], Optional[float]]
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -38,6 +40,7 @@ class TouchDesignerTimerPump:
     """
 
     _RUN_GROUP = "meshy-dcc-touchdesigner-pump"
+    ERROR_RETRY_SECS = 0.5
 
     def __init__(self, budget_ms: float = 200.0) -> None:
         if budget_ms <= 0:
@@ -100,6 +103,10 @@ class TouchDesignerTimerPump:
         delay_secs: Optional[float] = None
         try:
             delay_secs = self._tick_fn()
+        except Exception:
+            # One failed batch must not stop the pump: every later tool call would time out.
+            logger.exception("TouchDesigner dispatcher tick failed")
+            delay_secs = self.ERROR_RETRY_SECS
         finally:
             elapsed_ms = (time.monotonic() - start) * 1000.0
             self.stats.ticks += 1
@@ -192,8 +199,13 @@ class TouchDesignerUiDispatcher(HostUiDispatcherBase):
         self._pump.uninstall()
 
     def poke_host_pump(self) -> None:
-        """Nudge TouchDesigner to drain queued main-thread work soon."""
-        self.start_pump()
+        """Nudge TouchDesigner to drain queued main-thread work soon.
+
+        Only TouchDesigner's main thread may call ``td.run``; a request thread
+        leaves its work queued for the pump that ``start()`` installed.
+        """
+        if threading.get_ident() == self._owner_thread_ident:
+            self.start_pump()
 
     def active_count(self) -> int:
         """Return the number of currently executing main-thread jobs."""

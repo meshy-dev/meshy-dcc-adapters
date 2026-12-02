@@ -579,3 +579,30 @@ def test_rendered_bootstrap_records_startup_failure(tmp_path, monkeypatch):
     assert summary["last"]["success"] is False
     assert summary["last"]["stage"] == "initialize"
     assert summary["last"]["exception_type"] == "RuntimeError"
+
+
+def test_development_site_packages_is_the_pure_library_folder():
+    import subprocess as real_subprocess
+
+    from meshy_dcc_touchdesigner import install_host
+
+    seen = {}
+
+    def run(command, **_kwargs):
+        seen["code"] = command[-1]
+        payload = {
+            "python_version": "3.11.9",
+            "meshy-dcc-core": "0.2.4",
+            "meshy-dcc-touchdesigner": ADAPTER_VERSION,
+            "site_packages": "/venv/lib/python3.11/site-packages",
+        }
+        return real_subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload), stderr="")
+
+    original = install_host.subprocess.run
+    install_host.subprocess.run = run
+    try:
+        install_host.target_info(Path(sys.executable))
+    finally:
+        install_host.subprocess.run = original
+    assert "sysconfig.get_paths()['purelib']" in seen["code"]
+    assert "getsitepackages" not in seen["code"]

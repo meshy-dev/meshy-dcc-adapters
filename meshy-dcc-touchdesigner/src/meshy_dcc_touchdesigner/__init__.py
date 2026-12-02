@@ -1,6 +1,6 @@
 """meshy-dcc-touchdesigner — MCP Streamable HTTP server embedded in TouchDesigner."""
 
-# The compatibility gate must run before imports that bind core integrations.
+# The core compatibility check must run before imports that bind core integrations.
 # ruff: noqa: E402
 
 from __future__ import annotations

@@ -25,13 +25,20 @@ from meshy_dcc_core.install_lifecycle import wait_for_sidecar_ready
 
 from .__version__ import __version__
 from .bootstrap import (
+    bootstrap_error_path,
     bootstrap_error_summary,
-    default_bootstrap_error_path,
     render_bootstrap,
     render_execute_dat,
 )
 from .install_contract import SCHEMA_VERSION, empty_verify, runtime_core_version
-from .install_files import inspect_install, install_artifacts, prune_empty, uninstall_artifacts
+from .install_files import (
+    inspect_install,
+    install_artifacts,
+    load_receipt,
+    prune_empty,
+    recorded_root,
+    uninstall_artifacts,
+)
 from .install_host import (
     bundled_payload,
     payload_import_check,
@@ -204,8 +211,9 @@ def status_report() -> dict[str, Any]:
 
 
 def uninstall_report(dry_run: bool) -> dict[str, Any]:
-    root = integration_root()
     receipt = receipt_path()
+    # The folder the receipt recorded, even if MESHY_DCC_TOUCHDESIGNER_INTEGRATION_ROOT changed since.
+    root = recorded_root(load_receipt(receipt)) or integration_root()
     inspection = inspect_install(root, receipt)
     if dry_run:
         step = {
@@ -216,11 +224,11 @@ def uninstall_report(dry_run: bool) -> dict[str, Any]:
         status = "planned"
         state = inspection["installation_state"]
     else:
-        log = default_bootstrap_error_path()
+        log = bootstrap_error_path()
         step = uninstall_artifacts(root, receipt, extra_files=[log])
         if step["changed"]:
-            home = meshy_dcc_home()
-            prune_empty([root, receipt.parent, log.parent, home])
+            # skills/ is the folder meshy_dcc_core creates for local skills inside TouchDesigner; kept if used.
+            prune_empty([root / "skills", root, receipt.parent, log.parent, meshy_dcc_home()])
         status = "ok"
         state = "fresh"
     next_steps = []

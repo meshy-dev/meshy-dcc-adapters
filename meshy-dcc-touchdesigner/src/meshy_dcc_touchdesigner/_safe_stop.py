@@ -26,7 +26,12 @@ def schedule_quit() -> None:
     """On TouchDesigner's main thread: quit without a save prompt shortly after returning."""
     import td  # noqa: PLC0415 - only importable inside TouchDesigner
 
-    td.run(lambda: td.project.quit(force=True), delayMilliSeconds=QUIT_DELAY_MS)
+    kwargs = {"delayMilliSeconds": QUIT_DELAY_MS, "wallTime": True}
+    # TDResources keeps its own time, so a paused project timeline cannot hold the quit back.
+    delay_ref = getattr(getattr(td, "op", None), "TDResources", None)
+    if delay_ref is not None:
+        kwargs["delayRef"] = delay_ref
+    td.run(lambda: td.project.quit(force=True), **kwargs)
 
 
 def handle_stop_request(body: dict, instance_id: Any, quit_on_main: Callable[[], None]) -> tuple:

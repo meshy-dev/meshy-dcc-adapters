@@ -135,7 +135,7 @@ of a package folder. `MESHY_DCC_TOUCHDESIGNER_INTEGRATION_ROOT` moves the
   no Execute DAT, or its Start parameter is off.
 - `No module named td` in a terminal is expected; the `td` module exists only
   inside TouchDesigner.
-- There is no arbitrary Python tool: use the typed operator, parameter, DAT,
+- No tool runs Python it is given: use the typed operator, parameter, DAT,
   timeline and import tools.
 
 TouchDesigner references: [Execute DAT](https://docs.derivative.ca/Execute_DAT),

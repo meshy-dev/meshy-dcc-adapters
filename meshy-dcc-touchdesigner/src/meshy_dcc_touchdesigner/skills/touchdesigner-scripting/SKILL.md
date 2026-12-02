@@ -45,5 +45,7 @@ never access TouchDesigner operators from a background thread.
   are rejected.
 - DAT text is opaque Unicode data: never detect a language, normalize content,
   or assume LTR layout. TouchDesigner still owns identifier naming rules.
-- The public tool catalog exposes no arbitrary Python, expression evaluator,
-  or script execution escape hatch.
+- No tool runs Python or evaluates an expression it is given. Operators that
+  TouchDesigner scripts itself (Script operators and their callbacks DAT,
+  component extensions) can still be authored with these tools, so do not
+  build them unless the user asked for that.

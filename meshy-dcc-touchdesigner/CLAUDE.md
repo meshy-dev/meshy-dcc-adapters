@@ -8,15 +8,17 @@ upstream and shares no names with one. Keep `LICENSE` and `NOTICE` intact.
 - Python package `meshy_dcc_touchdesigner`, dcc type `touchdesigner`,
   environment variables `MESHY_DCC_TOUCHDESIGNER_*`.
 - The adapter runs inside TouchDesigner 2025 on its embedded Python 3.11. Every
-  TouchDesigner object is touched on the main thread through `td.run()`; the
-  tool catalog is typed only, with no arbitrary Python or expression tool.
+  TouchDesigner object is touched on the main thread through `td.run()`. No
+  tool runs Python or evaluates an expression it is given; the graph tools
+  can still author Script operators and extensions, so they are not a
+  sandbox. Do not describe them as one.
 - Install: the package's `bin/meshy-dcc-touchdesigner install --dcc-path <TD>`
   writes only `~/.meshy-dcc/touchdesigner/{bootstrap.py,execute_dat.py}` and
   `~/.meshy-dcc/receipts/touchdesigner.json`, and exits 0. The user pastes
   `execute_dat.py` into one Execute DAT per project (Start and Exit on); the
   adapter starts when that project opens. `uninstall` removes the files, the
   bootstrap log and empty folders, and never deletes a file the receipt does
-  not prove it wrote.
+  not list. The receipt's `integration_root` decides where uninstall looks.
 - `meshy-touchdesigner` imports local model files only (glTF In / FBX / USD
   COMP) and reads back geometry, MAT texture maps and TOP resolutions. Keep
   the glTF external-reference check and the USDZ entry check.

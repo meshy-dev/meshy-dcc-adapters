@@ -145,11 +145,11 @@ def resolve_dev_python(value: Optional[Path]) -> Optional[Path]:
 
 def target_info(python: Path) -> dict[str, str]:
     code = (
-        "import importlib.metadata as m, json, platform, site; "
+        "import importlib.metadata as m, json, platform, sysconfig; "
         "print(json.dumps({'python_version': platform.python_version(), "
         "'meshy-dcc-core': m.version('meshy-dcc-core'), "
         "'meshy-dcc-touchdesigner': m.version('meshy-dcc-touchdesigner'), "
-        "'site_packages': site.getsitepackages()[0]}))"
+        "'site_packages': sysconfig.get_paths()['purelib']}))"
     )
     try:
         completed = subprocess.run([str(python), "-c", code], capture_output=True, text=True, timeout=15, check=False)

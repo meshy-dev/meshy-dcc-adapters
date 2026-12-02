@@ -5,6 +5,7 @@ Written by `meshy-dcc-touchdesigner install`; the Execute DAT's onStart() runs i
 import datetime
 import json
 import os
+import site
 import sys
 
 _ADAPTER_PATH = {adapter_path}
@@ -30,6 +31,8 @@ try:
         )
     if _ADAPTER_PATH not in sys.path:
         sys.path.insert(0, _ADAPTER_PATH)
+    # Also follow .pth files there, which a development (editable) install relies on.
+    site.addsitedir(_ADAPTER_PATH)
     import meshy_dcc_touchdesigner
 
     server = meshy_dcc_touchdesigner.start_server()

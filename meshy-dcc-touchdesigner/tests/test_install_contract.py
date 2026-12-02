@@ -246,7 +246,7 @@ def _run_bootstrap(home: Path, bootstrap: Path):
     env = {**os.environ, "HOME": str(home)}
     env.pop("MESHY_DCC_TOUCHDESIGNER_BOOTSTRAP_ERROR_LOG", None)
     return subprocess.run(
-        [sys.executable, "-I", "-c", "import runpy, sys; runpy.run_path(sys.argv[1])", str(bootstrap)],
+        [sys.executable, "-I", "-S", "-c", "import runpy, sys; runpy.run_path(sys.argv[1])", str(bootstrap)],
         capture_output=True,
         text=True,
         env=env,
@@ -440,3 +440,67 @@ def test_every_report_satisfies_the_published_schema(home, payload, host, capsys
         ("install", "--dcc-path", str(host), "--json"),
     ):
         validate_install_sop_report(_run(capsys, *argv)[1])
+
+
+def test_uninstall_follows_the_root_the_receipt_recorded(home, payload, host, capsys, tmp_path, monkeypatch):
+    moved = tmp_path / "isolated"
+    monkeypatch.setenv("MESHY_DCC_TOUCHDESIGNER_INTEGRATION_ROOT", str(moved))
+    assert _install(capsys, host)[0] == 0
+    monkeypatch.delenv("MESHY_DCC_TOUCHDESIGNER_INTEGRATION_ROOT")
+
+    code, report = _run(capsys, "uninstall", "--yes", "--json")
+
+    assert (code, report["status"]) == (0, "ok")
+    assert not moved.exists()
+    assert not (home / ".meshy-dcc").exists()
+
+
+def test_install_to_another_root_waits_for_the_old_one_to_be_removed(
+    home, payload, host, capsys, tmp_path, monkeypatch
+):
+    moved = tmp_path / "isolated"
+    monkeypatch.setenv("MESHY_DCC_TOUCHDESIGNER_INTEGRATION_ROOT", str(moved))
+    assert _install(capsys, host)[0] == 0
+    monkeypatch.delenv("MESHY_DCC_TOUCHDESIGNER_INTEGRATION_ROOT")
+
+    code, report = _install(capsys, host)
+
+    assert (code, report["failure"]["stage"]) == (30, "ownership")
+    assert str(moved) in report["failure"]["reason"]
+    assert (moved / "bootstrap.py").is_file()
+    assert not (home / ".meshy-dcc" / "touchdesigner").exists()
+
+
+def test_uninstall_removes_the_bootstrap_log_where_it_was_configured(
+    home, payload, host, capsys, tmp_path, monkeypatch
+):
+    log = tmp_path / "logs" / "td-bootstrap.jsonl"
+    monkeypatch.setenv("MESHY_DCC_TOUCHDESIGNER_BOOTSTRAP_ERROR_LOG", str(log))
+    assert _install(capsys, host)[0] == 0
+    log.parent.mkdir()
+    log.write_text('{"success": true}\n', encoding="utf-8")
+
+    assert _run(capsys, "uninstall", "--yes", "--json")[0] == 0
+
+    assert not log.exists() and not log.parent.exists()
+    assert not (home / ".meshy-dcc").exists()
+
+
+def test_the_bootstrap_also_reads_path_files_in_a_development_site_packages(home, tmp_path):
+    from meshy_dcc_touchdesigner.bootstrap import render_bootstrap
+
+    site = tmp_path / "site-packages"
+    source = tmp_path / "checkout" / "src"
+    (source / "meshy_dcc_touchdesigner").mkdir(parents=True)
+    (source / "meshy_dcc_touchdesigner" / "__init__.py").write_text(
+        "def start_server():\n    class S: mcp_url = 'from-editable-install'\n    return S()\n", encoding="utf-8"
+    )
+    site.mkdir()
+    (site / "__editable__.meshy_dcc_touchdesigner-0.1.0.pth").write_text(str(source) + "\n", encoding="utf-8")
+    bootstrap = tmp_path / "bootstrap.py"
+    bootstrap.write_text(render_bootstrap(repr(str(site))), encoding="utf-8")
+
+    completed = _run_bootstrap(home, bootstrap)
+
+    assert completed.returncode == 0, completed.stderr
+    assert "from-editable-install" in completed.stdout

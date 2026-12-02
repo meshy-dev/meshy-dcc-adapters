@@ -103,6 +103,9 @@ def test_the_quit_is_scheduled_on_the_main_thread_and_forced(monkeypatch):
 
     assert td.quits == [{"force": True}]
     assert td.runs[0]["delayMilliSeconds"] == _safe_stop.QUIT_DELAY_MS
+    # Counted in wall time against TDResources, so a paused project timeline cannot hold the quit back.
+    assert td.runs[0]["wallTime"] is True
+    assert td.runs[0]["delayRef"] is td.op.TDResources
 
 
 def test_no_safe_stop_without_a_start_operation(monkeypatch):

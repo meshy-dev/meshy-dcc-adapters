@@ -54,6 +54,19 @@ def load_receipt(path: Path) -> dict[str, Any] | None:
     return payload
 
 
+def recorded_root(receipt: dict[str, Any] | None) -> Path | None:
+    """The integration folder a receipt written by this installer names, if any."""
+    if not (
+        isinstance(receipt, dict)
+        and receipt.get("dcc_type") == "touchdesigner"
+        and receipt.get("owner") == "meshy-dcc-touchdesigner"
+        and isinstance(receipt.get("integration_root"), str)
+    ):
+        return None
+    root = Path(receipt["integration_root"])
+    return root if root.is_absolute() else None
+
+
 def receipt_owns(receipt: dict[str, Any] | None, root: Path) -> bool:
     if not (
         receipt
@@ -114,6 +127,14 @@ def install_artifacts(report: dict[str, Any], artifacts: dict[str, str]) -> dict
     root = Path(report["integration_root"])
     receipt_file = Path(report["receipt_path"])
     previous_receipt = load_receipt(receipt_file)
+    previous_root = recorded_root(previous_receipt)
+    if previous_root is not None and previous_root != root and receipt_owns(previous_receipt, previous_root):
+        raise InstallFailure(
+            EXIT_INSTALL,
+            "ownership",
+            f"The TouchDesigner integration is installed in {previous_root}; "
+            "run `meshy-dcc-touchdesigner uninstall --yes` first",
+        )
     targets = {root / name: content.encode("utf-8") for name, content in artifacts.items()}
     if any(path.exists() for path in targets) and not receipt_owns(previous_receipt, root):
         raise InstallFailure(EXIT_INSTALL, "ownership", f"Refusing to replace unowned files in {root}")
