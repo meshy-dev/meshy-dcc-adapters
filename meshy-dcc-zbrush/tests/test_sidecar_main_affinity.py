@@ -1,0 +1,312 @@
+"""Sidecar process regressions over real loopback sockets.
+
+The sidecar serves MCP over HTTP and forwards each tool call to the bridge
+inside ZBrush, which runs the SDK call on the ZBrush main thread. Tools declare
+``affinity: main`` (some with ``enforce_thread_affinity: true``); the sidecar
+must run them instead of failing with ``THREAD_AFFINITY_UNAVAILABLE``. The
+sidecar must also exit promptly when the watched ZBrush exits or on a signal.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+import pytest
+import yaml
+
+_ROOT = Path(__file__).resolve().parents[1]
+_SKILLS = _ROOT / "src" / "meshy_dcc_zbrush" / "skills"
+_TOKEN = "loopback-test-token"
+_STARTUP_TIMEOUT_SEC = 60.0
+_EXIT_TIMEOUT_SEC = 15.0
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _is_listening(port: int) -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+    except OSError:
+        return False
+    return True
+
+
+class _FakeBridge:
+    """Line-delimited JSON-RPC server standing in for the bridge inside ZBrush."""
+
+    def __init__(self, results: Dict[str, Any]) -> None:
+        self.results = results
+        self.requests: List[Dict[str, Any]] = []
+        self._listener = socket.socket()
+        self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._listener.bind(("127.0.0.1", 0))
+        self._listener.listen(16)
+        self._listener.settimeout(0.2)
+        self.port = int(self._listener.getsockname()[1])
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    @property
+    def methods(self) -> List[str]:
+        return [str(request.get("method")) for request in self.requests]
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            with conn:
+                conn.settimeout(5.0)
+                data = b""
+                while b"\n" not in data:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+                if not data:
+                    continue
+                request = json.loads(data.split(b"\n", 1)[0])
+                self.requests.append(request)
+                method = str(request.get("method"))
+                if method in self.results:
+                    reply = {"jsonrpc": "2.0", "id": request.get("id"), "result": self.results[method]}
+                else:
+                    reply = {
+                        "jsonrpc": "2.0",
+                        "id": request.get("id"),
+                        "error": {"code": -32601, "message": f"unknown method {method}"},
+                    }
+                conn.sendall((json.dumps(reply) + "\n").encode("utf-8"))
+
+    def close(self) -> None:
+        self._stop.set()
+        self._listener.close()
+        self._thread.join(timeout=5)
+
+
+def _sidecar_env(tmp_path: Path) -> Dict[str, str]:
+    env = dict(os.environ)
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    env.update(
+        {
+            "HOME": str(home),
+            "CFFIXED_USER_HOME": str(home),
+            "MESHY_DCC_REGISTRY_DIR": str(tmp_path / "registry"),
+            "MESHY_DCC_DATA_DIR": str(tmp_path / "data"),
+            "MESHY_DCC_LOG_DIR": str(tmp_path / "logs"),
+            "MESHY_DCC_DISABLE_TELEMETRY": "1",
+            "MESHY_DCC_TELEMETRY": "0",
+            "DO_NOT_TRACK": "1",
+            "MESHY_DCC_ZBRUSH_BRIDGE_TOKEN": _TOKEN,
+        }
+    )
+    return env
+
+
+def _start_sidecar(
+    tmp_path: Path, *, socket_port: int, watch_pid: Optional[int] = None
+) -> Tuple[subprocess.Popen, int, Path]:
+    mcp_port = _free_port()
+    command = [
+        sys.executable,
+        "-m",
+        "meshy_dcc_zbrush",
+        "serve",
+        "--mode",
+        "sidecar",
+        "--socket-port",
+        str(socket_port),
+        "--gateway-port",
+        "0",
+        "--port",
+        str(mcp_port),
+    ]
+    if watch_pid is not None:
+        command.extend(["--watch-pid", str(watch_pid)])
+    log_path = tmp_path / f"sidecar-{mcp_port}.log"
+    with log_path.open("wb") as log:
+        process = subprocess.Popen(command, env=_sidecar_env(tmp_path), stdout=log, stderr=subprocess.STDOUT)
+    deadline = time.monotonic() + _STARTUP_TIMEOUT_SEC
+    while time.monotonic() < deadline:
+        if _is_listening(mcp_port):
+            return process, mcp_port, log_path
+        if process.poll() is not None:
+            break
+        time.sleep(0.2)
+    process.kill()
+    process.wait(timeout=10)
+    pytest.fail(f"sidecar did not serve /mcp: {log_path.read_text(errors='replace')[-3000:]}")
+
+
+def _stop(process: subprocess.Popen) -> None:
+    if process.poll() is None:
+        process.kill()
+        process.wait(timeout=10)
+
+
+@pytest.fixture
+def host_process() -> Iterator[subprocess.Popen]:
+    """A stand-in ZBrush process for ``--watch-pid``."""
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
+    yield process
+    _stop(process)
+
+
+class _McpClient:
+    def __init__(self, port: int) -> None:
+        self._url = f"http://127.0.0.1:{port}/mcp"
+        self._session_id: Optional[str] = None
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._next_id = 0
+
+    def _post(self, body: Dict[str, Any]) -> str:
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        if self._session_id:
+            headers["Mcp-Session-Id"] = self._session_id
+        request = urllib.request.Request(
+            self._url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST"
+        )
+        with self._opener.open(request, timeout=60) as response:
+            self._session_id = response.headers.get("Mcp-Session-Id") or self._session_id
+            return response.read().decode("utf-8", "replace")
+
+    def request(self, method: str, params: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
+        self._next_id += 1
+        text = self._post({"jsonrpc": "2.0", "id": self._next_id, "method": method, "params": params})
+        for candidate in [text.strip()] + [line[5:].strip() for line in text.splitlines() if line.startswith("data:")]:
+            if candidate.startswith("{"):
+                return json.loads(candidate), text
+        raise AssertionError(f"no JSON-RPC message in response: {text[:500]}")
+
+    def initialize(self) -> None:
+        message, text = self.request(
+            "initialize",
+            {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "meshy-dcc-zbrush-tests", "version": "1"},
+            },
+        )
+        assert "result" in message, text[:1000]
+        self._post({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+
+    def call_tool(self, name: str, arguments: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
+        message, text = self.request("tools/call", {"name": name, "arguments": arguments})
+        assert "result" in message, text[:1000]
+        return message["result"], text
+
+
+def _tool_spec(skill: str, tool: str) -> Dict[str, Any]:
+    tools = yaml.safe_load((_SKILLS / skill / "tools.yaml").read_text(encoding="utf-8"))["tools"]
+    return next(item for item in tools if item["name"] == tool)
+
+
+def test_sidecar_http_tools_call_runs_main_affinity_tools_through_the_bridge(tmp_path: Path) -> None:
+    # The enforced tool is the strict case: core refuses it outright when the
+    # server has no lane it treats as the main thread.
+    assert _tool_spec("zbrush-scene", "get_scene_info")["affinity"] == "main"
+    enforced = _tool_spec("zbrush-viewport", "capture_turntable")
+    assert enforced["affinity"] == "main"
+    assert enforced["enforce_thread_affinity"] is True
+
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir()
+    bridge = _FakeBridge(
+        {
+            "ping": {"ok": True, "busy": False, "active_method": None},
+            "get_scene_info": {
+                "active_tool_path": "HTTP_REGRESSION_CUBE",
+                "subtool_count": 2,
+                "active_subtool_index": 0,
+            },
+            "capture_turntable": {
+                "output_dir": str(frames_dir),
+                "frames": [{"angle": 0.0, "path": str(frames_dir / "zbrush-turntable_000.psd")}],
+            },
+        }
+    )
+    process, mcp_port, log_path = _start_sidecar(tmp_path, socket_port=bridge.port)
+    try:
+        client = _McpClient(mcp_port)
+        client.initialize()
+
+        scene, scene_text = client.call_tool("zbrush_scene__get_scene_info", {})
+        assert not scene.get("isError"), scene_text[:2000]
+        assert "THREAD_AFFINITY_UNAVAILABLE" not in scene_text
+        assert "HTTP_REGRESSION_CUBE" in scene_text
+
+        loaded, loaded_text = client.call_tool("load_skill", {"skill_name": "zbrush-viewport"})
+        assert not loaded.get("isError"), loaded_text[:2000]
+        assert "zbrush_viewport__capture_turntable" in loaded_text
+
+        capture, capture_text = client.call_tool(
+            "zbrush_viewport__capture_turntable", {"output_dir": str(frames_dir), "angles": [0]}
+        )
+        assert "THREAD_AFFINITY_UNAVAILABLE" not in capture_text, log_path.read_text(errors="replace")[-3000:]
+        assert not capture.get("isError"), capture_text[:2000]
+        assert "zbrush-turntable_000.psd" in capture_text
+
+        assert bridge.methods.count("get_scene_info") == 1
+        assert bridge.methods.count("capture_turntable") == 1
+        assert all(request.get("token") == _TOKEN for request in bridge.requests)
+    finally:
+        _stop(process)
+        bridge.close()
+
+
+def test_sidecar_exits_promptly_when_the_watched_host_exits(tmp_path: Path, host_process: subprocess.Popen) -> None:
+    bridge = _FakeBridge({"ping": {"ok": True, "busy": False, "active_method": None}})
+    process, mcp_port, log_path = _start_sidecar(tmp_path, socket_port=bridge.port, watch_pid=host_process.pid)
+    try:
+        assert process.poll() is None
+        host_process.kill()
+        host_process.wait(timeout=10)  # reap it so the PID is really gone
+
+        try:
+            returncode = process.wait(timeout=_EXIT_TIMEOUT_SEC)
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"sidecar outlived its host: {log_path.read_text(errors='replace')[-3000:]}")
+        assert returncode == 0
+        assert not _is_listening(mcp_port)
+    finally:
+        _stop(process)
+        bridge.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal delivery")
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM], ids=["SIGINT", "SIGTERM"])
+def test_sidecar_exits_promptly_on_a_stop_signal(tmp_path: Path, host_process: subprocess.Popen, signum: int) -> None:
+    bridge = _FakeBridge({"ping": {"ok": True, "busy": False, "active_method": None}})
+    process, mcp_port, log_path = _start_sidecar(tmp_path, socket_port=bridge.port, watch_pid=host_process.pid)
+    try:
+        process.send_signal(signum)
+
+        try:
+            returncode = process.wait(timeout=_EXIT_TIMEOUT_SEC)
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"sidecar ignored {signum}: {log_path.read_text(errors='replace')[-3000:]}")
+        assert returncode == 0
+        assert not _is_listening(mcp_port)
+        assert host_process.poll() is None  # stopping the sidecar never touches ZBrush
+    finally:
+        _stop(process)
+        bridge.close()

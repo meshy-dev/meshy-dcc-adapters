@@ -22,7 +22,7 @@ import sys
 import tempfile
 import uuid
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, distribution
 from importlib.metadata import version as package_version
@@ -596,14 +596,13 @@ def _zbrush_module_provenance(receipt: Mapping[str, Any], origin_text: str) -> t
         and origin.parent.name.casefold() == "zbrush"
         and origin.name.casefold() in NATIVE_ZBRUSH_MODULE_NAMES
     )
-    # ZBrush 2026.2+ builds zbrush.commands into the signed host executable, so the module
-    # reports the selected product root (or the host executable itself) as its origin instead
-    # of a sibling native module. Such an origin is bound to the selected product root only:
-    # the embedded module cannot be separated from that binary, so the "module belongs to the
-    # selected, signature-verified product" invariant still holds.
-    is_embedded_module = origin.is_dir() and _same_path(origin, dcc_root)
-    if not is_embedded_module:
-        is_embedded_module = origin.is_file() and _same_path(origin, selected_executable)
+    # ZBrush 2026.2+ builds zbrush.commands into the signed host executable, so the module has
+    # no __file__ and the bridge reports the host executable itself as its origin. Such an
+    # origin is bound to the selected executable: the embedded module cannot be separated from
+    # that binary, so the "module belongs to the selected, signature-verified product"
+    # invariant still holds. A directory is never an origin; it only came from resolving an
+    # empty __file__ against the working directory.
+    is_embedded_module = origin.is_file() and _same_path(origin, selected_executable)
     if not is_native_module and not is_embedded_module:
         raise LifecycleFailure(EXIT_VERIFY, "host_identity", "zbrush.commands is not a native selected-product module")
     if is_embedded_module:
@@ -622,6 +621,33 @@ def _zbrush_module_provenance(receipt: Mapping[str, Any], origin_text: str) -> t
             EXIT_VERIFY, "host_identity", "Could not hash the selected zbrush.commands module"
         ) from exc
     return origin, digest
+
+
+_ZBRUSH_ORIGIN_SOURCES = frozenset({"module_file", "host_executable"})
+
+
+def _validate_zbrush_commands_origin_source(
+    receipt: Mapping[str, Any], session: Mapping[str, Any], origin: Path
+) -> None:
+    """Check how the running ZBrush located ``zbrush.commands``.
+
+    A module without ``__file__`` (ZBrush 2026.2+) may only be reported as the
+    running host executable, which must be the selected one. A ``__file__`` is
+    never the host binary. The bridge and session skill installed with this
+    receipt always label the origin; an unlabelled report comes from a plugin
+    loaded before this install, which resolved an empty ``__file__`` against
+    the working directory, and is not trusted.
+    """
+    source = session.get("zbrush_commands_origin_source")
+    if not isinstance(source, str) or source not in _ZBRUSH_ORIGIN_SOURCES:
+        raise LifecycleFailure(EXIT_VERIFY, "host_identity", "zbrush.commands origin source is not trusted")
+    is_host_executable = _same_path(origin, str(receipt.get("dcc_path") or ""))
+    if source == "host_executable" and not is_host_executable:
+        raise LifecycleFailure(
+            EXIT_VERIFY, "host_identity", "Built-in zbrush.commands origin is not the selected host executable"
+        )
+    if source == "module_file" and is_host_executable:
+        raise LifecycleFailure(EXIT_VERIFY, "host_identity", "zbrush.commands module origin is not a module file")
 
 
 def _validate_sidecar_session(
@@ -671,6 +697,7 @@ def _validate_sidecar_session(
     ):
         raise LifecycleFailure(EXIT_VERIFY, "host_identity", "Loaded bridge module bytes are not receipt-owned")
     zbrush_origin, zbrush_digest = _zbrush_module_provenance(receipt, str(session.get("zbrush_commands_origin") or ""))
+    _validate_zbrush_commands_origin_source(receipt, session, zbrush_origin)
 
     try:
         process_path = _process_executable(pid)
@@ -796,6 +823,7 @@ def _validate_embedded_readiness(
         raise LifecycleFailure(EXIT_VERIFY, "host_identity", "Embedded adapter module bytes are not receipt-owned")
 
     zbrush_origin, zbrush_digest = _zbrush_module_provenance(receipt, str(session.get("zbrush_commands_origin") or ""))
+    _validate_zbrush_commands_origin_source(receipt, session, zbrush_origin)
     try:
         process_path = _process_executable(pid)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -2324,6 +2352,69 @@ def _bootstrap_failures(asset_dir: Path, receipt: Mapping[str, Any]) -> list[dic
     return failures
 
 
+def _candidate_request(request: LifecycleRequest, receipt: Mapping[str, Any]) -> LifecycleRequest:
+    """The settings the rolled-back candidate was installed with.
+
+    The CLI fills omitted options with defaults on every call, so a verify can
+    run with another version or socket port than the install it checks.
+    """
+
+    changes: dict[str, Any] = {}
+    if isinstance(receipt.get("version"), str) and receipt["version"]:
+        changes["version"] = receipt["version"]
+    if receipt.get("mode") in {"sidecar", "embedded"}:
+        changes["mode"] = receipt["mode"]
+    if receipt.get("dcc_path"):
+        changes["dcc_path"] = Path(str(receipt["dcc_path"]))
+    host, _, port = str(receipt.get("socket_endpoint") or "").rpartition(":")
+    if host and port.isdigit():
+        changes["socket_host"], changes["socket_port"] = host, int(port)
+    return replace(request, **changes)
+
+
+def _rollback_recovery_steps(
+    request: LifecycleRequest, detected: Optional[Mapping[str, Any]] = None, *, prior_install: bool = False
+) -> list[dict[str, Any]]:
+    """Restoring files on disk leaves the running ZBrush on the code it already loaded.
+
+    ``request`` carries the rolled-back candidate's settings. A rolled-back upgrade restores
+    the prior committed receipt, which install refuses to replace, so the retry is an
+    upgrade; with nothing restored it is a fresh install. The receipt does not record the
+    plugin ZIP, and a retry without it would fetch the payload online, so the retry is
+    described rather than given as a command.
+    """
+
+    start_path = str(request.dcc_path or (detected or {}).get("dcc_path") or "")
+    operation = "upgrade" if prior_install else "install"
+    restored = " and the prior installation was restored" if prior_install else ""
+    retry = _next_step(
+        "upgrade-after-rollback" if prior_install else "reinstall-after-rollback",
+        f"Quit ZBrush if it is running, then rerun the original {operation} command with the same "
+        "--plugin-archive ZIP and --sha256 it used.",
+        f"The failed candidate was rolled back{restored}, so nothing is pending verification. The "
+        "receipt does not record the plugin ZIP, and without --plugin-archive the installer fetches "
+        "the payload online, so this command only reports the restored state. A running ZBrush can "
+        "hold the plugin files open and keeps the plugin it already loaded.",
+        command=_lifecycle_command(request, "status"),
+    )
+    return [
+        retry,
+        _next_step(
+            "restart-zbrush-after-rollback",
+            "Start the exact selected ZBrush executable.",
+            "Restoring or installing files on disk neither reloads nor unloads a plugin ZBrush "
+            "already loaded, so only a fresh ZBrush process runs the installed files.",
+            command=[start_path] if start_path else _lifecycle_command(request, "status"),
+        ),
+        _next_step(
+            "verify-zbrush",
+            "Verify the exact installed plugin and running ZBrush identity.",
+            "Verification commits the pending transaction only after exact readiness succeeds.",
+            command=_lifecycle_command(request, "verify"),
+        ),
+    ]
+
+
 def _verification_failure(
     request: LifecycleRequest,
     asset_dir: Path,
@@ -2362,7 +2453,12 @@ def _verification_failure(
                 ],
             )
     receipt_path = asset_dir / RECEIPT_RELATIVE
-    suffix = "; the candidate was rolled back to the exact prior state" if rolled_back else ""
+    suffix = (
+        "; the candidate files were restored to the exact prior state on disk, which does not "
+        "unload a plugin a running ZBrush already loaded"
+        if rolled_back
+        else ""
+    )
     return _result(
         request,
         status=status,
@@ -2371,7 +2467,13 @@ def _verification_failure(
         reason=reason + suffix,
         receipt=receipt_path if receipt_path.is_file() else None,
         detected={**detected, **dict(extra_detected or {})},
-        next_steps=[] if rolled_back else list(next_steps or _verification_steps(request, detected)),
+        next_steps=(
+            _rollback_recovery_steps(
+                _candidate_request(request, receipt), detected, prior_install=receipt_path.is_file()
+            )
+            if rolled_back
+            else list(next_steps or _verification_steps(request, detected))
+        ),
     )
 
 

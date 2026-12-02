@@ -359,6 +359,21 @@ def _read_sdk_version(zbc: Any) -> "tuple[str, int]":
     return version, edition
 
 
+# ZBrush 2026.2+ builds ``zbrush.commands`` into the signed host executable, so
+# the module has no ``__file__`` and an empty path would resolve to the working
+# directory. Report the running host executable instead: verify binds it to the
+# selected product and its SHA-256. An empty origin fails verify closed. The
+# zbrush-scripting get_session_info skill mirrors this; keep the two in step.
+def _zbrush_commands_origin(zbc: Any) -> "tuple[str, str]":
+    module_file = str(getattr(zbc, "__file__", "") or "").strip()
+    if module_file:
+        return os.path.abspath(module_file), "module_file"
+    executable = str(getattr(sys, "executable", "") or "").strip()
+    if executable and os.path.isfile(executable):
+        return os.path.abspath(executable), "host_executable"
+    return "", "unresolved"
+
+
 def _get_session_info() -> Dict[str, Any]:
     zbc = _import_zbc()
     identity_path = os.path.join(os.path.dirname(_BRIDGE_FILE), "meshy_dcc_zbrush_install_identity.json")
@@ -373,6 +388,7 @@ def _get_session_info() -> Dict[str, Any]:
     except OSError:
         bridge_digest = ""
     sdk_version, sdk_edition = _read_sdk_version(zbc)
+    zbrush_origin, zbrush_origin_source = _zbrush_commands_origin(zbc)
     return {
         "adapter_version": install_identity.get("adapter_version"),
         "bridge_instance_id": _BRIDGE_INSTANCE_ID,
@@ -387,7 +403,8 @@ def _get_session_info() -> Dict[str, Any]:
         "zbrush_edition": sdk_edition,
         # The signed executable's ProductVersion recorded at install time.
         "zbrush_product_version": str(install_identity.get("zbrush_version") or ""),
-        "zbrush_commands_origin": os.path.abspath(getattr(zbc, "__file__", "")),
+        "zbrush_commands_origin": zbrush_origin,
+        "zbrush_commands_origin_source": zbrush_origin_source,
         "active_tool_path": str(zbc.get_active_tool_path() or ""),
         "subtool_count": int(zbc.get_subtool_count()),
         "embedded_python": True,
