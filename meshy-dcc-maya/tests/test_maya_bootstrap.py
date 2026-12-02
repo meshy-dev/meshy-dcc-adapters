@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 # Import built-in modules
+import signal
 import threading
 
 # Import third-party modules
@@ -16,11 +17,13 @@ def bootstrap(monkeypatch):
 
     maya_bootstrap._STOP.clear()
     stopped = []
+    handlers = {}
     monkeypatch.setattr(maya_bootstrap, "_maya_is_background", lambda: True)
     monkeypatch.setattr(maya_bootstrap, "start_server", lambda **_kwargs: "handle")
     monkeypatch.setattr(maya_bootstrap, "stop_server", lambda: stopped.append(True))
-    monkeypatch.setattr(maya_bootstrap, "_install_signal_handlers", lambda: None)
-    yield maya_bootstrap, stopped
+    # Record the handlers instead of installing them in the test process.
+    monkeypatch.setattr(maya_bootstrap.signal, "signal", lambda signum, handler: handlers.update({signum: handler}))
+    yield maya_bootstrap, stopped, handlers
     maya_bootstrap._STOP.clear()
 
 
@@ -29,7 +32,7 @@ def test_batch_python_fallback_pumps_main_thread_work_until_stopped(bootstrap, m
     from meshy_dcc_maya._plugin_dispatcher import PluginHostStartup
     from meshy_dcc_maya.dispatcher import MayaStandaloneDispatcher
 
-    maya_bootstrap, stopped = bootstrap
+    maya_bootstrap, stopped, _handlers = bootstrap
     dispatcher = MayaStandaloneDispatcher()
     monkeypatch.setattr(
         maya_bootstrap,
@@ -56,3 +59,15 @@ def test_batch_python_fallback_pumps_main_thread_work_until_stopped(bootstrap, m
     assert results[0]["success"] is True, results
     assert results[0]["output"] == threading.main_thread().ident
     assert stopped == [True]
+
+
+@pytest.mark.parametrize(("stop_server_now", "expected_stops"), [(False, []), (True, [True])])
+def test_background_signal_handler_leaves_stopping_to_the_main_loop(bootstrap, stop_server_now, expected_stops):
+    # The handler runs on the main thread, possibly inside drain_queue() with
+    # the dispatcher lock held: stopping the server there would deadlock.
+    maya_bootstrap, stopped, handlers = bootstrap
+    maya_bootstrap._install_signal_handlers(stop_server_now=stop_server_now)
+    handlers[signal.SIGTERM](signal.SIGTERM, None)
+
+    assert maya_bootstrap._STOP.is_set()
+    assert stopped == expected_stops
