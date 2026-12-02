@@ -19,7 +19,9 @@ notifications every 500 ms.
 
 **This skill has no real Maya dependency** — it works with
 `MayaStandaloneDispatcher` so CI can exercise the full async dispatch path
-without a Maya installation.
+without a Maya installation. Its tool declares `affinity: any`, so it never
+waits for Maya's main thread; the host still calls `drain_queue()` from its
+main loop, because readiness turns green on the first pump.
 
 ## Tools
 

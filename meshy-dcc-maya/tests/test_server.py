@@ -340,7 +340,7 @@ class TestMayaMcpServerApi:
         assert server._execution_bridge.dispatcher is None
         assert server._maya_dispatcher is None
 
-    def test_default_standalone_dispatcher_detects_mayapy_executable(self, monkeypatch):
+    def test_default_standalone_dispatcher_detects_mayapy_executable(self, monkeypatch, caplog):
         """mayapy may report ``about(batch=True) == False`` after standalone init."""
         srv_mod = _import_server()
         maya_mod = types.ModuleType("maya")
@@ -360,10 +360,13 @@ class TestMayaMcpServerApi:
                 "maya.standalone": standalone_mod,
             },
         ):
-            dispatcher = srv_mod.MayaMcpServer._default_standalone_dispatcher()
+            with caplog.at_level(logging.WARNING, logger=srv_mod.logger.name):
+                dispatcher = srv_mod.MayaMcpServer._default_standalone_dispatcher()
 
         assert dispatcher is not None
         assert type(dispatcher).__name__ == "MayaStandaloneDispatcher"
+        # Nothing pumps this dispatcher for the caller: say how to do it.
+        assert "drain_queue" in caplog.text and "serve_headless" in caplog.text
 
     def test_constructor_installs_ui_dispatcher_for_gui_start_server(self):
         """Direct GUI ``start_server()`` needs a main-thread dispatcher by default."""
@@ -485,28 +488,12 @@ class TestMayaMcpServerApi:
         finally:
             server.stop()
 
-    def test_standalone_skill_load_transform_disables_affinity_enforcement(self):
-        """mayapy direct HTTP adjusts detached core skill metadata before loading."""
+    def test_standalone_keeps_affinity_enforcement_for_core_catalog_load(self):
+        """mayapy HTTP calls to main-affinity tools still go through the main thread."""
         srv_mod = _import_server()
+        from meshy_dcc_maya.dispatcher import MayaStandaloneDispatcher
 
-        class Tool:
-            def __init__(self, enforce_thread_affinity):
-                self.enforce_thread_affinity = enforce_thread_affinity
-
-        class Skill:
-            def __init__(self):
-                self.tools = [Tool(True), Tool(False)]
-
-        skill = Skill()
-
-        assert srv_mod.MayaMcpServer._standalone_skill_load_transform(skill) is None
-        assert [tool.enforce_thread_affinity for tool in skill.tools] == [False, False]
-
-    def test_standalone_transform_persists_for_core_catalog_load(self):
-        """Core-owned MCP load_skill sees Maya standalone metadata overrides too."""
-        srv_mod = _import_server()
-
-        dispatcher = type("MayaStandaloneDispatcher", (), {})()
+        dispatcher = MayaStandaloneDispatcher()
         server = srv_mod.MayaMcpServer(
             port=0,
             enable_gateway_failover=False,
@@ -520,7 +507,7 @@ class TestMayaMcpServerApi:
             meta = server._server.registry.get_action("maya_primitives__create_sphere")
             assert meta is not None
             assert meta["thread_affinity"] == "main"
-            assert meta.get("enforce_thread_affinity", False) is False
+            assert meta.get("enforce_thread_affinity", False) is True
         finally:
             server.stop()
 
@@ -545,17 +532,6 @@ class TestMayaMcpServerApi:
                 assert any("maya_scene__get_session_info" in str(action) for action in server.list_actions())
             finally:
                 server.stop()
-
-    def test_affinity_override_skipped_for_host_dispatcher(self):
-        """Only standalone dispatchers need object-level affinity overrides."""
-        srv_mod = _import_server()
-
-        server = srv_mod.MayaMcpServer(port=0, enable_gateway_failover=False, gateway_port=0)
-        server._host_dispatcher = object()
-        try:
-            assert server._uses_standalone_affinity_override() is False
-        finally:
-            server.stop()
 
 
 # ── Issue #138: strict skill scan opt-in ──────────────────────────────────────

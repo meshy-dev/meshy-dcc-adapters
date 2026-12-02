@@ -1,151 +1,70 @@
-"""Standalone (mayapy / batch) dispatcher.
+"""Cooperative main-thread dispatcher for ``mayapy`` / batch Maya.
 
-Synchronous dispatcher used outside the interactive Maya event loop:
-``mayapy`` scripts, ``Render.exe``, ``maya -batch``.  No queue, no
-threads, no main-thread distinction.
-
-See: upstream maya issue 128
+Maya's API must be entered from the process main thread, which initialized
+Maya, even without a UI event loop.  ``mayapy`` has no idle callbacks to
+drain a queue, so the script that owns the main thread pumps it itself.
 """
 
 # Import future modules
 from __future__ import annotations
 
 # Import built-in modules
-import logging
 import threading
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
-logger = logging.getLogger(__name__)
+# Import third-party modules
+from meshy_dcc_core import DispatcherErrorCode, host_ui_outcome
 
-_STANDALONE_MAYA_LOCK = threading.RLock()
+# Import local modules
+from meshy_dcc_maya.dispatcher.ui import MayaUiDispatcher
 
 
-class MayaStandaloneDispatcher:
-    """Dispatcher for ``mayapy`` / batch-render contexts.
+class MayaStandaloneDispatcher(MayaUiDispatcher):
+    """Queue Maya calls for the main thread, which initialized Maya.
 
-    All jobs execute directly on the calling thread — there is no event
-    loop, no idle callbacks, and no notion of a "main thread" distinct from
-    the caller.  This is the right choice for:
+    Used for ``mayapy`` scripts, ``Render.exe`` and ``maya -batch``.  There
+    is no idle event loop, so the script's main loop must call
+    ``drain_queue(budget_ms)`` while it serves requests; blocking that thread
+    on ``Event.wait()`` alone leaves scene calls waiting.  For a long-lived
+    service prefer :func:`meshy_dcc_maya.headless.serve_headless`, which owns
+    the pump.
 
-    - ``mayapy`` standalone scripts
-    - ``Render.exe`` contexts
-    - ``maya -batch`` mode
+    - ``"main"`` affinity work from another thread is queued until the main
+      thread pumps it.  ``submit_callable`` on the main thread runs inline,
+      so the owner never waits on its own queue.
+      ``submit_async_callable`` always queues: it completes on the next
+      ``drain_queue()``.
+    - ``"any"`` affinity work (pure Python or filesystem) runs inline on the
+      calling thread.
+
+    Core's :class:`~meshy_dcc_core.HostUiDispatcherBase` owns the queue, HTTP
+    routing, cancellation, timeouts and shutdown.
     """
 
-    def __init__(self) -> None:
-        # Even without a UI event loop, Maya's Python API is process-global
-        # and not safe to enter concurrently from HTTP worker threads.  The
-        # lock is intentionally shared by every dispatcher instance in this
-        # process because multi-server standalone runs still share one Maya.
-        self._lock = _STANDALONE_MAYA_LOCK
-
-    def submit(
-        self,
-        action_name: str,
-        payload: Optional[str] = None,
-        affinity: str = "any",
-        timeout_ms: Optional[int] = None,
-    ) -> Dict[str, Any]:
-        """Execute a job synchronously on the calling thread.
-
-        The *affinity* parameter is accepted but ignored — standalone mode
-        has no thread scheduling.
-        """
-        return {
-            "request_id": action_name,
-            "affinity": affinity,
-            "success": True,
-            "output": payload,
-            "error": None,
-        }
+    def poke_host_pump(self) -> None:
+        # Batch Maya has no event loop to poke, and its executeDeferred runs
+        # the callable immediately on the calling (worker) thread.  The owner
+        # of the main thread pumps instead.
+        pass
 
     def submit_callable(
         self,
         request_id: str,
         task: Callable[[], Any],
-        affinity: str = "any",
+        affinity: str = "main",
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """Execute a callable synchronously."""
-        with self._lock:
-            try:
-                output = task()
-                return {
-                    "request_id": request_id,
-                    "affinity": affinity,
-                    "success": True,
-                    "output": output,
-                    "error": None,
-                }
-            except Exception as exc:
-                return {
-                    "request_id": request_id,
-                    "affinity": affinity,
-                    "success": False,
-                    "output": None,
-                    "error": str(exc),
-                }
+        # Same normalization as core: a missing affinity means "main".
+        if (affinity or "main").lower() == "main" and threading.current_thread() is threading.main_thread():
+            if self.is_shutdown:
+                return host_ui_outcome(request_id, "main", success=False, error=DispatcherErrorCode.INTERRUPTED)
+            result = super().submit_callable(request_id, task, "any", timeout_ms)
+            result["affinity"] = "main"
+            return result
+        return super().submit_callable(request_id, task, affinity, timeout_ms)
 
-    def dispatch_callable(self, func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        """Run *func* through the core callable-dispatcher protocol.
-
-        Core 0.17.x routes in-process skill scripts through
-        ``BaseDccCallableDispatcher.dispatch_callable``.  Standalone Maya
-        has no UI pump to marshal onto, but it still needs the same
-        serialization guarantee as ``submit_callable`` because Maya's
-        process-global API is not safe to enter concurrently from HTTP
-        worker threads.
-        """
-        kwargs.pop("context", None)
-        kwargs.pop("action_name", None)
-        kwargs.pop("skill_name", None)
-        kwargs.pop("execution", None)
-        kwargs.pop("thread_affinity", None)
-        kwargs.pop("affinity", None)
-        kwargs.pop("timeout_hint_secs", None)
-        kwargs.pop("timeout_ms", None)
-        with self._lock:
-            return func(*args, **kwargs)
-
-    def submit_async_callable(
-        self,
-        request_id: str,
-        task: Callable[[], Any],
-        *,
-        job_id: Optional[str] = None,
-        progress_token: Optional[str] = None,
-        on_complete: Optional[Callable[[Dict[str, Any]], None]] = None,
-        affinity: str = "any",
-        timeout_ms: Optional[int] = None,
-    ) -> Dict[str, Any]:
-        """Execute a callable synchronously and invoke ``on_complete``.
-
-        Standalone mode has no background queue, so this executes immediately
-        on the calling thread and returns a completed envelope.  The
-        ``on_complete`` callback, if provided, is called before returning.
-        """
-        result = self.submit_callable(request_id, task, affinity, timeout_ms)
-        result["job_id"] = job_id
-        result["status"] = "completed" if result.get("success") else "failed"
-        if on_complete is not None:
-            try:
-                on_complete(result)
-            except Exception as exc:  # pragma: no cover
-                logger.warning(
-                    "MayaStandaloneDispatcher.submit_async_callable on_complete raised: %s",
-                    exc,
-                )
-        return result
-
-    def supported(self) -> List[str]:
-        """Return supported affinity values."""
-        return ["any", "main"]
-
-    def capabilities(self) -> Dict[str, bool]:
-        """Return capability flags."""
-        return {
-            "supports_main_thread": True,
-            "supports_named_threads": False,
-            "supports_any_thread": True,
-            "supports_time_slicing": False,
-        }
+    def drain_queue(self, budget_ms: float = 8) -> Tuple[int, int]:
+        """Run queued Maya work; only the main thread may pump."""
+        if threading.current_thread() is not threading.main_thread():
+            raise RuntimeError("Maya standalone must be pumped on the main thread")
+        return super().drain_queue(budget_ms)

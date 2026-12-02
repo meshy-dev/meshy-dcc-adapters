@@ -402,7 +402,8 @@ class MayaMcpServer(DccServerBase):
         ``about(batch=True)`` after ``maya.standalone.initialize()``. It may
         also report Autodesk's internal ``python-bin`` as ``sys.executable``,
         so we recognise the loaded ``maya.standalone`` module too. In that
-        environment we still need one serialized gateway into Maya APIs.
+        environment Maya calls must still reach the main thread: the caller
+        pumps the dispatcher with ``drain_queue()`` from its main loop.
         """
         try:
             import maya.cmds as cmds  # noqa: PLC0415
@@ -421,6 +422,11 @@ class MayaMcpServer(DccServerBase):
             from meshy_dcc_maya.dispatcher import MayaStandaloneDispatcher  # noqa: PLC0415
         except Exception:  # noqa: BLE001
             return None
+        logger.warning(
+            "[maya] mayapy: Maya tools run only when the main thread calls "
+            "dispatcher.drain_queue(); use meshy_dcc_maya.headless.serve_headless() "
+            "to serve from the main thread instead."
+        )
         return MayaStandaloneDispatcher()
 
     def attach_dispatcher(self, dispatcher: Any) -> None:
@@ -547,34 +553,9 @@ class MayaMcpServer(DccServerBase):
             minimal_mode=minimal_mode,
         )
 
-    def _uses_standalone_affinity_override(self) -> bool:
-        dispatcher = getattr(self, "_host_dispatcher", None)
-        return type(dispatcher).__name__ in {"MayaStandaloneDispatcher", "PyStandaloneDispatcher"}
-
     def _configure_skill_load_transform(self) -> None:
-        """Install Maya's standalone policy through core's skill-load hook."""
-        if not self._uses_standalone_affinity_override():
-            self.clear_skill_load_transform()
-            return
-
-        if self.set_skill_load_transform(self._standalone_skill_load_transform):
-            logger.info("[%s] Standalone skill-load transform installed", self._dcc_name)
-            return
-
-        logger.warning("[%s] Standalone skill-load transform unavailable", self._dcc_name)
-
-    @staticmethod
-    def _standalone_skill_load_transform(skill: Any) -> None:
-        """Let core load main-affinity Maya tools inline in mayapy standalone mode."""
-        changed = False
-        tools = list(getattr(skill, "tools", ()) or ())
-        for tool in tools:
-            if getattr(tool, "enforce_thread_affinity", None) is not True:
-                continue
-            setattr(tool, "enforce_thread_affinity", False)
-            changed = True
-        if changed:
-            setattr(skill, "tools", tools)
+        """Keep declared affinity enforcement in standalone as well as GUI mode."""
+        self.clear_skill_load_transform()
 
     def _build_minimal_mode_config(self, minimal: Optional[bool]) -> Any:
         """Return Maya's core MinimalModeConfig or ``None`` for full mode."""

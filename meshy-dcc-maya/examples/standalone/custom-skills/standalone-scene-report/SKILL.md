@@ -23,5 +23,7 @@ metadata:
 Example custom skill for a `mayapy` / `maya.standalone` MCP service.
 
 The script lazy-imports `maya.cmds` inside the callable and declares
-`affinity: main`, so `MayaStandaloneDispatcher` serializes access to Maya's
-process-global API.
+`affinity: main`, so the call runs on the thread that initialized Maya.
+`run_maya_mcp.py` serves through `serve_headless()`, which runs those calls on
+that thread. A host built on `MayaStandaloneDispatcher` must call
+`drain_queue()` from its main loop instead.
