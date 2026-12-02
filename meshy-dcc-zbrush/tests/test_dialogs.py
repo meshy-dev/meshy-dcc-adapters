@@ -121,6 +121,12 @@ _NGON_OCR = _window_ocr()
 _NGON_WINDOW = _WINDOW
 
 
+@pytest.fixture(autouse=True)
+def _private_temp_dir(tmp_path, monkeypatch) -> None:
+    """Keep default captures out of the real system temp directory."""
+    monkeypatch.setattr(_dialogs.tempfile, "gettempdir", lambda: str(tmp_path))
+
+
 class _FakeBridge:
     def __init__(self, states: List[str]) -> None:
         self._states = list(states)
