@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from dcc_mcp_sketchup.bridge import BridgeConfig, BridgeError, SketchupBridge
+from meshy_dcc_sketchup.bridge import BridgeConfig, BridgeError, SketchupBridge
 
 
 def _serve_once(response_factory):
@@ -44,7 +44,7 @@ def test_bridge_sends_authenticated_request_with_deadline():
     request = received["request"]
     assert request["token"] == "secret"
     assert request["method"] == "model.inspect"
-    assert request["params"]["_dcc_mcp_deadline_unix_ms"] > 0
+    assert request["params"]["_meshy_dcc_deadline_unix_ms"] > 0
     assert isinstance(request["id"], str) and request["id"]
 
 
@@ -101,7 +101,7 @@ def test_status_reports_live_bridge():
 
     assert status["ready"] is True
     assert status["sketchup_version"] == "2026.0"
-    assert "external DCC-MCP sidecar" in status["mode"]
+    assert "external Meshy DCC sidecar" in status["mode"]
 
 
 def test_bridge_rejects_invalid_jsonrpc_response_version():

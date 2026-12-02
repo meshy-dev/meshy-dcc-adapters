@@ -3,9 +3,9 @@ import re
 from pathlib import Path
 
 import yaml
-from dcc_mcp_core import validate_skill
+from meshy_dcc_core import validate_skill
 
-SKILLS_ROOT = Path("src/dcc_mcp_sketchup/skills")
+SKILLS_ROOT = Path("src/meshy_dcc_sketchup/skills")
 
 
 def test_all_packaged_skills_pass_core_validation():
@@ -52,7 +52,7 @@ def test_tool_manifests_are_typed_and_point_to_scripts():
             script_methods.add(calls[0].args[0].value)
 
     assert len(tool_names) == 28
-    ruby_source = Path("src/dcc_mcp_sketchup/sketchup_plugin/commands.rb").read_text(
+    ruby_source = Path("src/meshy_dcc_sketchup/sketchup_plugin/commands.rb").read_text(
         encoding="utf-8"
     )
     ruby_methods = set(

@@ -5,7 +5,7 @@ from importlib.resources import files
 from pathlib import Path
 
 import pytest
-from dcc_mcp_core.deployment import (
+from meshy_dcc_core.deployment import (
     INSTALL_EXIT_ACQUIRE,
     INSTALL_EXIT_INSTALL,
     INSTALL_EXIT_OK,
@@ -16,8 +16,8 @@ from dcc_mcp_core.deployment import (
 )
 from jsonschema import Draft202012Validator
 
-from dcc_mcp_sketchup import install
-from dcc_mcp_sketchup import server as server_module
+from meshy_dcc_sketchup import install
+from meshy_dcc_sketchup import server as server_module
 
 ROOT = Path(__file__).parents[1]
 INSTALL_SOP_SCHEMA = load_install_sop_schema()
@@ -27,17 +27,13 @@ Draft202012Validator.check_schema(INSTALL_SOP_SCHEMA)
 
 def test_core_install_contract_floor_is_projected_everywhere():
     floor = install.MIN_CORE_VERSION
-    assert floor == "0.20.36"
+    assert floor == "0.2.0"
 
     for path in (ROOT / "pyproject.toml", ROOT / "README.md", ROOT / "install.md"):
-        assert f"dcc-mcp-core>={floor},<1.0.0" in path.read_text(encoding="utf-8")
+        assert f"meshy-dcc-core>={floor},<0.3.0" in path.read_text(encoding="utf-8")
 
-    for skill_path in sorted((ROOT / "src" / "dcc_mcp_sketchup" / "skills").glob("*/SKILL.md")):
-        assert f"dcc-mcp-core {floor}+" in skill_path.read_text(encoding="utf-8")
-
-    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert f'CORE_INSTALL_SOP_VERSION: "{floor}"' in workflow
-    assert "dcc-mcp-core==${CORE_INSTALL_SOP_VERSION}" in workflow
+    for skill_path in sorted((ROOT / "src" / "meshy_dcc_sketchup" / "skills").glob("*/SKILL.md")):
+        assert "meshy-dcc-core 0.2.x" in skill_path.read_text(encoding="utf-8")
 
 
 def test_install_reports_use_the_published_core_schema_and_constants():
@@ -45,14 +41,11 @@ def test_install_reports_use_the_published_core_schema_and_constants():
     # follows core when it moves from adapter-install-sop-v1 to -v2 instead of
     # pinning a filename that only one release happens to ship.
     schema_filename = INSTALL_SOP_SCHEMA["$id"].rsplit("/", 1)[-1]
-    schema_resource = files("dcc_mcp_core").joinpath("schemas", schema_filename)
+    schema_resource = files("meshy_dcc_core").joinpath("schemas", schema_filename)
     schema_bytes = schema_resource.read_bytes()
 
     # The byte length and digest of the packaged schema are a fingerprint of one
-    # specific core release: pinning them here would mean every legitimate core
-    # schema change needs a manual re-pin before this suite can pass again. That
-    # fingerprint belongs in CI's wheel smoke test, which pins it deliberately.
-    # What this test owns is the invariant the adapter actually depends on: the
+    # specific core release, so they are not pinned here. What this test owns is the invariant the adapter actually depends on: the
     # schema core publishes, the schema the adapter validates against, and the
     # version the adapter stamps into its reports must all agree.
     assert b"\r\n" not in schema_bytes
@@ -65,12 +58,8 @@ def test_install_reports_use_the_published_core_schema_and_constants():
     assert not (fixture_dir / "README.md").exists()
 
     # Deliberately NOT asserted: install.SCHEMA_VERSION == the schema artifact
-    # revision (`INSTALL_SOP_SCHEMA_REVISION`, `INSTALL_SOP_SCHEMA_VERSION`
-    # before core 0.20.40). Since core 0.20.36 that revision is 2 while the
-    # schema body still requires the report field `schema_version` to be 1, so
-    # asserting equality pins the adapter to a value the schema it is validated
-    # against rejects. The invariant that matters is asserted above: the stamped
-    # value is the one the schema accepts.
+    # revision. The invariant that matters is asserted above: the stamped value
+    # is the one the schema accepts.
     assert (
         install.EXIT_OK,
         install.EXIT_PREFLIGHT,
@@ -143,7 +132,7 @@ def installed_bytes(plugins_dir: Path) -> dict[str, bytes]:
 
 
 def fake_server_executable(tmp_path: Path, monkeypatch) -> Path:
-    executable = tmp_path / "dcc-mcp-sketchup.exe"
+    executable = tmp_path / "meshy-dcc-sketchup.exe"
     executable.write_bytes(b"bounded test launcher")
     monkeypatch.setattr(install, "_find_server_executable", lambda: executable)
     monkeypatch.setattr(
@@ -191,8 +180,8 @@ def test_install_and_uninstall_copy_only_owned_extension(tmp_path, monkeypatch):
 
     target = install.install_extension(plugins_dir)
 
-    assert target == plugins_dir / "dcc_mcp_sketchup"
-    assert (plugins_dir / "dcc_mcp_sketchup.rb").is_file()
+    assert target == plugins_dir / "meshy_dcc_sketchup"
+    assert (plugins_dir / "meshy_dcc_sketchup.rb").is_file()
     assert (target / "main.rb").is_file()
     assert (target / "runtime.rb").is_file()
     assert (target / "commands.rb").is_file()
@@ -216,11 +205,11 @@ def test_install_refuses_existing_extension_without_overwrite(tmp_path, monkeypa
 
 def test_overwrite_failure_preserves_the_previous_extension(tmp_path, monkeypatch):
     plugins_dir = tmp_path / "Plugins"
-    target = plugins_dir / "dcc_mcp_sketchup"
+    target = plugins_dir / "meshy_dcc_sketchup"
     target.mkdir(parents=True)
     previous_payload = target / "previous.rb"
     previous_payload.write_text("previous extension", encoding="utf-8")
-    registration = plugins_dir / "dcc_mcp_sketchup.rb"
+    registration = plugins_dir / "meshy_dcc_sketchup.rb"
     registration.write_text("previous registration", encoding="utf-8")
 
     fake_server_executable(tmp_path, monkeypatch)
@@ -523,7 +512,7 @@ def test_live_verify_failure_restores_the_exact_previous_install(tmp_path, monke
 
 def test_target_environment_rejects_pythonpath_shadow_modules(tmp_path, monkeypatch):
     shadow_root = tmp_path / "shadow"
-    package = shadow_root / "dcc_mcp_sketchup"
+    package = shadow_root / "meshy_dcc_sketchup"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text(
         f"__version__ = {install.__version__!r}\n",
@@ -548,14 +537,14 @@ def test_verify_rejects_pythonpath_shadow_modules_after_install(tmp_path, monkey
     install._install_from_report(report)
 
     shadow_root = tmp_path / "verify-shadow"
-    package = shadow_root / "dcc_mcp_sketchup"
+    package = shadow_root / "meshy_dcc_sketchup"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text(
         f"__version__ = {install.__version__!r}\n",
         encoding="utf-8",
     )
     (package / "server.py").write_text(
-        "from dcc_mcp_sketchup import __version__\n"
+        "from meshy_dcc_sketchup import __version__\n"
         "def main(*_args):\n"
         "    print(__version__)\n"
         "if __name__ == '__main__':\n"
@@ -585,7 +574,7 @@ def test_verify_diagnoses_the_exact_stale_server_path(tmp_path):
     plugins_dir.parent.mkdir(parents=True)
     report = install.plan("install", plugins_dir, None, None)
     install._install_from_report(report)
-    stale_server = tmp_path / "removed-environment" / "dcc-mcp-sketchup.exe"
+    stale_server = tmp_path / "removed-environment" / "meshy-dcc-sketchup.exe"
     (plugins_dir / install.EXTENSION_DIRECTORY / "server_path.txt").write_text(
         str(stale_server),
         encoding="utf-8",
@@ -602,7 +591,7 @@ def test_verify_diagnoses_the_exact_stale_server_path(tmp_path):
 def test_verify_rejects_a_receipted_but_unloadable_sidecar(tmp_path, monkeypatch):
     plugins_dir = tmp_path / "SketchUp" / "SketchUp 2026" / "SketchUp" / "Plugins"
     plugins_dir.parent.mkdir(parents=True)
-    fake_server = tmp_path / "dcc-mcp-sketchup.exe"
+    fake_server = tmp_path / "meshy-dcc-sketchup.exe"
     fake_server.write_bytes(b"arbitrary executable bytes")
     report = install.plan("install", plugins_dir, None, None)
     report["server_path"] = str(fake_server.resolve())
@@ -1026,7 +1015,7 @@ def test_preflight_rejects_a_different_adapter_in_target_python(tmp_path, monkey
     "adapter_version",
     [
         pytest.param("0.1.0rc1", id="prerelease"),
-        pytest.param("dcc-mcp-sketchup 0.1.0", id="garbage-prefix"),
+        pytest.param("meshy-dcc-sketchup 0.1.0", id="garbage-prefix"),
         pytest.param("0.01.0", id="zero-padded"),
         pytest.param("9" * 10_000 + ".1.0", id="bounded-before-int"),
     ],
@@ -1060,8 +1049,8 @@ def test_preflight_rejects_noncanonical_adapter_versions(
 @pytest.mark.parametrize(
     "core_version",
     [
-        pytest.param("0.20.14rc1", id="prerelease"),
-        pytest.param("dcc-mcp-core 0.20.14", id="prefix"),
+        pytest.param("0.2.4rc1", id="prerelease"),
+        pytest.param("meshy-dcc-core 0.2.4", id="prefix"),
         pytest.param("0.019.91", id="zero-padded"),
         pytest.param("9" * 10_000 + ".19.91", id="bounded-before-int"),
     ],
@@ -1072,7 +1061,7 @@ def test_preflight_rejects_noncanonical_core_versions(tmp_path, monkeypatch, cor
     scripts = tmp_path / "Scripts"
     scripts.mkdir()
     executable_name = (
-        "dcc-mcp-sketchup.exe" if install.sys.platform == "win32" else "dcc-mcp-sketchup"
+        "meshy-dcc-sketchup.exe" if install.sys.platform == "win32" else "meshy-dcc-sketchup"
     )
     (scripts / executable_name).write_bytes(b"placeholder")
     monkeypatch.setattr(
@@ -1101,7 +1090,7 @@ def test_preflight_rejects_zero_or_arbitrary_sidecar_files(tmp_path, monkeypatch
     scripts = tmp_path / "Scripts"
     scripts.mkdir()
     executable_name = (
-        "dcc-mcp-sketchup.exe" if install.sys.platform == "win32" else "dcc-mcp-sketchup"
+        "meshy-dcc-sketchup.exe" if install.sys.platform == "win32" else "meshy-dcc-sketchup"
     )
     (scripts / executable_name).write_bytes(content)
     monkeypatch.setattr(
@@ -1133,7 +1122,7 @@ def test_preflight_rejects_a_fake_version_launcher_outside_distribution_ownershi
     scripts = tmp_path / "Scripts"
     scripts.mkdir()
     executable_name = (
-        "dcc-mcp-sketchup.exe" if install.sys.platform == "win32" else "dcc-mcp-sketchup"
+        "meshy-dcc-sketchup.exe" if install.sys.platform == "win32" else "meshy-dcc-sketchup"
     )
     executable = scripts / executable_name
     executable.write_bytes(b"fake launcher that claims the current version")
@@ -1291,7 +1280,7 @@ def test_plugin_directory_version_sorting():
 def test_find_server_executable_uses_interpreter_scripts_directory(tmp_path, monkeypatch):
     scripts_dir = tmp_path / "Scripts"
     scripts_dir.mkdir()
-    executable = scripts_dir / "dcc-mcp-sketchup.exe"
+    executable = scripts_dir / "meshy-dcc-sketchup.exe"
     executable.write_bytes(b"launcher")
     monkeypatch.setattr(install.sys, "platform", "win32")
     monkeypatch.setattr(install.sys, "executable", str(tmp_path / "python.exe"))

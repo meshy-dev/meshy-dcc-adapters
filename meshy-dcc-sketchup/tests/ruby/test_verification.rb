@@ -3,7 +3,7 @@
 require 'minitest/autorun'
 require 'tmpdir'
 require_relative 'sketchup_fakes'
-require_relative '../../src/dcc_mcp_sketchup/sketchup_plugin/verification'
+require_relative '../../src/meshy_dcc_sketchup/sketchup_plugin/verification'
 
 # Unit tests for the post-write read-back helpers.
 #
@@ -24,7 +24,7 @@ class VerificationTest < Minitest::Test
   end
 
   def verification
-    DccMcp::SketchupAdapter::Verification
+    MeshyDcc::SketchupAdapter::Verification
   end
 
   # --- comparison semantics ----------------------------------------------
@@ -68,7 +68,7 @@ class VerificationTest < Minitest::Test
   def test_failed_check_is_still_recorded_in_the_evidence_trail
     # The failing entry is appended before the comparison, so it is part of the
     # trail even though it never reaches the caller inside a verified block.
-    assert_raises(DccMcp::SketchupAdapter::VerificationFailure) do
+    assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
       verification.check!('tool.name', @checks, 'a_check', 1, 2)
     end
 
@@ -78,7 +78,7 @@ class VerificationTest < Minitest::Test
   end
 
   def test_failure_payload_is_json_shaped_and_carries_the_host_version
-    error = assert_raises(DccMcp::SketchupAdapter::VerificationFailure) do
+    error = assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
       verification.check!('tool.name', @checks, 'a_check', [1, 2], [3, 4])
     end
 
@@ -123,7 +123,7 @@ class VerificationTest < Minitest::Test
     assert_equal group, found
 
     Sketchup.active_model.entities.erase_entities([group])
-    assert_raises(DccMcp::SketchupAdapter::VerificationFailure) do
+    assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
       verification.check_entity_present!('tool', @checks, Sketchup.active_model, identifier)
     end
     assert_equal identifier, @checks[1]['expected']
@@ -134,7 +134,7 @@ class VerificationTest < Minitest::Test
     group = Sketchup.active_model.entities.add_group
     group.drift_bounds(1, 1, 1)
 
-    assert_raises(DccMcp::SketchupAdapter::VerificationFailure) do
+    assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
       verification.check_extents!('tool', @checks, group, [2, 2, 2])
     end
   end
@@ -144,7 +144,7 @@ class VerificationTest < Minitest::Test
     second = Sketchup.active_model.entities.add_group
     Sketchup.active_model.entities.erase_entities([second])
 
-    assert_raises(DccMcp::SketchupAdapter::VerificationFailure) do
+    assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
       verification.check_absent!(
         'tool', @checks, Sketchup.active_model,
         [first.persistent_id, second.persistent_id], 'entity'
@@ -175,7 +175,7 @@ class VerificationTest < Minitest::Test
     verification.check_count_not_decreased!('tool', @checks, 2, 5)
     verification.check_count_not_decreased!('tool', @checks, 2, 2)
 
-    assert_raises(DccMcp::SketchupAdapter::VerificationFailure) do
+    assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
       verification.check_count_not_decreased!('tool', @checks, 2, 1)
     end
     assert_equal 2, @checks[2]['expected']
@@ -196,7 +196,7 @@ class VerificationTest < Minitest::Test
 
   def test_file_written_check_fails_on_a_missing_file
     Dir.mktmpdir do |directory|
-      assert_raises(DccMcp::SketchupAdapter::VerificationFailure) do
+      assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
         verification.check_file_written!('tool', @checks, File.join(directory, 'absent.glb'))
       end
 
@@ -210,7 +210,7 @@ class VerificationTest < Minitest::Test
       path = File.join(directory, 'empty.glb')
       File.write(path, '')
 
-      assert_raises(DccMcp::SketchupAdapter::VerificationFailure) do
+      assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
         verification.check_file_written!('tool', @checks, path)
       end
 
@@ -225,7 +225,7 @@ class VerificationTest < Minitest::Test
     model = Sketchup.active_model
     model.materials.add('Brick')
 
-    assert_raises(DccMcp::SketchupAdapter::VerificationFailure) do
+    assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
       verification.check_material!('tool', @checks, model, 'Brick', 'color' => [1, 2, 3])
     end
 
@@ -235,7 +235,7 @@ class VerificationTest < Minitest::Test
   end
 
   def test_material_check_reports_a_missing_material
-    assert_raises(DccMcp::SketchupAdapter::VerificationFailure) do
+    assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
       verification.check_material!('tool', @checks, Sketchup.active_model, 'Nope', {})
     end
 

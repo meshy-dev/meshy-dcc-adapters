@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from dcc_mcp_sketchup import compat, doctor
-from dcc_mcp_sketchup import install as install_lifecycle
+from meshy_dcc_sketchup import compat, doctor
+from meshy_dcc_sketchup import install as install_lifecycle
 
 ROOT = Path(__file__).parents[1]
 LIVE_VERSION = "2026.0"
@@ -47,9 +47,9 @@ def _isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(doctor, "SketchupBridge", _FakeBridge)
     monkeypatch.setattr(install_lifecycle, "discover_host_installations", lambda: list(_INSTALLS))
     for name in (
-        "DCC_MCP_SKETCHUP_BRIDGE_HOST",
-        "DCC_MCP_SKETCHUP_BRIDGE_PORT",
-        "DCC_MCP_SKETCHUP_BRIDGE_TOKEN",
+        "MESHY_DCC_SKETCHUP_BRIDGE_HOST",
+        "MESHY_DCC_SKETCHUP_BRIDGE_PORT",
+        "MESHY_DCC_SKETCHUP_BRIDGE_TOKEN",
     ):
         monkeypatch.delenv(name, raising=False)
     _INSTALLS.clear()
@@ -104,7 +104,7 @@ def test_report_shape_is_machine_readable():
 
 
 def test_core_floor_is_the_same_constant_the_installer_enforces():
-    assert doctor.MIN_CORE_VERSION == install_lifecycle.MIN_CORE_VERSION == "0.20.36"
+    assert doctor.MIN_CORE_VERSION == install_lifecycle.MIN_CORE_VERSION == "0.2.0"
 
 
 def test_no_host_at_all_is_reported_not_assumed():
@@ -193,7 +193,7 @@ def test_empty_api_probe_is_unverified_not_healthy():
 
 
 def test_bridge_error_is_recorded_not_swallowed():
-    from dcc_mcp_sketchup.bridge import BridgeError
+    from meshy_dcc_sketchup.bridge import BridgeError
 
     _installed("2019.0", 2019)
     _BRIDGE_STATE.update(runtime=None, probe=[], error=BridgeError("connection refused"))
@@ -209,13 +209,13 @@ def test_bridge_error_is_recorded_not_swallowed():
 def test_invalid_bridge_port_fails_at_configuration():
     import os
 
-    from dcc_mcp_sketchup import bridge as bridge_module
+    from meshy_dcc_sketchup import bridge as bridge_module
 
-    os.environ["DCC_MCP_SKETCHUP_BRIDGE_PORT"] = "not-a-port"
+    os.environ["MESHY_DCC_SKETCHUP_BRIDGE_PORT"] = "not-a-port"
     try:
         report = doctor.doctor_report("doctor")
     finally:
-        del os.environ["DCC_MCP_SKETCHUP_BRIDGE_PORT"]
+        del os.environ["MESHY_DCC_SKETCHUP_BRIDGE_PORT"]
 
     assert report["_exit_code"] == doctor.EXIT_PREFLIGHT
     assert report["verify"]["failure_stage"] == "configuration"
@@ -224,7 +224,7 @@ def test_invalid_bridge_port_fails_at_configuration():
 
 
 def test_core_below_the_floor_fails_before_host_discovery(monkeypatch):
-    monkeypatch.setattr(doctor, "running_core_version", "0.20.35", raising=False)
+    monkeypatch.setattr(doctor, "running_core_version", "0.1.9", raising=False)
     _live()
 
     report = doctor.doctor_report("doctor")
@@ -232,7 +232,7 @@ def test_core_below_the_floor_fails_before_host_discovery(monkeypatch):
     assert report["_exit_code"] == doctor.EXIT_PREFLIGHT
     assert report["verify"]["failure_stage"] == "core"
     assert report["checks"]["core"]["success"] is False
-    assert "0.20.36" in report["verify"]["failure_reason"]
+    assert "0.2.0" in report["verify"]["failure_reason"]
 
 
 def test_doctor_verb_is_echoed_into_the_report():
@@ -254,7 +254,7 @@ def test_contract_block_exposes_the_evidence_level():
 
 
 def test_cli_prints_json_and_exits_with_the_report_code(monkeypatch, capsys):
-    from dcc_mcp_sketchup import server as server_module
+    from meshy_dcc_sketchup import server as server_module
 
     _live()
     monkeypatch.setattr(doctor, "SketchupBridge", _FakeBridge)
@@ -269,7 +269,7 @@ def test_cli_prints_json_and_exits_with_the_report_code(monkeypatch, capsys):
 
 
 def test_cli_without_json_prints_a_readable_summary(monkeypatch, capsys):
-    from dcc_mcp_sketchup import server as server_module
+    from meshy_dcc_sketchup import server as server_module
 
     _live()
     monkeypatch.setattr(doctor, "SketchupBridge", _FakeBridge)
@@ -284,8 +284,8 @@ def test_cli_without_json_prints_a_readable_summary(monkeypatch, capsys):
 def test_module_import_is_not_required_for_the_matrix_to_ship():
     """The matrix must be readable without importing the adapter's runtime deps."""
     matrix = json.loads(
-        (ROOT / "src" / "dcc_mcp_sketchup" / "compat_matrix.json").read_text(encoding="utf-8")
+        (ROOT / "src" / "meshy_dcc_sketchup" / "compat_matrix.json").read_text(encoding="utf-8")
     )
 
     assert matrix["host"] == "sketchup"
-    assert importlib.util.find_spec("dcc_mcp_sketchup.compat") is not None
+    assert importlib.util.find_spec("meshy_dcc_sketchup.compat") is not None

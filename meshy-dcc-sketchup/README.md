@@ -1,40 +1,8 @@
-# dcc-mcp-sketchup
+# meshy-dcc-sketchup
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dcc-mcp-sketchup-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/dcc-mcp-sketchup.svg">
-    <img src="docs/assets/dcc-mcp-sketchup.svg" alt="DCC-MCP · SKETCHUP" width="600">
-  </picture>
-</p>
-
-Production SketchUp adapter for the [DCC-MCP](https://github.com/dcc-mcp) ecosystem.
-It combines a small Ruby extension inside SketchUp with an external Python
-sidecar, exposing 28 typed tools without arbitrary Ruby execution.
-
-![Typed SketchUp model inspection, construction, organization, validation, and interchange export](docs/images/sketchup-showcase.webp)
-
-<sub>Workflow illustration generated with OpenAI image generation; no third-party source assets.</sub>
-
-<!-- dcc-mcp-coverage-pointer:start -->
-<!-- Generated from dcc-mcp-catalog.yml by scripts/generate_adapter_pointer.py in dcc-mcp/dcc-mcp-core. Do not edit by hand. -->
-## Part of the DCC-MCP host matrix
-
-**dcc-mcp-sketchup** — SketchUp adapter with typed modeling, materials, scenes,
-validation, and interchange workflows.
-
-It is one of **47 host adapters** in the DCC-MCP catalog. Every adapter speaks the same
-MCP protocol and builds on the same core runtime contract; each one exposes the tools
-its own host needs on top of that.
-
-- [All host adapters and install metadata](https://dcc-mcp.github.io/ecosystem)
-- [Host matrix on the core README](https://github.com/dcc-mcp/dcc-mcp-core#readme)
-- [Showcase](https://dcc-mcp.github.io/showcase)
-
-This block is generated from the catalog entry in
-[`dcc-mcp-catalog.yml`](https://github.com/dcc-mcp/dcc-mcp-core/blob/main/dcc-mcp-catalog.yml).
-Re-run the generator after changing the catalog.
-<!-- dcc-mcp-coverage-pointer:end -->
+SketchUp adapter for Meshy DCC. It combines a small Ruby extension inside
+SketchUp with an external Python sidecar, and exposes typed tools without
+arbitrary Ruby execution.
 
 ## Capabilities
 
@@ -44,15 +12,15 @@ Re-run the generator after changing the catalog.
 - List, create, edit, assign, and safely remove materials.
 - Manage saved scenes and Tags.
 - Reference entities through SketchUp persistent IDs.
-- Package four discoverable DCC-MCP Skills with complete JSON Schemas and MCP annotations.
+- Package four discoverable skills with complete JSON Schemas and MCP annotations.
 
 ## Architecture
 
 ```text
-DCC-MCP client
+Meshy DCC client
       |
       v
-external Python sidecar (dcc-mcp-core)
+external Python sidecar (meshy-dcc-core)
       |
       | authenticated, bounded JSON-RPC on 127.0.0.1
       v
@@ -85,7 +53,7 @@ most of its behaviour.
 
 **Discovery order.** SketchUp launches the sidecar, not the other way round.
 The extension binds an ephemeral loopback port, generates a random per-session
-token, writes `DCC_MCP_SKETCHUP_BRIDGE_PORT` / `_TOKEN` into the child
+token, writes `MESHY_DCC_SKETCHUP_BRIDGE_PORT` / `_TOKEN` into the child
 environment, and spawns the sidecar. The sidecar then polls `bridge.health`
 until SketchUp answers, and exits when the host PID disappears. So a running
 Python process alone proves nothing; readiness is only ever established by the
@@ -105,7 +73,7 @@ mutation is only proven once the Ruby side has read the target back. See
 
 - SketchUp Desktop 2021 or newer on Windows or macOS.
 - Python 3.9 or newer for the external sidecar.
-- `dcc-mcp-core>=0.20.36,<1.0.0` (installed automatically).
+- `meshy-dcc-core>=0.2.0,<0.3.0`.
 
 Importer and exporter availability varies by SketchUp edition, version, and
 installed extensions. The adapter reports the host error instead of claiming a
@@ -113,21 +81,16 @@ format is available when SketchUp rejects it.
 
 ## Install
 
-See the [Install and lifecycle runbook](install.md) for the agent-first JSON contract, supported
-host versions, verification, transactional upgrade, receipt-driven uninstall, and troubleshooting.
-
-Install the package into the Python environment used by DCC-MCP:
-
-```bash
-python -m pip install dcc-mcp-sketchup
-```
+See the [Install and lifecycle runbook](install.md) for the JSON contract,
+supported host versions, verification, transactional upgrade, receipt-driven
+uninstall, and troubleshooting.
 
 Start SketchUp once so its versioned user profile exists, inspect the JSON plan,
 then install the Ruby extension:
 
 ```bash
-dcc-mcp-sketchup install --dcc-path "C:/Program Files/SketchUp/SketchUp 2026/SketchUp.exe" --json --dry-run
-dcc-mcp-sketchup install --dcc-path "C:/Program Files/SketchUp/SketchUp 2026/SketchUp.exe" --json --yes
+meshy-dcc-sketchup install --dcc-path "C:/Program Files/SketchUp/SketchUp 2026/SketchUp.exe" --json --dry-run
+meshy-dcc-sketchup install --dcc-path "C:/Program Files/SketchUp/SketchUp 2026/SketchUp.exe" --json --yes
 ```
 
 Use `--python` when the sidecar belongs to another Python environment. The
@@ -141,8 +104,8 @@ automatically. It terminates the sidecar when SketchUp exits.
 To update or remove only files owned by this package:
 
 ```bash
-dcc-mcp-sketchup upgrade --dcc-path "C:/Program Files/SketchUp/SketchUp 2026/SketchUp.exe" --json --yes
-dcc-mcp-sketchup uninstall --dcc-path "C:/Program Files/SketchUp/SketchUp 2026/SketchUp.exe" --json --yes
+meshy-dcc-sketchup upgrade --dcc-path "C:/Program Files/SketchUp/SketchUp 2026/SketchUp.exe" --json --yes
+meshy-dcc-sketchup uninstall --dcc-path "C:/Program Files/SketchUp/SketchUp 2026/SketchUp.exe" --json --yes
 ```
 
 ## Skills and tools
@@ -161,15 +124,15 @@ it. The default Untagged Tag is never removable.
 ## Host support (doctor)
 
 Supported SketchUp versions are declared in one machine-readable file,
-`src/dcc_mcp_sketchup/compat_matrix.json`, which ships inside the wheel. It is
-the single source of truth: the `doctor`, the installer's `verify`, and the Ruby
-API probe all read it. A version outside the declared ranges is rejected with an
-explicit error code instead of being assumed compatible.
+`src/meshy_dcc_sketchup/compat_matrix.json`, which ships inside the package. It
+is the single source of truth: the `doctor`, the installer's `verify`, and the
+Ruby API probe all read it. A version outside the declared ranges is rejected
+with an explicit error code instead of being assumed compatible.
 
 `doctor` reports what it can actually observe, and says so when it cannot:
 
 ```bash
-dcc-mcp-sketchup doctor --json
+meshy-dcc-sketchup doctor --json
 ```
 
 | Report field | Meaning |
@@ -208,40 +171,33 @@ not a contract:
 
 Adding a command to the Ruby map without deciding whether it owes a read-back
 fails the test suite. That classification lives in
-`src/dcc_mcp_sketchup/write_contract.py`.
+`src/meshy_dcc_sketchup/write_contract.py`.
 
 ## Development and verification
 
+Install the `meshy_dcc_core` wheel from the meshy-dcc-core release (`--no-deps`),
+this package (`--no-deps -e .`) and `pytest pyyaml jsonschema` into a venv, then:
+
 ```bash
-python -m pip install -e ".[dev]"
-python -m pytest
-python -m ruff check src tests
-python -m ruff format --check src tests
-python -m build
-python -m twine check dist/*
-ruby -e 'Dir["tests/ruby/test_*.rb"].sort.each { |file| require File.expand_path(file) }'
+PYTHONPATH=src:. python -m pytest tests
+python tools/lint_skills.py
+for test in tests/ruby/test_*.rb; do ruby "$test"; done
 ```
 
-CI covers Python 3.9 through 3.12 on Windows, macOS, and Linux, plus a Ruby job
-running syntax checks and contract tests. A production release additionally
-requires a real SketchUp Desktop smoke test and a fresh installation from public
-PyPI.
+### What the Ruby tests do and do not prove
 
-### What the Ruby job does and does not prove
+The Ruby tests run against `tests/ruby/sketchup_fakes.rb`, an in-memory stub of
+the SketchUp API. They are **contract-level evidence, not host-level evidence**:
 
-The Ruby job runs against `tests/ruby/sketchup_fakes.rb`, an in-memory stub of
-the SketchUp API. It is **contract-level evidence, not host-level evidence**:
-
-- It proves the command layer honours its contract: parameter validation, typed
+- They prove the command layer honours its contract: parameter validation, typed
   coercion, one undo operation per mutation, and a read-back that disagrees
   loudly when the model does not match the request.
-- It does **not** prove that a real SketchUp executed the commands, or that the
+- They do **not** prove that a real SketchUp executed the commands, or that the
   SketchUp Ruby API on a given product year behaves as the stubs do.
 
-SketchUp is a licensed desktop application that cannot be installed on a hosted
-runner, so no host-level end-to-end run exists in CI. Every entry in
-`compat_matrix.json` records that bound, and the doctor echoes it. Contract
-green is not host green, and nothing in this repository treats it as such.
+Every entry in `compat_matrix.json` records that bound, and the doctor echoes
+it. Contract green is not host green, and nothing in this repository treats it
+as such.
 
 ## Security boundary
 
@@ -250,7 +206,7 @@ green is not host green, and nothing in this repository treats it as such.
 - Correlated request IDs, deadlines, 1 MiB request/response limits, and a bounded queue.
 - Fixed typed command allowlist; no `eval`, arbitrary Ruby, shell, or generic property access.
 - Sidecar is bound to one SketchUp PID and stops when that host exits.
-- Installer owns only `dcc_mcp_sketchup.rb` and the `dcc_mcp_sketchup/` directory.
+- Installer owns only `meshy_dcc_sketchup.rb` and the `meshy_dcc_sketchup/` directory.
 
 ## References
 
@@ -261,5 +217,6 @@ green is not host green, and nothing in this repository treats it as such.
 
 ## License
 
-MIT. SketchUp and its marks are property of Trimble Inc.; this project is an
-independent integration and is not affiliated with or endorsed by Trimble.
+MIT; see `LICENSE` and `NOTICE`. SketchUp and its marks are property of Trimble
+Inc.; this project is an independent integration and is not affiliated with or
+endorsed by Trimble.

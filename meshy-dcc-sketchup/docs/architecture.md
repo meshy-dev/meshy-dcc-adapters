@@ -4,8 +4,8 @@ The adapter has two process boundaries and one mandatory thread-affinity hop.
 
 1. The Ruby extension loads on SketchUp's UI thread, binds an ephemeral
    `127.0.0.1` TCP listener, generates a random token, and starts the installed
-   `dcc-mcp-sketchup` console script.
-2. The external Python sidecar hosts `dcc-mcp-core`, binds its lifecycle to the
+   `meshy-dcc-sketchup` console script.
+2. The external Python sidecar hosts `meshy-dcc-core`, binds its lifecycle to the
    SketchUp PID, and sends only allowlisted command names over authenticated
    newline-delimited JSON-RPC.
 3. A repeating `UI.start_timer` callback is the only owner of accepted sockets.
@@ -45,10 +45,10 @@ The adapter has two process boundaries and one mandatory thread-affinity hop.
 2. Ruby tests cover syntax, the bounded command allowlist, deadlines, unit
    conversion, persistent IDs, and undo transaction boundaries with host mocks.
 3. Real-host acceptance uses a supported SketchUp Desktop build to create,
-   inspect, validate, save, and export geometry through typed DCC-MCP tools;
+   inspect, validate, save, and export geometry through typed Meshy DCC tools;
    the exported artifact is parsed independently of SketchUp.
 4. Cross-DCC acceptance additionally imports a supported export into another
    live DCC when that host is available. It is reported separately and is never
    inferred from a successful SketchUp export alone.
-5. Release acceptance installs the published wheel from public PyPI into a new
-   environment and repeats artifact/entry-point checks.
+5. Release acceptance installs the release package into a fresh SketchUp
+   profile and repeats the artifact and entry-point checks.

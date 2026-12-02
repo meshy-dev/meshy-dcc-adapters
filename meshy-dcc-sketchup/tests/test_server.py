@@ -1,34 +1,40 @@
-import json
+import re
 from importlib.metadata import version
 from pathlib import Path
 
 import pytest
 
-import dcc_mcp_sketchup
-import dcc_mcp_sketchup.server as server_module
-from dcc_mcp_sketchup.server import SketchupMcpServer, _process_is_alive
+import meshy_dcc_sketchup
+import meshy_dcc_sketchup.server as server_module
+from meshy_dcc_sketchup.server import SketchupMcpServer, _process_is_alive
 
 
 def test_package_version_is_public_string():
-    assert dcc_mcp_sketchup.__version__ == version("dcc-mcp-sketchup")
+    assert meshy_dcc_sketchup.__version__ == version("meshy-dcc-sketchup")
 
 
-def test_release_please_tracks_every_generic_version_marker():
-    repository_root = Path(__file__).parents[1]
-    config = json.loads((repository_root / "release-please-config.json").read_text())
-    tracked_paths = {
-        entry["path"]
-        for entry in config["packages"]["."]["extra-files"]
-        if entry["type"] == "generic"
+def test_every_version_spot_matches_pyproject():
+    root = Path(__file__).parents[1]
+    project = re.search(
+        r'^version = "([^"]+)"$', (root / "pyproject.toml").read_text(encoding="utf-8"), re.M
+    ).group(1)
+    package = root / "src" / "meshy_dcc_sketchup"
+    plugin = package / "sketchup_plugin"
+    found = {
+        "__version__.py": meshy_dcc_sketchup.__version__,
+        "registration.rb": re.search(
+            r"extension\.version = '([^']+)'", (plugin / "registration.rb").read_text()
+        ).group(1),
+        "commands.rb": re.search(
+            r"ADAPTER_VERSION = '([^']+)'", (plugin / "commands.rb").read_text()
+        ).group(1),
     }
-    marked_paths = {
-        path.relative_to(repository_root).as_posix()
-        for path in (repository_root / "src").rglob("*")
-        if path.suffix in {".md", ".py", ".rb"}
-        and "x-release-please-version" in path.read_text(encoding="utf-8")
-    }
-
-    assert tracked_paths == marked_paths
+    for skill in sorted((package / "skills").glob("*/SKILL.md")):
+        found[skill.parent.name] = re.search(
+            r'^    version: "([^"]+)"$', skill.read_text(encoding="utf-8"), re.M
+        ).group(1)
+    assert set(found.values()) == {project}, found
+    assert f"## {project} " in (root / "CHANGELOG.md").read_text(encoding="utf-8")
 
 
 def test_server_requires_a_live_host_pid():

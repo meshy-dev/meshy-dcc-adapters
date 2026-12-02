@@ -11,11 +11,11 @@ module Sketchup
   end
 end unless defined?(Sketchup::AppObserver)
 
-require_relative '../../src/dcc_mcp_sketchup/sketchup_plugin/runtime'
+require_relative '../../src/meshy_dcc_sketchup/sketchup_plugin/runtime'
 
 class RuntimeTest < Minitest::Test
   def setup
-    @runtime = DccMcp::SketchupAdapter::PluginRuntime.allocate
+    @runtime = MeshyDcc::SketchupAdapter::PluginRuntime.allocate
     @runtime.instance_variable_set(:@token, 'local-secret')
   end
 
@@ -43,7 +43,7 @@ class RuntimeTest < Minitest::Test
     payload = @runtime.send(
       :response_payload,
       'b' * 32,
-      'result' => 'x' * (DccMcp::SketchupAdapter::MAX_MESSAGE_BYTES + 1)
+      'result' => 'x' * (MeshyDcc::SketchupAdapter::MAX_MESSAGE_BYTES + 1)
     )
 
     response = JSON.parse(payload)
@@ -53,7 +53,7 @@ class RuntimeTest < Minitest::Test
   end
 
   def test_socket_response_is_written_as_one_correlated_line
-    state = DccMcp::SketchupAdapter::ConnectionState.new(request_id: 'f' * 32)
+    state = MeshyDcc::SketchupAdapter::ConnectionState.new(request_id: 'f' * 32)
 
     @runtime.send(:queue_response, state, 'result' => { 'status' => 'ok' })
 
@@ -81,7 +81,7 @@ class RuntimeTest < Minitest::Test
     connection = Object.new
     connection.define_singleton_method(:closed?) { closed }
     connection.define_singleton_method(:close) { closed = true }
-    state = DccMcp::SketchupAdapter::ConnectionState.new(
+    state = MeshyDcc::SketchupAdapter::ConnectionState.new(
       socket: connection,
       request_id: 'attacker-controlled'
     )
@@ -119,7 +119,7 @@ class RuntimeTest < Minitest::Test
         assert_operator(
           @runtime.send(:connections).length,
           :<=,
-          DccMcp::SketchupAdapter::MAX_CONNECTIONS
+          MeshyDcc::SketchupAdapter::MAX_CONNECTIONS
         )
       ensure
         slow&.close
@@ -192,12 +192,12 @@ class RuntimeTest < Minitest::Test
   end
 
   def test_invalid_utf8_and_trailing_frames_are_rejected
-    invalid_utf8 = DccMcp::SketchupAdapter::ConnectionState.new(
+    invalid_utf8 = MeshyDcc::SketchupAdapter::ConnectionState.new(
       buffer: "{\"jsonrpc\":\"2.0\",\"id\":\"#{'2' * 32}\",\"token\":\"local-secret\",\"method\":\"model.inspect\",\"params\":{\"label\":\"\xFF\"}}".b
     )
     assert_raises(ArgumentError) { @runtime.send(:process_request_payload, invalid_utf8) }
 
-    state = DccMcp::SketchupAdapter::ConnectionState.new(buffer: +''.b, phase: :reading)
+    state = MeshyDcc::SketchupAdapter::ConnectionState.new(buffer: +''.b, phase: :reading)
     closed = false
     socket = Object.new
     socket.define_singleton_method(:recv_nonblock) do |_size, _flags, _buffer, exception:|
@@ -224,7 +224,7 @@ class RuntimeTest < Minitest::Test
       [2, data.bytesize].min
     end
     connection.define_singleton_method(:shutdown) { |mode| shutdown_modes << mode }
-    state = DccMcp::SketchupAdapter::ConnectionState.new(
+    state = MeshyDcc::SketchupAdapter::ConnectionState.new(
       socket: connection,
       request_id: '3' * 32,
       phase: :writing,
@@ -244,7 +244,7 @@ class RuntimeTest < Minitest::Test
     stalled = Object.new
     stalled.define_singleton_method(:closed?) { closed }
     stalled.define_singleton_method(:close) { closed = true }
-    expired = DccMcp::SketchupAdapter::ConnectionState.new(
+    expired = MeshyDcc::SketchupAdapter::ConnectionState.new(
       socket: stalled,
       phase: :writing,
       io_deadline: Process.clock_gettime(Process::CLOCK_MONOTONIC) - 1
@@ -259,9 +259,9 @@ class RuntimeTest < Minitest::Test
     listener = Object.new
     @runtime.instance_variable_set(:@listener, listener)
     connections = {}
-    DccMcp::SketchupAdapter::MAX_CONNECTIONS.times do
+    MeshyDcc::SketchupAdapter::MAX_CONNECTIONS.times do
       socket = Object.new
-      connections[socket] = DccMcp::SketchupAdapter::ConnectionState.new(
+      connections[socket] = MeshyDcc::SketchupAdapter::ConnectionState.new(
         socket: socket,
         phase: :waiting,
         response_queue: Queue.new,
@@ -318,7 +318,7 @@ class RuntimeTest < Minitest::Test
         @runtime.send(:poll)
         response_queue = Queue.new
         @runtime.instance_variable_get(:@requests).push(
-          DccMcp::SketchupAdapter::Request.new(
+          MeshyDcc::SketchupAdapter::Request.new(
             id: 'e' * 32,
             method: 'bridge.health',
             params: {},
@@ -402,7 +402,7 @@ class RuntimeTest < Minitest::Test
     @runtime.instance_variable_set(:@commands, commands)
     @runtime.instance_variable_set(
       :@requests,
-      SizedQueue.new(DccMcp::SketchupAdapter::REQUEST_QUEUE_SIZE)
+      SizedQueue.new(MeshyDcc::SketchupAdapter::REQUEST_QUEUE_SIZE)
     )
     @runtime.instance_variable_set(:@stopped, false)
     @runtime.instance_variable_set(:@child_pid, 12_345)

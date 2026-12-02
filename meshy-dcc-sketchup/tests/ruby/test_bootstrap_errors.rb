@@ -3,13 +3,13 @@
 require 'json'
 require 'minitest/autorun'
 require 'tmpdir'
-require_relative '../../src/dcc_mcp_sketchup/sketchup_plugin/bootstrap_errors'
+require_relative '../../src/meshy_dcc_sketchup/sketchup_plugin/bootstrap_errors'
 
 class BootstrapErrorsTest < Minitest::Test
   def test_capture_writes_a_structured_record_and_success_clears_it
     Dir.mktmpdir do |directory|
       path = File.join(directory, 'sketchup-bootstrap-errors.jsonl')
-      errors = DccMcp::SketchupAdapter::BootstrapErrors.new(path)
+      errors = MeshyDcc::SketchupAdapter::BootstrapErrors.new(path)
 
       captured = errors.capture('startup', RuntimeError.new('sidecar launch failed'))
       record = JSON.parse(File.read(path, encoding: 'UTF-8'))
@@ -29,9 +29,9 @@ class BootstrapErrorsTest < Minitest::Test
     Dir.mktmpdir do |directory|
       blocker = File.join(directory, 'not-a-directory')
       File.write(blocker, 'file')
-      errors = DccMcp::SketchupAdapter::BootstrapErrors.new(File.join(blocker, 'errors.jsonl'))
+      errors = MeshyDcc::SketchupAdapter::BootstrapErrors.new(File.join(blocker, 'errors.jsonl'))
 
-      failure = assert_raises(DccMcp::SketchupAdapter::BootstrapErrors::CaptureFailure) do
+      failure = assert_raises(MeshyDcc::SketchupAdapter::BootstrapErrors::CaptureFailure) do
         errors.capture('startup', RuntimeError.new('original startup failure'))
       end
 

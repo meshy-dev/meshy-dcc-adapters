@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from dcc_mcp_sketchup import write_contract
+from meshy_dcc_sketchup import write_contract
 
 ROOT = Path(__file__).parents[1]
-COMMANDS_SOURCE = ROOT / "src" / "dcc_mcp_sketchup" / "sketchup_plugin" / "commands.rb"
-VERIFICATION_SOURCE = ROOT / "src" / "dcc_mcp_sketchup" / "sketchup_plugin" / "verification.rb"
+COMMANDS_SOURCE = ROOT / "src" / "meshy_dcc_sketchup" / "sketchup_plugin" / "commands.rb"
+VERIFICATION_SOURCE = ROOT / "src" / "meshy_dcc_sketchup" / "sketchup_plugin" / "verification.rb"
 
 
 def ruby_commands() -> list[str]:
@@ -21,7 +21,7 @@ def ruby_commands() -> list[str]:
 
 def skill_methods() -> list[str]:
     methods = []
-    for script in sorted((ROOT / "src" / "dcc_mcp_sketchup" / "skills").glob("*/scripts/*.py")):
+    for script in sorted((ROOT / "src" / "meshy_dcc_sketchup" / "skills").glob("*/scripts/*.py")):
         source = script.read_text(encoding="utf-8")
         methods.extend(re.findall(r'bridge_main\(\s*"([^"]+)"', source))
     return sorted(set(methods))
@@ -227,7 +227,7 @@ def test_every_skill_script_imports_and_classifies():
     import importlib
     import sys
 
-    scripts = sorted((ROOT / "src" / "dcc_mcp_sketchup" / "skills").glob("*/scripts/*.py"))
+    scripts = sorted((ROOT / "src" / "meshy_dcc_sketchup" / "skills").glob("*/scripts/*.py"))
     assert len(scripts) == 28
 
     src = str(ROOT / "src")
@@ -236,7 +236,7 @@ def test_every_skill_script_imports_and_classifies():
         sys.path.insert(0, src)
     try:
         for script in scripts:
-            module_name = "dcc_mcp_sketchup.skills._probe_%s" % script.stem
+            module_name = "meshy_dcc_sketchup.skills._probe_%s" % script.stem
             spec = importlib.util.spec_from_file_location(module_name, script)
             module = importlib.util.module_from_spec(spec)
             sys.modules[module_name] = module

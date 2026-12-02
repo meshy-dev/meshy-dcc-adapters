@@ -3,7 +3,7 @@
 require 'minitest/autorun'
 require 'tmpdir'
 require_relative 'sketchup_fakes'
-require_relative '../../src/dcc_mcp_sketchup/sketchup_plugin/commands'
+require_relative '../../src/meshy_dcc_sketchup/sketchup_plugin/commands'
 
 # Contract tests for the bounded Ruby command map.
 #
@@ -17,7 +17,7 @@ class CommandsTest < Minitest::Test
   def setup
     FakeIds.reset!
     Sketchup.active_model = FakeModel.new
-    @commands = DccMcp::SketchupAdapter::Commands.new
+    @commands = MeshyDcc::SketchupAdapter::Commands.new
   end
 
   def model
@@ -41,15 +41,15 @@ class CommandsTest < Minitest::Test
     assert_equal RUBY_VERSION, result['ruby_version']
     assert_equal 29, result['command_count']
     assert_equal Process.pid, result['host_pid']
-    assert_equal DccMcp::SketchupAdapter::Commands::ADAPTER_VERSION, result['adapter_version']
-    assert_equal File.expand_path('../../src/dcc_mcp_sketchup/sketchup_plugin', __dir__), result['plugin_path']
+    assert_equal MeshyDcc::SketchupAdapter::Commands::ADAPTER_VERSION, result['adapter_version']
+    assert_equal File.expand_path('../../src/meshy_dcc_sketchup/sketchup_plugin', __dir__), result['plugin_path']
   end
 
   def test_adapter_version_matches_python_package_version
-    version_file = File.expand_path('../../src/dcc_mcp_sketchup/__version__.py', __dir__)
+    version_file = File.expand_path('../../src/meshy_dcc_sketchup/__version__.py', __dir__)
     package_version = File.read(version_file).match(/__version__ = ["']([^"']+)["']/)[1]
 
-    assert_equal package_version, DccMcp::SketchupAdapter::Commands::ADAPTER_VERSION
+    assert_equal package_version, MeshyDcc::SketchupAdapter::Commands::ADAPTER_VERSION
   end
 
   def test_add_box_uses_one_undo_operation_and_returns_persistent_id
@@ -66,7 +66,7 @@ class CommandsTest < Minitest::Test
     error = assert_raises(RuntimeError) do
       @commands.execute(
         'model.inspect',
-        '_dcc_mcp_deadline_unix_ms' => ((Time.now.to_f - 1) * 1000).to_i
+        '_meshy_dcc_deadline_unix_ms' => ((Time.now.to_f - 1) * 1000).to_i
       )
     end
 
@@ -204,7 +204,7 @@ class CommandsTest < Minitest::Test
       @bounds = FakeBounds.new(1, 1, 1)
     end
 
-    error = assert_raises(DccMcp::SketchupAdapter::VerificationFailure) do
+    error = assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
       @commands.execute('geometry.add_box', box_params)
     end
 
@@ -213,7 +213,7 @@ class CommandsTest < Minitest::Test
     assert_equal 'bounds_extents', error.payload['check']
     assert_equal 'geometry.add_box', error.payload['tool']
     assert_equal '2026.0', error.payload['host_version']
-    assert_equal DccMcp::SketchupAdapter::Verification::ERROR_CODE, error.payload['code']
+    assert_equal MeshyDcc::SketchupAdapter::Verification::ERROR_CODE, error.payload['code']
 
     # The read-back runs inside the undo operation, so a disagreement aborts it
     # instead of committing geometry that does not match the request.
@@ -262,7 +262,7 @@ class CommandsTest < Minitest::Test
     # Simulate a host that accepted the setter but did not apply it.
     group.define_singleton_method(:name) { 'Stale' }
 
-    error = assert_raises(DccMcp::SketchupAdapter::VerificationFailure) do
+    error = assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
       @commands.execute('entity.rename', 'entity_id' => group.persistent_id, 'name' => 'Wall')
     end
 
@@ -314,7 +314,7 @@ class CommandsTest < Minitest::Test
     group.drift_bounds(2, 2, 2)
     model.entities.define_singleton_method(:transform_entities) { |_transformation, list| list }
 
-    error = assert_raises(DccMcp::SketchupAdapter::VerificationFailure) do
+    error = assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
       @commands.execute(
         'entity.transform',
         'entity_id' => group.persistent_id,
@@ -348,7 +348,7 @@ class CommandsTest < Minitest::Test
       material
     end
 
-    error = assert_raises(DccMcp::SketchupAdapter::VerificationFailure) do
+    error = assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
       @commands.execute('materials.create', 'name' => 'Brick', 'alpha' => 0.25)
     end
 
@@ -394,7 +394,7 @@ class CommandsTest < Minitest::Test
     page = model.pages.first
     page.define_singleton_method(:name=) { |_value| nil }
 
-    error = assert_raises(DccMcp::SketchupAdapter::VerificationFailure) do
+    error = assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
       @commands.execute('scenes.update', 'name' => 'Shot 1', 'new_name' => 'Shot 2')
     end
 
@@ -417,7 +417,7 @@ class CommandsTest < Minitest::Test
     model.layers.add('Walls')
     model.layers.define_singleton_method(:remove) { |_layer| true }
 
-    error = assert_raises(DccMcp::SketchupAdapter::VerificationFailure) do
+    error = assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
       @commands.execute('tags.remove', 'name' => 'Walls')
     end
 
@@ -477,7 +477,7 @@ class CommandsTest < Minitest::Test
       path = File.join(directory, 'scene.glb')
       model.define_singleton_method(:export) { |_target, _options = nil| true }
 
-      error = assert_raises(DccMcp::SketchupAdapter::VerificationFailure) do
+      error = assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
         @commands.execute('model.export', 'path' => path)
       end
 

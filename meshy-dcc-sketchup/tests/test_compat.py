@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from dcc_mcp_sketchup import compat
+from meshy_dcc_sketchup import compat
 
 ROOT = Path(__file__).parents[1]
-MATRIX_PATH = ROOT / "src" / "dcc_mcp_sketchup" / "compat_matrix.json"
-COMMANDS_SOURCE = ROOT / "src" / "dcc_mcp_sketchup" / "sketchup_plugin" / "commands.rb"
+MATRIX_PATH = ROOT / "src" / "meshy_dcc_sketchup" / "compat_matrix.json"
+COMMANDS_SOURCE = ROOT / "src" / "meshy_dcc_sketchup" / "sketchup_plugin" / "commands.rb"
 
 
 def test_matrix_is_packaged_next_to_the_module():

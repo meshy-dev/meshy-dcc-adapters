@@ -1,4 +1,4 @@
-# Install DCC-MCP SketchUp
+# Install Meshy DCC SketchUp
 
 This runbook is the contract for agent-driven installation. The lifecycle command plans by
 default and uses stable exit codes: `0` success, `10` preflight, `20` acquire, `30` install,
@@ -7,13 +7,13 @@ default and uses stable exit codes: `0` success, `10` preflight, `20` acquire, `
 ## Requirements
 
 - SketchUp Desktop 2021 or newer on Windows or macOS.
-- Python 3.9 or newer containing `dcc-mcp-sketchup` and
-  `dcc-mcp-core>=0.20.36,<1.0.0`.
+- Python 3.9 or newer containing `meshy-dcc-sketchup` and
+  `meshy-dcc-core>=0.2.0,<0.3.0`.
 - A versioned per-user SketchUp profile created by starting the selected SketchUp version once.
 
 SketchUp Desktop is supported on Windows and macOS. Linux is not a supported SketchUp host
-platform; Linux CI validates the installer plan, receipt, and package contracts only.
-Interpreter selection is `--python`, then `DCC_MCP_INSTALL_PYTHON`, then the interpreter running
+platform; on Linux only the installer plan, receipt, and package contracts are tested.
+Interpreter selection is `--python`, then `MESHY_DCC_INSTALL_PYTHON`, then the interpreter running
 the command.
 
 ## Supported versions
@@ -36,7 +36,7 @@ determines what each side can prove.
 
 **Discovery order.** SketchUp launches the sidecar, never the reverse. The extension binds an
 ephemeral loopback port, generates a random per-session token, exports
-`DCC_MCP_SKETCHUP_BRIDGE_PORT` and `DCC_MCP_SKETCHUP_BRIDGE_TOKEN` to the child, and spawns the
+`MESHY_DCC_SKETCHUP_BRIDGE_PORT` and `MESHY_DCC_SKETCHUP_BRIDGE_TOKEN` to the child, and spawns the
 sidecar. The sidecar polls `bridge.health` until SketchUp answers and exits when the host PID
 disappears. Readiness is therefore only ever established by the host answering across the
 socket — a running Python process, or files copied into place, are not readiness evidence.
@@ -64,7 +64,7 @@ SketchUp reports its version either as a product year (`2026.0`) or as a build l
 classification.
 
 ```bash
-dcc-mcp-sketchup doctor --json
+meshy-dcc-sketchup doctor --json
 ```
 
 `doctor` separates what it observes from what it infers:
@@ -88,12 +88,11 @@ readiness check remains the gate.
 
 ## Agent quick path
 
-Use the pinned ecosystem installer, audit the adapter plan, then execute it non-interactively:
+Audit the adapter plan, then execute it non-interactively:
 
 ```bash
-dcc-mcp-cli install --dcc-type sketchup --execute
-dcc-mcp-sketchup install --dcc-path /path/to/SketchUp --json --dry-run
-dcc-mcp-sketchup install --dcc-path /path/to/SketchUp --python /path/to/python --json --yes
+meshy-dcc-sketchup install --dcc-path /path/to/SketchUp --json --dry-run
+meshy-dcc-sketchup install --dcc-path /path/to/SketchUp --python /path/to/python --json --yes
 ```
 
 Every verb supports `--json`, `--yes`, `--dry-run`, `--dcc-path`, and `--python`. JSON follows
@@ -105,8 +104,7 @@ succeeds; only a real locked-file deferral exits `50`.
 ## Manual path
 
 ```bash
-python -m pip install dcc-mcp-sketchup
-dcc-mcp-sketchup install --dcc-path /path/to/SketchUp --yes
+meshy-dcc-sketchup install --dcc-path /path/to/SketchUp --python /path/to/python --yes
 ```
 
 The Ruby payload and registration file are fully prepared in the selected Plugins directory,
@@ -114,15 +112,15 @@ then swapped as one rollback-protected transaction. The previous extension, regi
 receipt remain recoverable until the new receipt is durable. Re-running `install --yes` converges
 an already-current install and repairs partial state.
 
-The receipt is stored at `.dcc-mcp/receipts/sketchup.json` under the selected Plugins directory.
+The receipt is stored at `.meshy-dcc/receipts/sketchup.json` under the selected Plugins directory.
 It records file hashes, adapter/Core/host versions, the target interpreter, `server_path.txt`, and
 the exact host paths touched.
 
 ## Verify
 
 ```bash
-dcc-mcp-sketchup status --dcc-path /path/to/SketchUp --json
-dcc-mcp-sketchup verify --dcc-path /path/to/SketchUp --python /path/to/python --json
+meshy-dcc-sketchup status --dcc-path /path/to/SketchUp --json
+meshy-dcc-sketchup verify --dcc-path /path/to/SketchUp --python /path/to/python --json
 ```
 
 `verify` checks the receipt and hashes, diagnoses a missing or stale `server_path.txt`, imports the
@@ -133,9 +131,8 @@ adapter in the selected interpreter, checks Ruby bootstrap diagnostics, and call
 ## Upgrade
 
 ```bash
-python -m pip install --upgrade dcc-mcp-sketchup
-dcc-mcp-sketchup upgrade --dcc-path /path/to/SketchUp --json --dry-run
-dcc-mcp-sketchup upgrade --dcc-path /path/to/SketchUp --python /path/to/python --json --yes
+meshy-dcc-sketchup upgrade --dcc-path /path/to/SketchUp --json --dry-run
+meshy-dcc-sketchup upgrade --dcc-path /path/to/SketchUp --python /path/to/python --json --yes
 ```
 
 Upgrade uses the same staged transaction. Any staging, swap, or receipt failure restores the
@@ -145,9 +142,8 @@ reports an actual file lock.
 ## Uninstall
 
 ```bash
-dcc-mcp-sketchup uninstall --dcc-path /path/to/SketchUp --json --dry-run
-dcc-mcp-sketchup uninstall --dcc-path /path/to/SketchUp --json --yes
-python -m pip uninstall dcc-mcp-sketchup
+meshy-dcc-sketchup uninstall --dcc-path /path/to/SketchUp --json --dry-run
+meshy-dcc-sketchup uninstall --dcc-path /path/to/SketchUp --json --yes
 ```
 
 Uninstall consumes the receipt and removes only the recorded extension directory and registration
@@ -161,15 +157,15 @@ It never closes SketchUp or the user's model.
 - **Exit `10`, interpreter/Core:** pass the Python environment containing this adapter and Core
   with `--python`; inspect the recorded interpreter and versions in the JSON plan.
 - **Exit `40`, stale `server_path.txt`:** the recorded environment moved or was recreated. Run
-  `dcc-mcp-sketchup upgrade --dcc-path /path/to/SketchUp --python /path/to/python --json --yes`.
+  `meshy-dcc-sketchup upgrade --dcc-path /path/to/SketchUp --python /path/to/python --json --yes`.
 - **Exit `40`, artifact/import:** run `status --json`, then use `upgrade --yes` to repair the exact
   selected profile.
-- **Exit `40`, readiness:** open SketchUp, let the extension start, inspect `dcc-mcp-cli list`, and
+- **Exit `40`, readiness:** open SketchUp, let the extension start, inspect `meshy-dcc list`, and
   rerun `verify`. Transport or copied files alone are not readiness evidence.
 - **Exit `50`, locked install:** close every SketchUp process using that profile and repeat the
   command. No existing extension was deleted before this result.
 - **Ruby bootstrap failure:** inspect
-  `.dcc-mcp/logs/sketchup-bootstrap-errors.jsonl` under the Plugins directory. The startup hook
+  `.meshy-dcc/logs/sketchup-bootstrap-errors.jsonl` under the Plugins directory. The startup hook
   records timestamp, stage, error class, and message; a logging failure is also surfaced in the
   SketchUp warning instead of being swallowed.
 - **Manual profile override:** during migration, `--plugins-dir` selects an exact versioned Plugins

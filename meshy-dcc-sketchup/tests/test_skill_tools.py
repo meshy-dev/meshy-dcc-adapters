@@ -21,9 +21,9 @@ import threading
 
 import pytest
 
-from dcc_mcp_sketchup import skill_tools
-from dcc_mcp_sketchup.bridge import BridgeConfig, SketchupBridge
-from dcc_mcp_sketchup.write_contract import WriteVerificationError
+from meshy_dcc_sketchup import skill_tools
+from meshy_dcc_sketchup.bridge import BridgeConfig, SketchupBridge
+from meshy_dcc_sketchup.write_contract import WriteVerificationError
 
 # A product year inside the shipped matrix, so classify_host resolves it.
 HOST_VERSION = "2026.0"
@@ -223,7 +223,7 @@ def test_missing_evidence_message_survives_host_context(monkeypatch):
 
     require_verification raises with a message that explains *why* a missing
     block is a failure rather than a pass. Re-rendering the payload on the way
-    through host context used to replace that explanation with a generic
+    through host context must not replace that explanation with a generic
     expected/actual diff ("the read-back disagreed on read_back_present"), which
     describes a disagreement that never happened -- nothing was read back. The
     structured payload is the contract; the prose has to stay the one that tells
