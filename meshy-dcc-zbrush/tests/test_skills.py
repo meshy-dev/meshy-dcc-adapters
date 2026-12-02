@@ -21,7 +21,10 @@ _SKILL_DIRS = (
     "zbrush-interchange",
     "zbrush-import-to-scene",
     "zbrush-file",
+    "zbrush-dialog",
 )
+# These recover a ZBrush that a note blocks, so they must not wait on its main thread.
+_SIDECAR_ONLY_SKILLS = frozenset({"zbrush-dialog"})
 
 
 def _load_script(skill_name: str, script_name: str) -> ModuleType:
@@ -50,8 +53,10 @@ def test_tools_yaml_contract(skill_dir: str) -> None:
         assert tool.get("execution") in ("sync", "async")
         # ZBrush Python APIs are host-bound, so every tool must declare main.
         # The field describes where the work has to run, not where the handler
-        # lives: the sidecar process marshals the call into the host.
-        assert tool.get("affinity") == "main"
+        # lives: the sidecar process marshals the call into the host. Only the
+        # sidecar-only dialog tools, which never call into ZBrush, declare any.
+        expected = "any" if skill_dir in _SIDECAR_ONLY_SKILLS else "main"
+        assert tool.get("affinity") == expected
         assert (tools_path.parent / tool["source_file"]).is_file()
         assert "inputSchema" not in tool
         assert tool["input_schema"]["type"] == "object"
