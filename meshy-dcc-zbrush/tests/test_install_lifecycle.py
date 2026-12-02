@@ -1769,11 +1769,17 @@ def test_host_executable_origin_still_rejects_a_forged_product_digest(
     ("origin_name", "source", "exit_code"),
     [
         ("host-executable", "host_executable", 0),
+        ("native-module", "module_file", 0),
         ("product-root", "host_executable", 40),
         ("product-root", None, 40),
+        # Trusted origins that only the label check rejects.
+        ("host-executable", None, 40),
+        ("host-executable", "module_file", 40),
+        ("native-module", None, 40),
+        ("native-module", "host_executable", 40),
     ],
 )
-def test_embedded_verify_binds_a_host_executable_origin_to_the_selected_executable(
+def test_embedded_verify_checks_the_zbrush_commands_origin_and_its_label(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, origin_name: str, source: Optional[str], exit_code: int
 ) -> None:
     import meshy_dcc_core.install_lifecycle as core_lifecycle
@@ -1789,8 +1795,9 @@ def test_embedded_verify_binds_a_host_executable_origin_to_the_selected_executab
     assert lifecycle.run_lifecycle(request, plugin_archive=archive, expected_sha256=digest)["exit_code"] == 50
     receipt_path = request.asset_dir / ".meshy-dcc" / "receipts" / "zbrush.json"
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-    origin = Path(receipt["dcc_path"] if origin_name == "host-executable" else receipt["dcc_root"])
-    readiness = _embedded_readiness(request, receipt, origin=origin, source=source)
+    origins = {"host-executable": Path(receipt["dcc_path"]), "product-root": Path(receipt["dcc_root"])}
+    # No origin: the fixture reports the selected product's native zbrush.commands module.
+    readiness = _embedded_readiness(request, receipt, origin=origins.get(origin_name), source=source)
     monkeypatch.setattr(core_lifecycle, "wait_for_sidecar_ready", lambda **_kwargs: readiness)
     monkeypatch.setattr(lifecycle, "_process_executable", lambda _pid: Path(request.dcc_path))
     monkeypatch.setattr(lifecycle, "_process_start_identity", lambda _pid: "start-5252")
@@ -1800,13 +1807,31 @@ def test_embedded_verify_binds_a_host_executable_origin_to_the_selected_executab
     assert result["exit_code"] == exit_code
     if exit_code == 0:
         stored = json.loads(receipt_path.read_text(encoding="utf-8"))
-        assert stored["runtime_identity"]["zbrush_commands_sha256"] == receipt["dcc_sha256"]
+        origin = Path(stored["runtime_identity"]["zbrush_commands_origin"])
+        expected = receipt["dcc_sha256"] if origin_name == "host-executable" else _sha256(origin)
+        assert stored["runtime_identity"]["zbrush_commands_sha256"] == expected
     else:
         assert result["stage"] == "host_identity"
 
 
-def test_rollback_says_restored_files_do_not_unload_the_loaded_plugin(tmp_path: Path) -> None:
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _operation(step: dict) -> str:
+    return step["command"][step["command"].index("meshy_dcc_zbrush.cli") + 1]
+
+
+def _assert_install_sop_report(result: dict) -> None:
+    from meshy_dcc_core.deployment.install_sop import validate_install_sop_report
+
     from meshy_dcc_zbrush.install_contract import load_install_sop_schema
+
+    Draft202012Validator(load_install_sop_schema()).validate(result)
+    validate_install_sop_report(result)
+
+
+def test_rollback_of_a_fresh_install_says_restored_files_do_not_unload_the_loaded_plugin(tmp_path: Path) -> None:
     from meshy_dcc_zbrush.install_lifecycle import run_lifecycle
 
     request = _request(tmp_path)
@@ -1827,12 +1852,56 @@ def test_rollback_says_restored_files_do_not_unload_the_loaded_plugin(tmp_path: 
         "restart-zbrush-after-rollback",
         "verify-zbrush",
     ]
-    operations = [step["command"][step["command"].index("meshy_dcc_zbrush.cli") + 1] for step in (steps[0], steps[2])]
-    assert operations == ["install", "verify"]
+    assert [_operation(steps[0]), _operation(steps[2])] == ["install", "verify"]
     assert "--yes" in steps[0]["command"]
     assert steps[0]["description"].startswith("Quit ZBrush")
     assert "unloads a plugin ZBrush already loaded" in steps[1]["why"]
-    Draft202012Validator(load_install_sop_schema()).validate(result)
+    _assert_install_sop_report(result)
+    # Following the first step puts the candidate back in place, pending verification.
+    retried = run_lifecycle(request, plugin_archive=archive, expected_sha256=digest)
+    assert retried["exit_code"] == 50
+
+
+def test_rollback_of_an_upgrade_retries_the_upgrade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from meshy_dcc_zbrush.install_lifecycle import run_lifecycle
+
+    request = _request(tmp_path)
+    first = tmp_path / "first.zip"
+    first_digest = _build_sidecar_archive(first)
+    # The bound bridge keeps answering for the committed version, as a ZBrush that still runs
+    # the previously loaded plugin does.
+    _commit_sidecar(monkeypatch, request, first, first_digest)
+    receipt_path = request.asset_dir / ".meshy-dcc" / "receipts" / "zbrush.json"
+    committed = receipt_path.read_bytes()
+    second = tmp_path / "second.zip"
+    with zipfile.ZipFile(second, "w") as payload:
+        payload.writestr("sidecar/mcp_socket_bridge.py", "BRIDGE_SENTINEL = 'upgraded'\n")
+    second_digest = _sha256(second)
+    upgrade = replace(request, operation="upgrade", version="0.2.25")
+    assert run_lifecycle(upgrade, plugin_archive=second, expected_sha256=second_digest)["exit_code"] == 50
+
+    result = run_lifecycle(replace(upgrade, operation="verify"))
+
+    assert result["exit_code"] == 40
+    assert receipt_path.read_bytes() == committed
+    assert "does not unload" in result["reason"]
+    steps = result["next_steps"]
+    assert [step["id"] for step in steps] == [
+        "upgrade-after-rollback",
+        "restart-zbrush-after-rollback",
+        "verify-zbrush",
+    ]
+    assert [_operation(steps[0]), _operation(steps[2])] == ["upgrade", "verify"]
+    assert steps[0]["command"][steps[0]["command"].index("--version") + 1] == "0.2.25"
+    assert "--yes" in steps[0]["command"]
+    assert steps[0]["description"].startswith("Quit ZBrush")
+    _assert_install_sop_report(result)
+    # Install refuses to replace the restored installation; the suggested upgrade does not.
+    refused = run_lifecycle(replace(upgrade, operation="install"), plugin_archive=second, expected_sha256=second_digest)
+    assert refused["exit_code"] == 10
+    assert refused["stage"] == "existing_install"
+    retried = run_lifecycle(upgrade, plugin_archive=second, expected_sha256=second_digest)
+    assert retried["exit_code"] == 50
 
 
 @pytest.mark.parametrize("edition", [0, 1, 2])

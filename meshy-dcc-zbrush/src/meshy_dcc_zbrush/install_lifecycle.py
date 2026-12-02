@@ -2353,19 +2353,35 @@ def _bootstrap_failures(asset_dir: Path, receipt: Mapping[str, Any]) -> list[dic
 
 
 def _rollback_recovery_steps(
-    request: LifecycleRequest, detected: Optional[Mapping[str, Any]] = None
+    request: LifecycleRequest, detected: Optional[Mapping[str, Any]] = None, *, prior_install: bool = False
 ) -> list[dict[str, Any]]:
-    """Restoring files on disk leaves the running ZBrush on the code it already loaded."""
+    """Restoring files on disk leaves the running ZBrush on the code it already loaded.
+
+    A rolled-back upgrade restores the prior committed receipt, which install refuses to
+    replace, so the retry is an upgrade; with nothing restored it is a fresh install.
+    """
 
     start_path = str((detected or {}).get("dcc_path") or request.dcc_path or "")
-    return [
-        _next_step(
+    if prior_install:
+        retry = _next_step(
+            "upgrade-after-rollback",
+            "Quit ZBrush if it is running, then upgrade the restored installation again for the "
+            "exact selected product.",
+            "The failed candidate was rolled back and the prior installation was restored, so "
+            "nothing is pending verification. A running ZBrush can hold the plugin files open "
+            "and keeps the plugin it already loaded.",
+            command=_lifecycle_command(request, "upgrade", yes=True),
+        )
+    else:
+        retry = _next_step(
             "reinstall-after-rollback",
             "Quit ZBrush if it is running, then install again for the exact selected product.",
             "The failed candidate was rolled back, so nothing is pending verification. A running "
             "ZBrush can hold the plugin files open and keeps the plugin it already loaded.",
             command=_lifecycle_command(request, "install", yes=True),
-        ),
+        )
+    return [
+        retry,
         _next_step(
             "restart-zbrush-after-rollback",
             "Start the exact selected ZBrush executable.",
@@ -2435,7 +2451,7 @@ def _verification_failure(
         receipt=receipt_path if receipt_path.is_file() else None,
         detected={**detected, **dict(extra_detected or {})},
         next_steps=(
-            _rollback_recovery_steps(request, detected)
+            _rollback_recovery_steps(request, detected, prior_install=receipt_path.is_file())
             if rolled_back
             else list(next_steps or _verification_steps(request, detected))
         ),
