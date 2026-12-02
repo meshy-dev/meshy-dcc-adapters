@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'json'
+
 require 'minitest/autorun'
 require 'tmpdir'
 require_relative 'sketchup_fakes'
@@ -341,9 +343,50 @@ class CommandsTest < Minitest::Test
     check = result['verification']['checks'].find { |entry| entry['check'] == 'vertex_positions' }
     refute_nil check
     assert_in_delta(-0.7071, face.bounds.center.y - before.y, 0.001) # the box centre did move
-    first = check['actual'].first
-    assert_in_delta 2 - (2 * Math.sqrt(0.5)) + (1 * Math.sqrt(0.5)), first[0], 0.0001
+    assert_equal 3, check['actual']['vertex_count']
+    assert_operator check['actual']['max_deviation'], :<=, check['expected']['max_deviation']
+    first = face.vertices.first.position
+    assert_in_delta 2 - (2 * Math.sqrt(0.5)) + (1 * Math.sqrt(0.5)), first.x, 0.0001
     assert_equal 0, model.aborts
+  end
+
+  # Every vertex is compared, but only bounded evidence travels: a dense face
+  # must not turn a committed transform into a response over the bridge's
+  # 1 MiB limit (a caller would retry and transform it twice).
+  def dense_face(count)
+    points = Array.new(count) do |index|
+      angle = 2 * Math::PI * index / count
+      Geom::Point3d.new((7.25 * Math.cos(angle)) + (0.001 * index), 3.5 * Math.sin(angle), 0.125 * Math.sin(3 * angle))
+    end
+    model.entities.add_imported(FakeLooseFace.new(points))
+  end
+
+  def test_a_dense_face_transform_reports_bounded_evidence
+    face = dense_face(12_000)
+
+    result = @commands.execute('entity.transform', 'entity_id' => face.persistent_id, 'rotation_degrees' => 30)
+
+    check = result['verification']['checks'].find { |entry| entry['check'] == 'vertex_positions' }
+    assert_equal 12_000, check['actual']['vertex_count']
+    assert_operator JSON.generate(check).bytesize, :<, 1024
+    assert_operator JSON.generate(result).bytesize, :<, 1024 * 1024
+  end
+
+  def test_a_dense_face_transform_that_failed_reports_one_bounded_mismatch
+    face = dense_face(12_000)
+    model.entities.define_singleton_method(:transform_entities) { |_transformation, list| list }
+
+    error = assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
+      @commands.execute('entity.transform', 'entity_id' => face.persistent_id, 'rotation_degrees' => 30)
+    end
+
+    assert_equal 'vertex_positions', error.payload['check']
+    mismatch = error.payload['actual']['first_mismatch']
+    assert_equal 0, mismatch['index']
+    assert_equal 3, mismatch['expected'].length
+    assert_equal 3, mismatch['actual'].length
+    assert_operator JSON.generate(error.payload).bytesize, :<, 4096
+    assert_operator error.message.bytesize, :<, 4096
   end
 
   def test_a_face_rotation_that_did_not_take_effect_is_rejected

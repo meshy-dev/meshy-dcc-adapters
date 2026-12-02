@@ -22,14 +22,14 @@ require_relative '../../src/meshy_dcc_sketchup/sketchup_plugin/runtime'
 class RuntimeTest < Minitest::Test
   def setup
     @runtime = MeshyDcc::SketchupAdapter::PluginRuntime.allocate
-    @runtime.instance_variable_set(:@token, 'local-secret')
+    @runtime.instance_variable_set(:@token, 'local-token')
   end
 
   def test_envelope_requires_bounded_correlated_identifiers
     envelope = {
       'jsonrpc' => '2.0',
       'id' => 'a' * 32,
-      'token' => 'local-secret',
+      'token' => 'local-token',
       'method' => 'model.inspect',
       'params' => {}
     }
@@ -112,7 +112,7 @@ class RuntimeTest < Minitest::Test
           JSON.generate(
             'jsonrpc' => '2.0',
             'id' => request_id,
-            'token' => 'local-secret',
+            'token' => 'local-token',
             'method' => 'bridge.health',
             'params' => {}
           ) + "\n"
@@ -145,7 +145,7 @@ class RuntimeTest < Minitest::Test
         payload = JSON.generate(
           'jsonrpc' => '2.0',
           'id' => request_id,
-          'token' => 'local-secret',
+          'token' => 'local-token',
           'method' => 'model.inspect',
           'params' => { 'label' => '中文材质' }
         ).encode(Encoding::UTF_8) + "\n"
@@ -178,7 +178,7 @@ class RuntimeTest < Minitest::Test
             JSON.generate(
               'jsonrpc' => '2.0',
               'id' => request_id,
-              'token' => 'local-secret',
+              'token' => 'local-token',
               'method' => 'bridge.health',
               'params' => {}
             ) + "\n"
@@ -199,7 +199,7 @@ class RuntimeTest < Minitest::Test
 
   def test_invalid_utf8_and_trailing_frames_are_rejected
     invalid_utf8 = MeshyDcc::SketchupAdapter::ConnectionState.new(
-      buffer: "{\"jsonrpc\":\"2.0\",\"id\":\"#{'2' * 32}\",\"token\":\"local-secret\",\"method\":\"model.inspect\",\"params\":{\"label\":\"\xFF\"}}".b
+      buffer: "{\"jsonrpc\":\"2.0\",\"id\":\"#{'2' * 32}\",\"token\":\"local-token\",\"method\":\"model.inspect\",\"params\":{\"label\":\"\xFF\"}}".b
     )
     assert_raises(ArgumentError) { @runtime.send(:process_request_payload, invalid_utf8) }
 
@@ -291,7 +291,7 @@ class RuntimeTest < Minitest::Test
 
   def health_request(request_id)
     JSON.generate(
-      'jsonrpc' => '2.0', 'id' => request_id, 'token' => 'local-secret', 'method' => 'bridge.health', 'params' => {}
+      'jsonrpc' => '2.0', 'id' => request_id, 'token' => 'local-token', 'method' => 'bridge.health', 'params' => {}
     ) + "\n"
   end
 
@@ -518,7 +518,7 @@ class RuntimeTest < Minitest::Test
                     '--host-pid', Process.pid.to_s, '--bridge-port', '4321'], argv
       assert_equal '127.0.0.1', env['MESHY_DCC_SKETCHUP_BRIDGE_HOST']
       assert_equal '4321', env['MESHY_DCC_SKETCHUP_BRIDGE_PORT']
-      assert_equal 'local-secret', env['MESHY_DCC_SKETCHUP_BRIDGE_TOKEN']
+      assert_equal 'local-token', env['MESHY_DCC_SKETCHUP_BRIDGE_TOKEN']
       assert_equal Sketchup.version.to_s, env['MESHY_DCC_SKETCHUP_VERSION']
       assert_equal Process.pid.to_s, env['MESHY_DCC_SKETCHUP_HOST_PID']
       assert(env.keys.grep(/BRIDGE|HOST_PID/).all? { |key| key.start_with?('MESHY_DCC_SKETCHUP_') })

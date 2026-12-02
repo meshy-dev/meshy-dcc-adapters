@@ -204,22 +204,44 @@ module MeshyDcc
         end
 
         # Rotation or scaling of loose geometry: every vertex must sit where the
-        # transform puts it, within SketchUp's point tolerance.
+        # transform puts it, within SketchUp's point tolerance. Every vertex is
+        # compared here, but only bounded evidence travels back (the count, the
+        # largest deviation and, on failure, the first vertex that is off): the
+        # operation commits once this passes, and a dense face must not push
+        # the response past the bridge's size limit afterwards.
         def check_vertex_positions!(tool, checks, entity, expected)
           actual = entity.valid? ? entity.vertices.map { |vertex| point_values(vertex.position) } : nil
-          entry = { 'check' => 'vertex_positions', 'expected' => expected, 'actual' => actual }
+          wanted = { 'vertex_count' => expected.length, 'max_deviation' => POSITION_TOLERANCE }
+          found = position_evidence(expected, actual)
+          entry = { 'check' => 'vertex_positions', 'expected' => wanted, 'actual' => found }
           checks << entry
-          return entry if positions_match?(expected, actual)
+          return entry if found['vertex_count'] == expected.length && !found.key?('first_mismatch')
 
-          raise failure(tool, 'vertex_positions', expected, actual)
+          raise failure(tool, 'vertex_positions', wanted, found)
         end
 
-        def positions_match?(expected, actual)
-          return false unless actual.is_a?(Array) && actual.length == expected.length
+        def position_evidence(expected, actual)
+          return { 'vertex_count' => 0, 'first_mismatch' => mismatch_at(0, expected, nil) } unless actual.is_a?(Array)
 
-          expected.zip(actual).all? do |want, got|
-            Math.sqrt(want.zip(got).sum { |left, right| (left - right)**2 }) <= POSITION_TOLERANCE
+          worst = 0.0
+          mismatch = nil
+          expected.each_with_index do |want, index|
+            got = actual[index]
+            deviation = got ? distance(want, got) : nil
+            worst = deviation if deviation && deviation > worst
+            mismatch ||= mismatch_at(index, expected, actual) if deviation.nil? || deviation > POSITION_TOLERANCE
           end
+          evidence = { 'vertex_count' => actual.length, 'max_deviation' => worst }
+          evidence['first_mismatch'] = mismatch if mismatch
+          evidence
+        end
+
+        def mismatch_at(index, expected, actual)
+          { 'index' => index, 'expected' => expected[index], 'actual' => actual && actual[index] }
+        end
+
+        def distance(left, right)
+          Math.sqrt(left.zip(right).sum { |a, b| (a - b)**2 })
         end
 
         def point_values(point)

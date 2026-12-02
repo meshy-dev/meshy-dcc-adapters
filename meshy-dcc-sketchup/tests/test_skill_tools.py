@@ -65,7 +65,7 @@ def _envelope(request, result=None, error=None):
 
 
 def _bridge(port):
-    return SketchupBridge(BridgeConfig("127.0.0.1", port, "secret", 2.0))
+    return SketchupBridge(BridgeConfig("127.0.0.1", port, "test-token", 2.0))
 
 
 def _install_bridge(monkeypatch, bridge):

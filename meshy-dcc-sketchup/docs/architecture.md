@@ -38,7 +38,10 @@ The adapter has two process boundaries and one mandatory thread-affinity hop.
   focused model (`Sketchup.active_model`) and cannot list other model windows,
   so where several can be open (macOS; `Sketchup.mdi?` from 2026.2) a stop
   without `discard_unsaved` is refused with `unsaved_state_unknown`, and with
-  it every window SketchUp focuses in turn is closed without saving.
+  it every window SketchUp focuses in turn is closed without saving. Windows
+  are told apart by the live model object, not `Model#guid` (a copied file
+  shares it). `Model#close` focuses the next window only from 2024.0, so an
+  older multi-window host refuses the discard with `manual_close_required`.
 
 ## Mutation invariants
 
@@ -59,7 +62,9 @@ The adapter has two process boundaries and one mandatory thread-affinity hop.
   centre, a rotation or scaling of a group or component from its
   transformation matrix, and of loose faces and edges from their vertex
   positions (a rotation moves an asymmetric shape's box centre). Other entity
-  types can only be translated.
+  types can only be translated. Every vertex is compared, but the evidence is
+  bounded (vertex count, largest deviation, first mismatch), so a dense face
+  cannot push a committed result past the bridge's 1 MiB response limit.
 - PBR normal and ambient occlusion textures are written before their channel
   is enabled; the enable setters exist only from SketchUp 2025.0.2 and raise
   without a texture.

@@ -863,6 +863,70 @@ class MeshyCommandsTest < Minitest::Test
     assert_equal 1, Sketchup.quit_calls
   end
 
+  # Model#guid names the saved file, not the window: a copy of a file keeps
+  # its GUID until it is modified and saved. Each window is its own model.
+  def test_windows_that_share_a_saved_guid_are_still_closed_one_by_one
+    Sketchup.platform = :platform_osx
+    first = model
+    copy = FakeModel.new
+    copy.modified = true
+    copy.define_singleton_method(:guid) { first.guid }
+    Sketchup.windows = [first, copy]
+
+    @commands.execute('session.quit', 'discard_unsaved' => true)
+    UI.fire_timers!
+
+    assert_equal [[true], [true]], [first.close_calls, copy.close_calls]
+    assert_equal 1, Sketchup.quit_calls
+  end
+
+  # Before SketchUp 2024.0, Model#close may leave no model focused while
+  # other windows stay open, so they cannot be closed unattended.
+  def test_before_2024_a_discard_stop_with_possible_other_windows_is_refused
+    Sketchup.platform = :platform_osx
+    Sketchup.version = '23.1.340'
+    second = FakeModel.new
+    second.modified = true
+    Sketchup.windows = [model, second]
+
+    error = assert_raises(MeshyDcc::SketchupAdapter::HostRefusal) do
+      @commands.execute('session.quit', 'discard_unsaved' => true)
+    end
+
+    assert_equal 'manual_close_required', error.code
+    assert_match(/2024/, error.message)
+    assert_match(/by hand/, error.message)
+    assert_empty UI.timers
+    assert_equal [[], []], [model.close_calls, second.close_calls]
+  ensure
+    Sketchup.version = nil
+  end
+
+  def test_before_2024_a_stop_without_discard_still_says_the_state_is_unknown
+    Sketchup.platform = :platform_osx
+    Sketchup.version = '23.1.340'
+    model.modified = false
+
+    error = assert_raises(MeshyDcc::SketchupAdapter::HostRefusal) { @commands.execute('session.quit', {}) }
+
+    assert_equal 'unsaved_state_unknown', error.code
+  ensure
+    Sketchup.version = nil
+  end
+
+  def test_before_2024_a_single_model_host_still_closes_and_quits
+    Sketchup.version = '23.1.340'
+    model.modified = true
+
+    @commands.execute('session.quit', 'discard_unsaved' => true)
+    UI.fire_timers!
+
+    assert_equal [true], model.close_calls
+    assert_equal 1, Sketchup.quit_calls
+  ensure
+    Sketchup.version = nil
+  end
+
   def test_a_host_that_says_it_is_not_mdi_has_one_model
     Sketchup.platform = :platform_osx
     Sketchup.mdi_answer = false

@@ -84,7 +84,7 @@ An installed-but-not-running SketchUp exits `40` with error code
 `verify --json` reports the same matrix verdict for the profile being verified, under
 `verify.host_matrix`. It only fails on the matrix when a host version was actually resolved and
 found unsupported — on Linux, where no SketchUp release exists, nothing is discovered and the
-readiness check remains the gate.
+readiness check alone decides.
 
 ## Agent quick path
 

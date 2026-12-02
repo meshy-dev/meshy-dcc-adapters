@@ -148,9 +148,13 @@ A SketchUp started by `meshy-dcc start-instance` advertises a safe stop.
 has unsaved changes; with `--discard-unsaved` SketchUp closes the model without
 saving and quits. On macOS several model windows can be open, and SketchUp's
 Ruby API shows only the focused one, so there a stop is refused with
-`unsaved_state_unknown` unless `--discard-unsaved` is given; with it, every
-model window is closed without saving before SketchUp quits. A SketchUp the
-user opened is never stopped this way.
+`unsaved_state_unknown` unless `--discard-unsaved` is given; with it, SketchUp
+is asked to close every model window without saving and then quit (the reply
+says this was requested; the instance's state afterwards shows the outcome).
+Before SketchUp 2024.0, closing a model can leave no window focused while
+others stay open, so there a discard stop is refused with
+`manual_close_required`: close the other windows by hand. A SketchUp the user
+opened is never stopped this way.
 
 ## Skills and tools
 

@@ -263,7 +263,7 @@ def classify_host(version: str, matrix: Optional[Dict[str, Any]] = None) -> Dict
     """Classify a discovered SketchUp version against the matrix.
 
     The result is machine readable and is embedded verbatim in the doctor and
-    verify reports, so callers can gate on ``status`` instead of parsing prose.
+    verify reports, so callers can branch on ``status`` instead of parsing prose.
     ``evidence_level`` is always present: a consumer that sees ``supported``
     must also be able to see that the claim rests on contract evidence only.
     """

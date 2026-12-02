@@ -6,7 +6,9 @@ SketchUp knows whether its model has unsaved changes, so the Ruby side decides:
 unsaved work. With it, SketchUp closes the model without saving and quits.
 Where several model windows can be open (macOS), the Ruby API shows only the
 focused one, so a stop without ``discard_unsaved`` is refused with
-``unsaved_state_unknown``; with it, every window is closed without saving.
+``unsaved_state_unknown``; with it, SketchUp is asked to close every window
+without saving. Before SketchUp 2024.0 closing a window may leave none focused,
+so there the discard is refused with ``manual_close_required``.
 Only a start-instance launch advertises ``safe_stop_url``; a SketchUp the user
 opened themselves is never stopped this way.
 """
@@ -35,7 +37,20 @@ UNKNOWN_DETAIL = (
     "to check for unsaved changes. Save or close the other windows, then stop with "
     "--discard-unsaved once the user agrees to lose any unsaved work in them."
 )
-REFUSALS = {"unsaved_changes": UNSAVED_DETAIL, "unsaved_state_unknown": UNKNOWN_DETAIL}
+MANUAL_DETAIL = (
+    "This SketchUp is older than 2024.0: closing a model may leave no window focused while "
+    "others stay open, so the other model windows cannot be closed unattended. Close the "
+    "other model windows by hand, saving what should be kept, then quit SketchUp."
+)
+REQUESTED_DETAIL = (
+    "SketchUp was asked to close every model window without saving, then quit. The reply "
+    "leaves before that happens; whether it did shows in the instance's state afterwards."
+)
+REFUSALS = {
+    "unsaved_changes": UNSAVED_DETAIL,
+    "unsaved_state_unknown": UNKNOWN_DETAIL,
+    "manual_close_required": MANUAL_DETAIL,
+}
 
 
 def quit_through_bridge(discard: bool) -> dict:
@@ -58,9 +73,9 @@ def handle_stop_request(body: dict, instance_id: Any, quit_host: Callable[[bool]
     result = result if isinstance(result, dict) else {}
     reply = {"stopping": True, "discarded_unsaved": bool(result.get("modified")) and discard}
     if discard and result.get("other_windows_unchecked") is True:
-        # Every model window is closed without saving; whether any had
-        # unsaved work could not be read.
-        reply["other_windows_closed_without_saving"] = True
+        # Requested, not done: SketchUp closes the windows after this reply.
+        reply["all_windows_close_requested"] = True
+        reply["detail"] = REQUESTED_DETAIL
     return 202, reply
 
 

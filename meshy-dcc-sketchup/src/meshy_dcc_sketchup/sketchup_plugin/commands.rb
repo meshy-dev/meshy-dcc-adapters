@@ -360,6 +360,14 @@ module MeshyDcc
             )
           end
         end
+        if discard && !single && !focus_moves_on_close?
+          raise HostRefusal.new(
+            'manual_close_required',
+            "SketchUp #{Sketchup.version} is older than 2024.0: closing a model may leave no window focused while " \
+            'others stay open, so the other model windows cannot be closed unattended. Close the other model ' \
+            'windows by hand, saving what should be kept, then quit SketchUp.'
+          )
+        end
 
         fired = false
         timer = nil
@@ -387,19 +395,32 @@ module MeshyDcc
         Sketchup.respond_to?(:platform) && Sketchup.platform == :platform_win
       end
 
-      # Model#close closes only the focused model on macOS, and from SketchUp
-      # 2024.0 focuses the next model window, so closing whatever is focused
-      # until no unseen model takes its place discards every window.
+      # Model#close (SketchUp 2015) focuses the next model window from 2024.0;
+      # before that Sketchup.active_model can be nil while other models stay
+      # open, so older multi-window hosts are refused before anything closes.
+      def focus_moves_on_close?
+        host_release_year >= 2024
+      end
+
+      # Sketchup.version reads "24.0.553" for SketchUp 2024.
+      def host_release_year
+        major = Sketchup.version.to_s.split('.').first.to_i
+        major < 100 ? 2000 + major : major
+      end
+
+      # Model#close closes only the focused model on macOS, so close whatever
+      # is focused until no other live model takes its place. The live model
+      # object names the window: Model#guid names the saved file, and a copy
+      # of a file shares it until it is modified and saved.
       def close_model_windows_without_saving
         closed = []
         MAX_WINDOWS_CLOSED.times do
           current = Sketchup.active_model
           break unless current.respond_to?(:close)
+          break if closed.any? { |model| model.equal?(current) }
+          break if current.respond_to?(:valid?) && !current.valid?
 
-          key = current.respond_to?(:guid) ? current.guid : current.object_id
-          break if closed.include?(key)
-
-          closed << key
+          closed << current
           current.close(true)
         end
       end

@@ -444,7 +444,7 @@ def test_inspect_passes_entity_ids_and_returns_the_read_back(monkeypatch):
 
 
 def test_session_import_checks_glb_references_too(tmp_path, bridge):
-    model = glb(tmp_path / "chair.glb", {"buffers": [{"uri": "../secret.bin"}]})
+    model = glb(tmp_path / "chair.glb", {"buffers": [{"uri": "../private.bin"}]})
     script = Path(__file__).parents[1] / "src/meshy_dcc_sketchup/skills/sketchup-session/scripts"
     spec = importlib.util.spec_from_file_location("session_import", script / "import_model.py")
     module = importlib.util.module_from_spec(spec)

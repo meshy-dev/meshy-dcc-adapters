@@ -62,7 +62,19 @@ def test_unknown_unsaved_state_in_other_windows_refuses_the_stop():
     assert "windows" in reply["detail"]
 
 
-def test_discard_on_a_multi_window_host_says_every_window_is_closed():
+@pytest.mark.parametrize("code", ["unsaved_state_unknown", "manual_close_required"])
+def test_multi_window_refusals_explain_themselves(code):
+    quit_host = Recorder(error=BridgeError(f"{code}: windows", code=code))
+
+    status, reply = _safe_stop.handle_stop_request(
+        {"instance_id": "mine", "discard_unsaved": True}, "mine", quit_host
+    )
+
+    assert (status, reply["stopping"], reply["reason"]) == (409, False, code)
+    assert "window" in reply["detail"]
+
+
+def test_discard_on_a_multi_window_host_says_what_was_requested_not_what_happened():
     quit_host = Recorder(
         result={
             "quitting": True,
@@ -76,10 +88,12 @@ def test_discard_on_a_multi_window_host_says_every_window_is_closed():
         {"instance_id": "mine", "discard_unsaved": True}, "mine", quit_host
     )
 
-    assert (status, reply) == (
-        202,
-        {"stopping": True, "discarded_unsaved": False, "other_windows_closed_without_saving": True},
-    )
+    assert status == 202
+    assert reply["stopping"] is True
+    # Only requested: SketchUp has not quit yet when this reply leaves.
+    assert reply["all_windows_close_requested"] is True
+    assert "other_windows_closed_without_saving" not in reply
+    assert "afterwards" in reply["detail"]
 
 
 def test_discard_unsaved_is_passed_to_the_host_and_stops():
@@ -215,7 +229,7 @@ def test_the_quit_request_carries_a_deadline_sketchup_enforces(monkeypatch):
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
     monkeypatch.setenv("MESHY_DCC_SKETCHUP_BRIDGE_PORT", str(listener.getsockname()[1]))
-    monkeypatch.setenv("MESHY_DCC_SKETCHUP_BRIDGE_TOKEN", "secret")
+    monkeypatch.setenv("MESHY_DCC_SKETCHUP_BRIDGE_TOKEN", "test-token")
     before = time.time()
 
     assert _safe_stop.quit_through_bridge(False) == {"quitting": True}

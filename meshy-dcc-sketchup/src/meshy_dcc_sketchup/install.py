@@ -1933,7 +1933,7 @@ def host_matrix_check(plugins_dir: Optional[Path] = None) -> dict[str, Any]:
 
     Informational when nothing can be resolved. Linux has no SketchUp release
     at all, so "nothing discovered" is a normal state that the readiness check
-    below already gates on. Only a host that was actually resolved *and* found
+    below already handles. Only a host that was actually resolved *and* found
     unsupported fails here, so the installer refuses to hand a
     supported-looking install to a SketchUp the adapter never verified.
     """

@@ -51,8 +51,11 @@ shares no names with one. Keep `LICENSE` and `NOTICE` intact.
   windows (`Sketchup.active_model` is the focused one), so where several can
   be open (macOS, or `Sketchup.mdi?` true from 2026.2) a stop without
   `discard_unsaved` is refused with `unsaved_state_unknown`; with it, every
-  window SketchUp focuses is closed in turn. Keep that conservative until a
-  real host proves otherwise.
+  window SketchUp focuses is closed in turn, told apart by the live model
+  object (never `Model#guid`, which a copied file shares). Before 2024.0
+  `Model#close` may leave nothing focused, so there the discard is refused with
+  `manual_close_required`. The stop reply says the close was requested, not
+  done. Keep that conservative until a real host proves otherwise.
 - The bridge counts a connection as authenticated once its one request frame
   passes the token check. Unauthenticated connections have
   `AUTH_DEADLINE_SECS` (2 s) and their own `MAX_PENDING_CONNECTIONS` pool; get
@@ -60,7 +63,10 @@ shares no names with one. Keep `LICENSE` and `NOTICE` intact.
   `MAX_CONNECTIONS`.
 - `entity.transform` reads back by kind: box centre for a pure translation,
   the transformation matrix for groups and components, vertex positions for
-  loose faces and edges; other entities can only be translated.
+  loose faces and edges; other entities can only be translated. Read-back
+  evidence must stay bounded (counts, largest deviation, first mismatch): the
+  operation has committed before the response is encoded, and a response over
+  1 MiB becomes `response_too_large`.
 - A files-only install does not read the startup log; a live verify counts
   only entries written after the receipt's `installed_at`.
 - No tool runs code it is given, but the file tools read and write any path the

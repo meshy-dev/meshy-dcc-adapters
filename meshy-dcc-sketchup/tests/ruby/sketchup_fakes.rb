@@ -192,21 +192,21 @@ module Geom
         [(y * x * t) + (z * s), c + (y * y * t), (y * z * t) - (x * s)],
         [(z * x * t) - (y * s), (z * y * t) + (x * s), c + (z * z * t)]
       ]
-      about(point, linear(rows))
+      about(point, from_rows(rows))
     end
 
     def self.scaling(point, x_scale, y_scale, z_scale)
-      about(point, linear([[x_scale, 0, 0], [0, y_scale, 0], [0, 0, z_scale]]))
+      about(point, from_rows([[x_scale, 0, 0], [0, y_scale, 0], [0, 0, z_scale]]))
     end
 
-    def self.linear(rows)
+    def self.from_rows(rows)
       matrix = IDENTITY.dup
       3.times { |row| 3.times { |column| matrix[(column * 4) + row] = rows[row][column].to_f } }
       new(matrix)
     end
 
-    def self.about(point, linear)
-      translation([point.x, point.y, point.z]) * linear * translation([-point.x, -point.y, -point.z])
+    def self.about(point, inner)
+      translation([point.x, point.y, point.z]) * inner * translation([-point.x, -point.y, -point.z])
     end
 
     def initialize(matrix = nil)
