@@ -77,6 +77,9 @@ def _verify_outputs(candidates: list, before: dict, output_pattern) -> tuple:
 def _primary_exr_output(rop) -> tuple:
     candidates = []
     for name in PRIMARY_OUTPUT_PARMS:
+        if name == "soho_diskfile":
+            # The SOHO script file, never a rendered image.
+            continue
         parm = rop.parm(name)
         if parm is None:
             continue

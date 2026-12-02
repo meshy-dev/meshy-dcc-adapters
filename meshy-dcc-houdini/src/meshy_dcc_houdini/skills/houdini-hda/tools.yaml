@@ -208,8 +208,11 @@ tools:
 
   - name: sync_hda_instance
     description: >-
-      Reload or install an optional HDA library, match an instance to its current
-      definition, and run the asset's native version synchronization handler.
+      Match an HDA instance to its current definition and run the asset's native
+      version synchronization handler. With hda_file, every definition in that
+      library is made current first, even when it is already loaded, and the
+      call fails instead of reporting success when the instance does not end up
+      matching that library's version.
     input_schema:
       type: object
       required: [node_path, from_version]
@@ -222,7 +225,14 @@ tools:
           description: "Previous instance version passed to the SyncNodeVersion handler."
         hda_file:
           type: string
-          description: "Optional HDA/OTL library to install or reload first."
+          description: >-
+            Optional HDA/OTL library to make current and sync against. All of
+            its definitions become current, not only this instance's type. An
+            unreadable library, or one without a definition in the instance's
+            category, is rejected before installing. Otherwise the call returns
+            an error when the library lacks the node type or the instance does
+            not end up matching its version; the library then stays installed
+            and current, and is not rolled back.
         match_current:
           type: boolean
           default: true

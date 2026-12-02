@@ -15,7 +15,7 @@ metadata:
     stage: authoring
     version: "1.0.1"
     tags: [houdini, parameters, parms, spare, expression, channel, authoring]
-    search-hint: "list parameters, get parm, set parm, parm template, spare parameter, channel expression, reference"
+    search-hint: "list parameters, get parm, set parm, parm template, menu items, menu labels, spare parameter, channel expression, reference"
     tools: tools.yaml
 ---
 
@@ -40,3 +40,10 @@ and expression work.
 2. `set_parms` for static, type-coerced edits (errors reported per parameter;
    keyframed or expression-driven parms are preserved)
 3. `set_expression` / `clear_expression` to drive or freeze a value
+
+`get_parm_templates` reports the declared `menu_items` and `menu_labels` of
+templates that support them, including menus on integer and string templates.
+The lists keep Houdini's order. An empty list is a successful empty read, a
+missing key means the template has no menu getter, and `null` means the read
+failed. These are the template's declared entries, not the choices a dynamic
+menu script generates or the parameter's current selection.

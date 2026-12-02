@@ -6,7 +6,7 @@ import hashlib
 import importlib.util
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -336,3 +336,449 @@ def test_sync_hda_instance_matches_definition_and_runs_version_handler() -> None
     node.syncDelayedDefinition.assert_called_once_with()
     node.matchCurrentDefinition.assert_called_once_with()
     node.syncNodeVersionIfNeeded.assert_called_once_with("1.1.0")
+
+
+class _OperationFailed(Exception):
+    """Stands in for hou.OperationFailed."""
+
+
+class _FakeCategory:
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def name(self) -> str:
+        return self._name
+
+
+class _FakeDefinition:
+    """HDADefinition double that follows the SideFX documentation.
+
+    ``nodeTypeName()`` raises hou.OperationFailed until the asset is installed;
+    ``nodeTypeCategory()`` and ``isInstalled()`` work either way.
+    """
+
+    def __init__(self, type_name, version, library, *, category="Sop", installed=True, preferred=False) -> None:
+        self._type_name = type_name
+        self._version = version
+        self._library = library
+        self._category = category
+        self.installed = installed
+        self._preferred = preferred
+
+    def nodeTypeName(self) -> str:
+        if not self.installed:
+            raise _OperationFailed("the digital asset is not installed")
+        return self._type_name
+
+    def nodeTypeCategory(self) -> _FakeCategory:
+        return _FakeCategory(self._category)
+
+    def isInstalled(self) -> bool:
+        return self.installed
+
+    def version(self) -> str:
+        return self._version
+
+    def libraryFilePath(self) -> str:
+        return self._library
+
+    def isPreferred(self) -> bool:
+        return self._preferred
+
+
+class _FakeHdaSession:
+    """A ``hou`` double with one HDA instance (/obj/solar1) and HDA libraries on disk."""
+
+    def __init__(self, current: _FakeDefinition, *, matches_current: bool = True, category: str = "Sop") -> None:
+        self.calls = []
+        self.loaded = []
+        self.libraries = {}
+        self.unreadable = {}
+        self.category = category
+        self.type_name = current._type_name
+        self.current = {(category, self.type_name): current}
+        self.matches_current = matches_current
+        self.ignore_force = False
+
+    def add_library(self, path: str, *definitions: _FakeDefinition, loaded: bool = False) -> None:
+        self.libraries[path] = list(definitions)
+        if loaded:
+            self.loaded.append(path)
+
+    def changed_session(self) -> list:
+        return [call for call in self.calls if call[0] in ("reloadFile", "installFile")]
+
+    def hou(self) -> SimpleNamespace:
+        session = self
+        node_type = SimpleNamespace(
+            name=lambda: session.type_name,
+            category=lambda: _FakeCategory(session.category),
+            definition=lambda: session.current.get((session.category, session.type_name)),
+        )
+
+        def match_current() -> None:
+            session.calls.append(("matchCurrentDefinition",))
+            session.matches_current = True
+
+        node = SimpleNamespace(
+            path=lambda: "/obj/solar1",
+            type=lambda: node_type,
+            isDelayedDefinition=lambda: False,
+            syncDelayedDefinition=lambda: None,
+            matchesCurrentDefinition=lambda: session.matches_current,
+            matchCurrentDefinition=match_current,
+            syncNodeVersionIfNeeded=lambda version: session.calls.append(("syncNodeVersionIfNeeded", version)),
+        )
+
+        def definitions_in_file(path):
+            session.calls.append(("definitionsInFile", path))
+            if path in session.unreadable:
+                raise session.unreadable[path]
+            return tuple(session.libraries.get(path, ()))
+
+        def install_file(path, force_use_assets=False):
+            session.calls.append(("installFile", path, force_use_assets))
+            if path not in session.loaded:
+                session.loaded.append(path)
+            for definition in session.libraries.get(path, ()):
+                definition.installed = True
+                if force_use_assets and not session.ignore_force:
+                    session.current[(definition._category, definition.nodeTypeName())] = definition
+
+        def node_type_lookup(category, name):
+            definition = session.current.get((category.name(), name))
+            return SimpleNamespace(definition=lambda: definition) if definition is not None else None
+
+        return SimpleNamespace(
+            node=lambda path: node if path == "/obj/solar1" else None,
+            nodeType=node_type_lookup,
+            hda=SimpleNamespace(
+                loadedFiles=lambda: tuple(session.loaded),
+                definitionsInFile=definitions_in_file,
+                reloadFile=lambda path: session.calls.append(("reloadFile", path)),
+                installFile=install_file,
+            ),
+        )
+
+
+def _hda_file(tmp_path: Path, name: str = "solar.hda") -> str:
+    library = tmp_path / name
+    library.write_text("dummy", encoding="utf-8")
+    return str(library)
+
+
+def _run_sync(session: _FakeHdaSession, library: str, **kwargs) -> dict:
+    mod = _load_script("sync_hda_instance.py")
+    with patch.dict(sys.modules, {"hou": session.hou()}):
+        return mod.sync_hda_instance("/obj/solar1", "1.0", hda_file=library, **kwargs)
+
+
+def test_sync_hda_instance_forces_an_already_loaded_library_current(tmp_path: Path) -> None:
+    library = _hda_file(tmp_path)
+    session = _FakeHdaSession(_FakeDefinition("studio::solar", "1.0", "/assets/old.hda"))
+    session.add_library(
+        library,
+        _FakeDefinition("studio::solar", "2.0", library),
+        _FakeDefinition("studio::helper", "3.0", library),
+        loaded=True,
+    )
+
+    result = _run_sync(session, library)
+
+    assert result["success"] is True, result
+    assert result["context"]["version"] == "2.0"
+    assert result["context"]["target_version"] == "2.0"
+    # Reload picks up edits saved outside the session; the forced install then
+    # makes the library current, every definition in it included.
+    assert session.changed_session() == [("reloadFile", library), ("installFile", library, True)]
+    assert session.current[("Sop", "studio::helper")].version() == "3.0"
+    assert ("syncNodeVersionIfNeeded", "1.0") in session.calls
+
+
+def test_sync_hda_instance_installs_a_library_that_is_not_loaded(tmp_path: Path) -> None:
+    library = _hda_file(tmp_path)
+    session = _FakeHdaSession(_FakeDefinition("studio::solar", "1.0", "/assets/old.hda"))
+    session.add_library(library, _FakeDefinition("studio::solar", "2.0", library, installed=False))
+
+    result = _run_sync(session, library)
+
+    assert result["success"] is True, result
+    assert result["context"]["target_version"] == "2.0"
+    assert session.changed_session() == [("installFile", library, True)]
+
+
+def test_sync_hda_instance_rejects_an_unreadable_library_without_installing(tmp_path: Path) -> None:
+    library = _hda_file(tmp_path)
+    session = _FakeHdaSession(_FakeDefinition("studio::solar", "1.0", "/assets/old.hda"))
+    session.unreadable[library] = _OperationFailed("not a valid hda file")
+
+    result = _run_sync(session, library)
+
+    assert result["success"] is False
+    detail = skill_error_detail(result)
+    assert "not a valid hda file" in detail
+    assert detail.endswith("Nothing was installed.")
+    assert session.changed_session() == []
+    assert ("syncNodeVersionIfNeeded", "1.0") not in session.calls
+
+
+def test_sync_hda_instance_rejects_a_loaded_library_without_the_node_type_before_installing(tmp_path: Path) -> None:
+    library = _hda_file(tmp_path)
+    session = _FakeHdaSession(_FakeDefinition("studio::solar", "1.0", "/assets/old.hda"))
+    session.add_library(library, _FakeDefinition("studio::other", "9.9", library), loaded=True)
+
+    result = _run_sync(session, library)
+
+    assert result["success"] is False
+    detail = skill_error_detail(result)
+    assert "studio::solar" in detail and "solar.hda" in detail
+    assert "Nothing was installed, but the library was reloaded from disk." in detail
+    # Reloaded first, so the check sees what is on disk, but never installed.
+    assert session.changed_session() == [("reloadFile", library)]
+    assert ("syncNodeVersionIfNeeded", "1.0") not in session.calls
+
+
+def test_sync_hda_instance_checks_a_loaded_library_after_reloading_it(tmp_path: Path) -> None:
+    library = _hda_file(tmp_path)
+    session = _FakeHdaSession(_FakeDefinition("studio::solar", "1.0", "/assets/old.hda"))
+    session.add_library(library, _FakeDefinition("studio::other", "1.0", library), loaded=True)
+    hou = session.hou()
+    reload_file = hou.hda.reloadFile
+
+    def reload_with_new_definition(path):
+        # Another session saved the node type into the file on disk.
+        reload_file(path)
+        session.libraries[path].append(_FakeDefinition("studio::solar", "2.0", path))
+
+    hou.hda.reloadFile = reload_with_new_definition
+    mod = _load_script("sync_hda_instance.py")
+    with patch.dict(sys.modules, {"hou": hou}):
+        result = mod.sync_hda_instance("/obj/solar1", "1.0", hda_file=library)
+
+    assert result["success"] is True, result
+    assert result["context"]["target_version"] == "2.0"
+    assert session.changed_session() == [("reloadFile", library), ("installFile", library, True)]
+
+
+def test_sync_hda_instance_ignores_definitions_the_install_left_uninstalled(tmp_path: Path) -> None:
+    library = _hda_file(tmp_path)
+    session = _FakeHdaSession(_FakeDefinition("studio::solar", "1.0", "/assets/old.hda"))
+    leftover = _FakeDefinition("studio::other", "1.0", library, installed=False)
+    session.add_library(library, _FakeDefinition("studio::solar", "2.0", library, installed=False), leftover)
+    hou = session.hou()
+    install_file = hou.hda.installFile
+
+    def install_but_leave_one(path, force_use_assets=False):
+        install_file(path, force_use_assets=force_use_assets)
+        leftover.installed = False
+
+    hou.hda.installFile = install_but_leave_one
+    mod = _load_script("sync_hda_instance.py")
+    with patch.dict(sys.modules, {"hou": hou}):
+        result = mod.sync_hda_instance("/obj/solar1", "1.0", hda_file=library)
+
+    assert result["success"] is True, result
+    assert result["context"]["target_version"] == "2.0"
+
+
+def test_sync_hda_instance_rejects_a_library_of_another_category_before_installing(tmp_path: Path) -> None:
+    library = _hda_file(tmp_path)
+    session = _FakeHdaSession(_FakeDefinition("studio::solar", "1.0", "/assets/old.hda"))
+    # Same type name, but an Object asset; the instance is a SOP.
+    session.add_library(library, _FakeDefinition("studio::solar", "9.0", library, category="Object", installed=False))
+
+    result = _run_sync(session, library)
+
+    assert result["success"] is False
+    assert "Nothing was installed" in skill_error_detail(result)
+    assert session.changed_session() == []
+    assert ("Object", "studio::solar") not in session.current
+
+
+def test_sync_hda_instance_reports_an_installed_wrong_library_it_cannot_undo(tmp_path: Path) -> None:
+    library = _hda_file(tmp_path)
+    session = _FakeHdaSession(_FakeDefinition("studio::solar", "1.0", "/assets/old.hda"))
+    # Not installed, so its node type name is only readable after the install.
+    session.add_library(library, _FakeDefinition("studio::other", "9.0", library, installed=False))
+
+    result = _run_sync(session, library)
+
+    assert result["success"] is False
+    detail = skill_error_detail(result)
+    assert "studio::solar" in detail
+    assert "stays installed" in detail and "current" in detail
+    assert session.changed_session() == [("installFile", library, True)]
+    assert ("syncNodeVersionIfNeeded", "1.0") not in session.calls
+
+
+def test_sync_hda_instance_does_not_claim_an_install_that_installed_nothing(tmp_path: Path) -> None:
+    library = _hda_file(tmp_path)
+    session = _FakeHdaSession(_FakeDefinition("studio::solar", "1.0", "/assets/old.hda"))
+    session.add_library(library, _FakeDefinition("studio::solar", "2.0", library, installed=False))
+    hou = session.hou()
+    hou.hda.installFile = lambda path, force_use_assets=False: session.calls.append(
+        ("installFile", path, force_use_assets)
+    )
+    mod = _load_script("sync_hda_instance.py")
+    with patch.dict(sys.modules, {"hou": hou}):
+        result = mod.sync_hda_instance("/obj/solar1", "1.0", hda_file=library)
+
+    assert result["success"] is False
+    detail = skill_error_detail(result)
+    assert "stays installed" not in detail
+    assert "No definition from the library was installed." in detail
+    assert session.changed_session() == [("installFile", library, True)]
+
+
+def test_sync_hda_instance_fails_when_the_target_version_is_not_reached(tmp_path: Path) -> None:
+    library = _hda_file(tmp_path)
+    session = _FakeHdaSession(_FakeDefinition("studio::solar", "1.0", "/assets/old.hda"), matches_current=True)
+    session.add_library(library, _FakeDefinition("studio::solar", "2.0", library), loaded=True)
+    # The install does not take effect, while the instance does match the
+    # definition that stays current: only the version check can catch this.
+    session.ignore_force = True
+
+    result = _run_sync(session, library)
+
+    assert result["success"] is False
+    context = result["context"]
+    assert context["target_version"] == "2.0"
+    assert context["version"] == "1.0"
+    assert context["matched_current_definition"] is True
+    detail = skill_error_detail(result)
+    assert "2.0" in detail and "1.0" in detail
+    assert "stays installed" in detail
+
+
+def test_sync_hda_instance_fails_when_the_instance_does_not_match_the_target(tmp_path: Path) -> None:
+    library = _hda_file(tmp_path)
+    # The node type resolves to the target version, but the instance is left on
+    # another definition because matching was turned off.
+    session = _FakeHdaSession(_FakeDefinition("studio::solar", "1.0", "/assets/old.hda"), matches_current=False)
+    session.add_library(library, _FakeDefinition("studio::solar", "2.0", library), loaded=True)
+
+    result = _run_sync(session, library, match_current=False)
+
+    assert result["success"] is False
+    assert result["context"]["version"] == "2.0"
+    assert result["context"]["matched_current_definition"] is False
+    assert "matches the current definition: False" in skill_error_detail(result)
+    assert ("matchCurrentDefinition",) not in session.calls
+
+
+def test_sync_hda_instance_without_a_library_skips_promotion_and_target() -> None:
+    mod = _load_script("sync_hda_instance.py")
+    definition = MagicMock()
+    definition.version.return_value = "1.2.0"
+    definition.libraryFilePath.return_value = "/assets/solar.hda"
+    definition.nodeTypeName.return_value = "studio::solar"
+    node = MagicMock()
+    node.path.return_value = "/obj/solar1"
+    node.type.return_value.name.return_value = "studio::solar"
+    node.type.return_value.definition.return_value = definition
+    node.isDelayedDefinition.return_value = False
+    node.matchesCurrentDefinition.return_value = True
+    mock_hou = MagicMock()
+    mock_hou.node.return_value = node
+
+    with patch.dict(sys.modules, {"hou": mock_hou}):
+        result = mod.sync_hda_instance("/obj/solar1", "1.1.0")
+
+    assert result["success"] is True
+    assert "target_version" not in result["context"]
+    mock_hou.hda.installFile.assert_not_called()
+    mock_hou.hda.reloadFile.assert_not_called()
+
+
+def test_sync_hda_instance_reports_the_version_read_after_the_sync() -> None:
+    mod = _load_script("sync_hda_instance.py")
+    before = MagicMock()
+    before.version.return_value = "1.0"
+    before.libraryFilePath.return_value = "/assets/solar.hda"
+    before.nodeTypeName.return_value = "studio::solar"
+    after = MagicMock()
+    after.version.return_value = "2.0"
+    after.libraryFilePath.return_value = "/assets/solar.hda"
+    after.nodeTypeName.return_value = "studio::solar"
+    node_type = MagicMock()
+    node_type.name.return_value = "studio::solar"
+    node_type.definition.side_effect = [before, after]
+    node = MagicMock()
+    node.path.return_value = "/obj/solar1"
+    node.type.return_value = node_type
+    node.isDelayedDefinition.return_value = False
+    node.matchesCurrentDefinition.side_effect = [False, True]
+    mock_hou = MagicMock()
+    mock_hou.node.return_value = node
+
+    with patch.dict(sys.modules, {"hou": mock_hou}):
+        result = mod.sync_hda_instance("/obj/solar1", "1.0")
+
+    assert result["success"] is True
+    assert result["context"]["version"] == "2.0"
+
+
+def test_library_definition_version_prefers_the_current_definition_from_that_library(tmp_path: Path) -> None:
+    mod = _load_script("sync_hda_instance.py")
+    library = _hda_file(tmp_path)
+    session = _FakeHdaSession(_FakeDefinition("studio::solar", "1.0", library))
+    session.add_library(
+        library,
+        _FakeDefinition("studio::solar", "1.0", library),
+        _FakeDefinition("studio::solar", "2.0", library),
+    )
+
+    assert mod._library_definition_version(session.hou(), library, "studio::solar", _FakeCategory("Sop")) == "1.0"
+
+
+def test_library_definition_version_falls_back_to_the_highest_version(tmp_path: Path) -> None:
+    mod = _load_script("sync_hda_instance.py")
+    library = _hda_file(tmp_path)
+    session = _FakeHdaSession(_FakeDefinition("studio::solar", "1.0", "/assets/old.hda"))
+    session.add_library(
+        library,
+        _FakeDefinition("studio::solar", "1.9", library),
+        _FakeDefinition("studio::solar", "1.10", library),
+    )
+
+    assert mod._library_definition_version(session.hou(), library, "studio::solar", _FakeCategory("Sop")) == "1.10"
+
+
+def test_library_definition_version_ignores_the_same_name_in_another_category(tmp_path: Path) -> None:
+    mod = _load_script("sync_hda_instance.py")
+    library = _hda_file(tmp_path)
+    session = _FakeHdaSession(_FakeDefinition("studio::solar", "1.0", "/assets/old.hda"))
+    session.add_library(
+        library,
+        _FakeDefinition("studio::solar", "9.0", library, category="Object", preferred=True),
+        _FakeDefinition("studio::solar", "2.0", library),
+    )
+
+    assert mod._library_definition_version(session.hou(), library, "studio::solar", _FakeCategory("Sop")) == "2.0"
+
+
+def test_library_definition_version_raises_when_the_node_type_is_absent(tmp_path: Path) -> None:
+    mod = _load_script("sync_hda_instance.py")
+    library = _hda_file(tmp_path)
+    session = _FakeHdaSession(_FakeDefinition("studio::solar", "1.0", "/assets/old.hda"))
+    session.add_library(library, _FakeDefinition("studio::other", "1.0", library))
+
+    with pytest.raises(mod._MissingLibraryDefinition):
+        mod._library_definition_version(session.hou(), library, "studio::solar", _FakeCategory("Sop"))
+
+
+def test_library_definition_version_raises_when_the_library_cannot_be_read(tmp_path: Path) -> None:
+    mod = _load_script("sync_hda_instance.py")
+    library = _hda_file(tmp_path)
+    session = _FakeHdaSession(_FakeDefinition("studio::solar", "1.0", "/assets/old.hda"))
+    session.unreadable[library] = _OperationFailed("corrupt library")
+
+    with pytest.raises(mod._UnreadableLibrary):
+        mod._library_definition_version(session.hou(), library, "studio::solar", _FakeCategory("Sop"))
+
+
+def test_version_key_orders_dotted_versions_numerically() -> None:
+    mod = _load_script("sync_hda_instance.py")
+    assert mod._version_key("1.10") > mod._version_key("1.9")
+    assert mod._version_key("2.0") > mod._version_key("1.9.9")
+    assert mod._version_key("1.0.0") > mod._version_key("1.0")

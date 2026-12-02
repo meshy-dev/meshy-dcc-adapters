@@ -14,8 +14,10 @@ FRACTURE_TYPES = {
 
 CONSTRAINT_TYPES = {
     "glue": "glueconrel",
-    "soft": "softconrel",
-    "wire": "wireconrel",
+    "soft": "bulletsoftconrel",
+    # Houdini has no wire constraint relationship DOP, so wire can only create
+    # the constraint network itself.
+    "wire": None,
     "cone": "conetwistconrel",
 }
 

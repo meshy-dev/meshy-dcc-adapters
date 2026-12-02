@@ -72,6 +72,21 @@ else fails the call rather than being coerced. Two- and three-component values
 are converted to `Gf.Vec2f` and `Gf.Vec3f` before the write, because OpenUSD maps
 Float2/Float3 onto those types and rejects a raw Python list.
 
+Writes go to a **writable edit target**. A LOP's composed stage (`node.stage()`)
+often has a read-only edit target: for sublayer or reference content it is the
+anonymous `@anon:...:LOP@` layer, where `prim.CreateAttribute` raises
+`Layer ... is not editable`. When the current target is editable the tool keeps
+it, so an editable LOP keeps authoring into its own layer. When it is read-only
+the tool writes to the stage's **session layer** instead, which is always
+writable and composes above every file layer. The original edit target is
+restored once the write (and any rollback) is done. `readback_matches` reads the
+composed value, so it does not depend on which layer was authored.
+
+`authored_layer` reports where the values went: `"edit_target"` or
+`"session"`. OpenUSD does not save the session layer with the stage's root
+layer, so a session write does not change the LOP node's own layer; treat it as
+temporary and author the attribute in the LOP network when it must persist.
+
 All requested attributes are pre-validated before the first write, so a rejected
 entry never leaves a partial write on the stage.
 

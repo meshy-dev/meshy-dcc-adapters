@@ -141,7 +141,12 @@ tools:
       on-failure:
         - houdini_usd_lops__get_prim_info
   - name: set_prim_attributes
-    description: Set USD attributes on a stage prim and read them back to confirm the write.
+    description: >-
+      Set USD attributes on a stage prim and read them back to confirm the write.
+      When the LOP's edit target is read-only (sublayer or reference content),
+      the values go to the stage's session layer and authored_layer is
+      "session"; such a write is temporary and does not change the LOP node's
+      own layer.
     source_file: scripts/set_prim_attributes.py
     execution: sync
     affinity: main

@@ -678,6 +678,19 @@ def test_worker_rejects_multiple_primary_exr_outputs(tmp_path: Path) -> None:
     assert "exactly one" in status["error"]
 
 
+def test_worker_does_not_treat_soho_diskfile_as_an_image_output(tmp_path: Path) -> None:
+    # soho_diskfile names the generated scene script, not a rendered image.
+    status, _, _, _ = _run_transaction_worker(
+        tmp_path,
+        outputs={
+            "vm_picture": str(tmp_path / "beauty.$F4.exr"),
+            "soho_diskfile": str(tmp_path / "script.$F4.exr"),
+        },
+    )
+    assert status["artifact_transaction"]["output_parm_name"] == "vm_picture"
+    assert "exactly one" not in (status.get("error") or "")
+
+
 def test_worker_rejects_rop_input_chains(tmp_path: Path) -> None:
     status, _, _, _ = _run_transaction_worker(tmp_path, rop_inputs=(object(),))
     assert status["state"] == "failed"
