@@ -16,9 +16,11 @@ ORDERED = (
     "0.2.0rc1",
     "0.2.0rc1.post1",
     "0.2.0",
+    "0.2.0+a",
     "0.2.0+local.1",
     "0.2.0+local.2",
     "0.2.0+local.10",
+    "0.2.0+0",
     "0.2.0.post1.dev1",
     "0.2.0.post1",
     "0.2.1",
@@ -77,6 +79,23 @@ def test_pep440_ordering():
     for lower, higher in zip(versions, versions[1:]):
         assert lower < higher, "%s should sort before %s" % (lower, higher)
     assert sorted(reversed(versions)) == versions
+
+
+@pytest.mark.parametrize(
+    ("lower", "higher"),
+    (
+        # Within a local segment, alphanumeric parts sort before numeric ones.
+        ("0.2.0+a", "0.2.0+0"),
+        ("0.2.0+zzz", "0.2.0+1"),
+        ("0.2.0+a.b", "0.2.0+a.1"),
+        ("0.2.0+abc", "0.2.0+abd"),
+        ("0.2.0+1", "0.2.0+1.a"),
+        ("0.2.0+1.2", "0.2.0+1.10"),
+    ),
+)
+def test_local_segment_ordering(lower, higher):
+    assert Version(lower) < Version(higher)
+    assert not Version(higher) < Version(lower)
 
 
 def test_trailing_zeros_compare_and_hash_equal():

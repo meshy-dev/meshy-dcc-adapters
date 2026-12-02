@@ -591,6 +591,36 @@ def test_user_setup_failures_use_the_watch_rotation_policy(monkeypatch, tmp_path
     assert statuses == {"failed", watch.STATUS_FINISHED}
 
 
+def test_user_setup_alone_rotates_through_the_watch_function(monkeypatch, tmp_path) -> None:
+    """With only ``failed`` records, the rotations must still be the watch's.
+
+    No watch writes here, so nothing else can rotate the file: if
+    ``userSetup.py`` fell back to its own 5 MiB literal or its own rotate, the
+    log would neither roll at the shrunken cap nor call the watch function.
+    """
+    _isolate(monkeypatch, tmp_path)
+    cmds_module, _scheduled, _warnings = _stub_cmds()
+    module = _exec_user_setup(monkeypatch, cmds_module)
+    monkeypatch.setattr(watch, "BOOTSTRAP_ERROR_MAX_BYTES", 2048)
+    rotated = []
+    real_rotate = watch.rotate_bootstrap_log
+
+    def spy(path, backup_count=None):
+        rotated.append(path)
+        real_rotate(path, backup_count)
+
+    monkeypatch.setattr(watch, "rotate_bootstrap_log", spy)
+
+    for seq in range(30):
+        module._report_failure("schedule", RuntimeError("failure %d" % seq))
+
+    live = watch.bootstrap_log_path()
+    assert rotated and set(rotated) == {live}
+    paths = _generations(live)
+    assert len(paths) == watch.BOOTSTRAP_ERROR_BACKUP_COUNT + 1, [path.name for path in paths]
+    assert all(path.stat().st_size <= 2048 for path in paths)
+
+
 def test_user_setup_rotates_with_its_own_copy_when_the_adapter_is_missing(monkeypatch, tmp_path) -> None:
     _isolate(monkeypatch, tmp_path)
     cmds_module, _scheduled, _warnings = _stub_cmds()
@@ -620,3 +650,23 @@ def test_a_failed_rotation_does_not_lose_the_record(monkeypatch, tmp_path) -> No
     watch.record_bootstrap_finished(None, run_id="run-locked")
 
     assert json.loads(live.read_text(encoding="utf-8").splitlines()[-1])["run_id"] == "run-locked"
+
+
+def test_a_failed_rotation_still_writes_the_user_setup_record_to_the_file(monkeypatch, tmp_path, capsys) -> None:
+    """The ``userSetup.py`` writer keeps its record in the file too, not on stderr."""
+    _isolate(monkeypatch, tmp_path)
+    cmds_module, _scheduled, _warnings = _stub_cmds()
+    module = _exec_user_setup(monkeypatch, cmds_module)
+    live = watch.bootstrap_log_path()
+    live.write_text("x" * watch.BOOTSTRAP_ERROR_MAX_BYTES + "\n", encoding="utf-8")
+
+    def locked(_path, _backup_count=None):
+        raise PermissionError("the process cannot access the file")
+
+    monkeypatch.setattr(watch, "rotate_bootstrap_log", locked)
+
+    module._report_failure("schedule", RuntimeError("rotation is locked"))
+
+    last = json.loads(live.read_text(encoding="utf-8").splitlines()[-1])
+    assert (last["status"], last["stage"]) == ("failed", "schedule")
+    assert "could not write" not in capsys.readouterr().err

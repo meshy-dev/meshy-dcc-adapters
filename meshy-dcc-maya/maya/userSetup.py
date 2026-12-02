@@ -301,8 +301,14 @@ def _write_failure_record(stage: str, error_type: str, message: str, formatted: 
         # cap in one append.
         pending = len(payload.encode("utf-8")) + 1
         max_bytes, rotate = _rotation_policy()
-        if log_path.exists() and log_path.stat().st_size + pending > max_bytes:
-            rotate(log_path)
+        # Rotation is best-effort, as in ``_bootstrap_watch``: the other writer
+        # rotating first, or a generation locked on Windows, must not send this
+        # record to stderr instead of the file.
+        try:
+            if log_path.exists() and log_path.stat().st_size + pending > max_bytes:
+                rotate(log_path)
+        except OSError:
+            pass
         # ``newline=""``: on Windows the default text mode rewrites the
         # trailing ``\n`` to ``\r\n``, and a CRLF JSONL is not the line format
         # every downstream reader assumes.
