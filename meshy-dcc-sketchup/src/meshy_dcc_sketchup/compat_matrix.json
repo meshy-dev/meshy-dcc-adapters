@@ -332,8 +332,8 @@
       ],
       "required": false,
       "role": "mutation",
-      "note": "SketchUp 2025+ PBR material API. Guarded by respond_to?; on an older host PBR values are refused and materials read as pbr.supported false.",
-      "feature": "pbr"
+      "note": "SketchUp 2025.0.2+: turns normal / ambient occlusion mapping on and raises unless that channel's texture is set. SketchUp 2025.0.0 and 2025.0.1 lack it and turn the channel on with the texture alone, so the adapter calls it only when present and PBR stays supported without it.",
+      "feature": "pbr_enable_flags"
     },
     {
       "owner": "Sketchup::Material",
@@ -392,8 +392,8 @@
       ],
       "required": false,
       "role": "mutation",
-      "note": "SketchUp 2025+ PBR material API. Guarded by respond_to?; on an older host PBR values are refused and materials read as pbr.supported false.",
-      "feature": "pbr"
+      "note": "SketchUp 2025.0.2+: turns normal / ambient occlusion mapping on and raises unless that channel's texture is set. SketchUp 2025.0.0 and 2025.0.1 lack it and turn the channel on with the texture alone, so the adapter calls it only when present and PBR stays supported without it.",
+      "feature": "pbr_enable_flags"
     },
     {
       "owner": "Sketchup::Material",

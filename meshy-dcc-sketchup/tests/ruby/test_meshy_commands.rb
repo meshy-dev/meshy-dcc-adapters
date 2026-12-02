@@ -667,6 +667,43 @@ class MeshyCommandsTest < Minitest::Test
     assert_in_delta 0.4, result.dig('material', 'pbr', 'normal_scale')
   end
 
+  # A texture the caller passed that does not read back is a failed write the
+  # read-back reports, not a missing argument, on every release.
+  def test_a_normal_or_ao_texture_that_does_not_stick_fails_the_read_back_on_every_release
+    model.materials.pbr_api = true
+    PBR_RELEASES.each do |release|
+      FakePbrMaterial.api_version = release
+      %w[normal ao].each do |channel|
+        material = model.materials.add("Dropped #{release} #{channel}")
+        material.drop_pbr_writes = true
+        Dir.mktmpdir do |directory|
+          params = { 'name' => material.name, "#{channel}_texture_path" => write_file(directory, "#{channel}.png") }
+          error = assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure, "#{release} #{channel}") do
+            @commands.execute('materials.update', params)
+          end
+          assert_equal "material_#{channel}_texture", error.payload['check'], "#{release} #{channel}"
+        end
+      end
+    end
+  end
+
+  def test_a_meshy_ao_binding_that_does_not_stick_fails_the_read_back
+    model.materials.pbr_api = true
+    model.import_effect = lambda do |target|
+      geometry_import.call(target)
+      target.materials.first.drop_pbr_writes = true
+    end
+    Dir.mktmpdir do |directory|
+      error = assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do
+        @commands.execute(
+          'meshy.import_model', 'path' => write_file(directory, 'chair.glb'), 'pbr_textures' => textures(directory, %w[ao])
+        )
+      end
+
+      assert_equal 'material_ao_texture', error.payload['check']
+    end
+  end
+
   def test_normal_style_alone_sets_the_style_without_enabling_normal_mapping
     model.materials.pbr_api = true
 

@@ -196,9 +196,21 @@ def optional_api_surface(matrix: Optional[Dict[str, Any]] = None) -> List[Dict[s
     ]
 
 
+def feature_api_surface(
+    feature: str, matrix: Optional[Dict[str, Any]] = None
+) -> List[Dict[str, Any]]:
+    """Return the optional API symbols of one ``feature``."""
+    return [entry for entry in optional_api_surface(matrix) if entry.get("feature") == feature]
+
+
 def pbr_api_surface(matrix: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
-    """Return the SketchUp 2025+ PBR material symbols (``feature: pbr``)."""
-    return [entry for entry in optional_api_surface(matrix) if entry.get("feature") == "pbr"]
+    """Return the SketchUp 2025+ PBR material symbols (``feature: pbr``).
+
+    ``normal_enabled=`` and ``ao_enabled=`` (2025.0.2+) are ``feature:
+    pbr_enable_flags`` instead: PBR works without them, because 2025.0.0 and
+    2025.0.1 turn normal and AO mapping on with the texture alone.
+    """
+    return feature_api_surface("pbr", matrix)
 
 
 def missing_required_api(

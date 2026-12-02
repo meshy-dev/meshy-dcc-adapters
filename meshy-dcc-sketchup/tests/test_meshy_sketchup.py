@@ -292,7 +292,10 @@ def test_text_layers_named_usd_are_checked_by_their_header(tmp_path, bridge, nam
 
 
 def test_a_binary_crate_layer_named_usd_is_passed_unparsed(tmp_path, bridge):
-    model = usdz_layers(tmp_path / "lamp.usdz", {"scene.usd": b"PXR-USDC" + b"\0" * 80})
+    # The crate bytes hold an outside path: read as text it would be refused,
+    # so this passes only because the crate header is recognised.
+    crate = b"PXR-USDC" + b"\0" * 16 + b"@/etc/hosts@" + b"\0" * 64
+    model = usdz_layers(tmp_path / "lamp.usdz", {"scene.usd": crate})
 
     assert load_tool("import_model")(path=str(model))["success"] is True
 
@@ -322,6 +325,28 @@ def test_nested_usdz_packages_are_checked_too(tmp_path, bridge):
     result = load_tool("import_model")(path=str(model))
 
     assert (result["success"], result["error"]) == (False, "external_reference")
+
+
+def nested_usdz(path: Path, depth: int) -> Path:
+    """A USDZ whose packages nest `depth` levels below the outer archive."""
+    payload = b""
+    for level in range(depth, 0, -1):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr(f"level{level}.usda", "#usda 1.0\n")
+            if payload:
+                archive.writestr(f"level{level + 1}.usdz", payload)
+        payload = buffer.getvalue()
+    return usdz_layers(path, {"lamp.usda": "#usda 1.0\n", "level1.usdz": payload})
+
+
+def test_packages_nested_four_deep_are_checked_and_deeper_ones_refused(tmp_path, bridge):
+    accepted = load_tool("import_model")(path=str(nested_usdz(tmp_path / "four.usdz", 4)))
+    refused = load_tool("import_model")(path=str(nested_usdz(tmp_path / "five.usdz", 5)))
+
+    assert accepted["success"] is True
+    assert (refused["success"], refused["error"]) == (False, "model_unreadable")
+    assert "too deeply" in refused["message"]
 
 
 def test_usdz_text_layer_asset_paths_inside_the_archive_are_accepted(tmp_path, bridge):

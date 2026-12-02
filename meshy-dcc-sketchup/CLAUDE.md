@@ -24,7 +24,9 @@ shares no names with one. Keep `LICENSE` and `NOTICE` intact.
   and a repeated `uninstall` need neither a receipt nor `--sidecar`. It
   refuses to install or uninstall through a symbolic link or junction in the
   extension's place, and its transaction removes a linked backup as a link,
-  never through it; keep that.
+  never through it; keep that. Junctions are recognised from the reparse tag
+  (`os.lstat().st_reparse_tag`), not `Path.is_junction()`, which only exists
+  from Python 3.12: the release package runs CPython 3.11.
 - `meshy-sketchup` imports local `.glb`/`.usdz` only. `meshy_import.py` checks
   the file on the sidecar first (real extension after links, GLB references
   inside the model folder, USDZ entries inside the archive and not links, and
@@ -37,7 +39,12 @@ shares no names with one. Keep `LICENSE` and `NOTICE` intact.
   reads `pbr.supported: false` and PBR writes are refused, never ignored.
   Normal and AO textures are set before their channel is enabled:
   `normal_enabled=`/`ao_enabled=` exist only from 2025.0.2 and raise without a
-  texture; 2025.0.0 and 2025.0.1 turn the channel on with the texture.
+  texture; 2025.0.0 and 2025.0.1 turn the channel on with the texture. In
+  `compat_matrix.json` those two are `feature: pbr_enable_flags`, so the
+  doctor reports `pbr_supported` and `pbr_enable_flags` separately. A normal or
+  AO value is refused as a missing texture only when the caller passed none
+  and the material has none; a passed texture that does not stick is a failed
+  read-back.
 - The safe stop calls the Ruby `session.quit`: refused with `unsaved_changes`
   while the model is modified unless `discard_unsaved`, then a one-shot timer
   closes the model without saving and quits.

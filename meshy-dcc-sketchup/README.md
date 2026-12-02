@@ -191,6 +191,7 @@ meshy-dcc-sketchup doctor --json
 | `checks.host_matrix` | The version classified against the matrix, plus `source` (`live_host` or `installed_host`) |
 | `checks.api_surface` | Which required Ruby API symbols the live host actually exposes |
 | `checks.api_surface.pbr_supported` | Whether the live host has the SketchUp 2025+ PBR material API (optional; without it materials read as classic) |
+| `checks.api_surface.pbr_enable_flags` | Whether the host has `normal_enabled=` and `ao_enabled=` (SketchUp 2025.0.2+). Without them PBR still works: 2025.0.0 and 2025.0.1 turn normal and ambient occlusion mapping on with the texture alone |
 | `verify.directly_usable` | True only when every check passed, which requires a **live** host |
 
 Exit codes follow the install lifecycle: `0` usable, `10` preflight, `40`

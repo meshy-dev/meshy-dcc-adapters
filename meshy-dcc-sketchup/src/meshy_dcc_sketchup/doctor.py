@@ -43,11 +43,11 @@ from .compat import (
     UNKNOWN,
     UNLISTED,
     classify_host,
+    feature_api_surface,
     load_matrix,
     missing_required_api,
     optional_api_surface,
     parse_version,
-    pbr_api_surface,
     product_year,
     required_api_surface,
     supported_range_labels,
@@ -406,7 +406,11 @@ def doctor_report(verb: str = "doctor", timeout: float = 30.0) -> dict[str, Any]
         "optional_missing": optional_missing,
         # The PBR material API (SketchUp 2025+) is optional: without it the
         # adapter still works and reports materials as classic.
-        "pbr_supported": bool(probe) and not _pbr_missing(optional_missing),
+        "pbr_supported": bool(probe) and not _feature_missing(optional_missing, "pbr"),
+        # normal_enabled= / ao_enabled= arrived in 2025.0.2; on 2025.0.0 and
+        # 2025.0.1 PBR is supported and the texture alone turns those channels on.
+        "pbr_enable_flags": bool(probe)
+        and not _feature_missing(optional_missing, "pbr_enable_flags"),
     }
     if missing:
         reason = "SketchUp %s does not expose %d required Ruby API symbol(s): %s" % (
@@ -486,6 +490,9 @@ def _missing_optional_api(probe: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-def _pbr_missing(optional_missing: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    pbr = {(entry.get("owner"), entry.get("symbol")) for entry in pbr_api_surface(load_matrix())}
-    return [item for item in optional_missing if (item.get("owner"), item.get("symbol")) in pbr]
+def _feature_missing(optional_missing: list[dict[str, Any]], feature: str) -> list[dict[str, Any]]:
+    symbols = {
+        (entry.get("owner"), entry.get("symbol"))
+        for entry in feature_api_surface(feature, load_matrix())
+    }
+    return [item for item in optional_missing if (item.get("owner"), item.get("symbol")) in symbols]

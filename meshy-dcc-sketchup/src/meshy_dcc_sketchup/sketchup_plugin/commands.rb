@@ -1147,7 +1147,9 @@ module MeshyDcc
       # the channel's texture is already set, and before 2025.0.2 they do not
       # exist (the texture alone turns the channel on). A missing enable setter
       # is therefore skipped and not read back; a missing value setter is an
-      # error, never silently ignored.
+      # error, never silently ignored. A normal or AO value is refused only when
+      # the caller passed no texture and the material has none; a passed
+      # texture that does not read back is left to the read-back to report.
       def apply_pbr_values(material, values)
         return {} if values.empty?
         raise ArgumentError, PBR_REQUIRED unless pbr_api?(material)
@@ -1165,10 +1167,19 @@ module MeshyDcc
             set_pbr_value(material, names['factor'], entry['factor'])
             expected[names['factor']] = entry['factor']
           end
-          if TEXTURE_BOUND_CHANNELS.include?(channel) && material.public_send(names['texture']).nil?
-            raise ArgumentError,
-                  "#{names['factor']} needs the #{channel} texture: pass #{names['texture']}_path " \
-                  "(SketchUp turns #{channel} mapping on only with its texture)"
+          if TEXTURE_BOUND_CHANNELS.include?(channel)
+            has_texture = !material.public_send(names['texture']).nil?
+            # Only a value given without any texture, passed now or already on
+            # the material, is the caller's mistake.
+            unless entry.key?('texture') || has_texture
+              raise ArgumentError,
+                    "#{names['factor']} needs the #{channel} texture: pass #{names['texture']}_path " \
+                    "(SketchUp turns #{channel} mapping on only with its texture)"
+            end
+            # A texture that was passed but does not read back is a failed
+            # write: the read-back reports it, and enabling the channel without
+            # it would only raise (2025.0.2+).
+            next unless has_texture
           end
           enable = :"#{names['enabled']}="
           next unless material.respond_to?(enable)

@@ -307,6 +307,7 @@ def test_doctor_probes_the_optional_pbr_symbols_too(monkeypatch):
     assert "Sketchup::Material#metallic_texture=" in sent
     assert "Sketchup::Model#find_entity_by_persistent_id" in sent
     assert report["checks"]["api_surface"]["pbr_supported"] is True
+    assert report["checks"]["api_surface"]["pbr_enable_flags"] is True
 
 
 def test_a_host_without_pbr_is_usable_and_says_so():
@@ -321,11 +322,31 @@ def test_a_host_without_pbr_is_usable_and_says_so():
 
     assert report["_exit_code"] == doctor.EXIT_OK
     surface = report["checks"]["api_surface"]
-    assert surface["pbr_supported"] is False
+    assert (surface["pbr_supported"], surface["pbr_enable_flags"]) == (False, False)
     assert surface["missing"] == []
     assert {item["symbol"] for item in surface["optional_missing"]} >= {
         "metallic_texture=",
         "workflow",
+    }
+
+
+@pytest.mark.parametrize("release", ["2025.0.0", "2025.0.1"])
+def test_pbr_without_the_enable_setters_is_still_supported(release):
+    # normal_enabled= and ao_enabled= arrived in 2025.0.2; before it the
+    # texture alone turns normal and AO mapping on.
+    _live(release)
+    later = {("Sketchup::Material", "normal_enabled="), ("Sketchup::Material", "ao_enabled=")}
+    _BRIDGE_STATE["probe"] = [
+        dict(item, present=(item["owner"], item["symbol"]) not in later)
+        for item in _BRIDGE_STATE["probe"]
+    ]
+
+    surface = doctor.doctor_report("doctor")["checks"]["api_surface"]
+
+    assert (surface["pbr_supported"], surface["pbr_enable_flags"]) == (True, False)
+    assert {item["symbol"] for item in surface["optional_missing"]} == {
+        "normal_enabled=",
+        "ao_enabled=",
     }
 
 

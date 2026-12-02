@@ -223,3 +223,8 @@ def test_pbr_material_api_is_declared_optional():
     assert ("Sketchup::Page", "include_in_animation=") not in {
         (e["owner"], e["symbol"]) for e in compat.pbr_api_surface()
     }
+    # 2025.0.2 additions: PBR is supported without them.
+    assert {(e["owner"], e["symbol"]) for e in compat.feature_api_surface("pbr_enable_flags")} == {
+        ("Sketchup::Material", "normal_enabled="),
+        ("Sketchup::Material", "ao_enabled="),
+    }

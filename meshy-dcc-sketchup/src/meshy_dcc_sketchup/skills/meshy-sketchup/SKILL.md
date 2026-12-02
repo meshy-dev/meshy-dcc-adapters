@@ -45,7 +45,11 @@ metadata:
    it is run.
 3. When the import leaves the model only as a component definition, one
    instance of it is placed at the origin (`placed_definitions`); pass
-   `"place": false` to leave it unplaced (`unplaced_definitions`).
+   `"place": false` to leave it unplaced (`unplaced_definitions`). Unplaced,
+   the model is only in the component library, not in the model: `readback`
+   reads 0 faces with `complete: false`, and a later `inspect_model` without
+   `entity_ids` is refused, because that import left no entity to read. Import
+   without `"place": false` to inspect the geometry.
 4. Optional `pbr_textures` binds image files to one material:
    `basecolor` (the classic texture), and on SketchUp 2025+ `metallic`,
    `roughness`, `normal` and `ao`, each texture set before its channel is

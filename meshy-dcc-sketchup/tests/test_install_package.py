@@ -476,6 +476,143 @@ def test_a_transaction_never_follows_a_linked_backup(tmp_path):
     assert outside_files(outside) == ["precious.txt", "sub", "sub/notes.md"]
 
 
+@pytest.mark.parametrize("verb", ["install", "upgrade", "uninstall"])
+def test_a_link_is_refused_already_when_planning(plugins_dir, launcher, tmp_path, verb):
+    outside = outside_checkout(tmp_path)
+    plugins_dir.mkdir()
+    (plugins_dir / install.EXTENSION_DIRECTORY).symlink_to(outside, target_is_directory=True)
+    args = ("--plugins-dir", str(plugins_dir), "--sidecar", str(launcher), "--json")
+
+    # Without --yes, and with --dry-run, only the plan runs; it refuses too.
+    for extra in ((), ("--dry-run", "--yes")):
+        report, code = run(verb, *args, *extra)
+        assert (code, report["verify"]["failure_stage"]) == (install.EXIT_PREFLIGHT, "ownership")
+    assert outside_files(outside) == ["precious.txt", "sub", "sub/notes.md"]
+
+
+# --- Windows junctions, without Windows --------------------------------------
+
+
+class _JunctionStat:
+    """What os.lstat returns on Windows for a directory junction (`mklink /J`)."""
+
+    st_reparse_tag = install.JUNCTION_REPARSE_TAG
+
+    def __init__(self, real):
+        self._real = real
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+def pretend_junctions(monkeypatch, *junctions: Path) -> None:
+    """Report these real folders as junctions, the way Windows does.
+
+    On the package's CPython 3.11 there is no Path.is_junction() and
+    is_symlink() is false for a junction; only the reparse tag tells. Calling
+    is_junction() fails the test, so the check cannot lean on Python 3.12.
+    """
+    real_lstat = os.lstat
+    marked = {os.path.abspath(path) for path in junctions}
+
+    def lstat(path, *args, **kwargs):
+        result = real_lstat(path, *args, **kwargs)
+        return _JunctionStat(result) if os.path.abspath(path) in marked else result
+
+    def no_is_junction(self):
+        raise AssertionError("Path.is_junction() is not available on the package's Python 3.11")
+
+    monkeypatch.setattr(install.os, "lstat", lstat)
+    monkeypatch.setattr(Path, "is_junction", no_is_junction, raising=False)
+
+
+def kept_folder(path: Path) -> Path:
+    (path / "sub").mkdir(parents=True)
+    (path / "precious.txt").write_text("DO NOT DELETE\n", encoding="utf-8")
+    (path / "sub" / "notes.md").write_text("mine\n", encoding="utf-8")
+    return path
+
+
+def test_a_junction_is_recognised_from_its_reparse_tag(tmp_path, monkeypatch):
+    junction = kept_folder(tmp_path / "junction")
+    plain = kept_folder(tmp_path / "plain")
+    pretend_junctions(monkeypatch, junction)
+
+    # IO_REPARSE_TAG_MOUNT_POINT from the Windows SDK; Python's stat module
+    # defines it only on Windows.
+    assert install.JUNCTION_REPARSE_TAG == 0xA0000003
+    assert install._is_link_or_junction(junction) is True
+    assert install._is_link_or_junction(plain) is False
+    assert install._is_link_or_junction(tmp_path / "missing") is False
+
+
+@pytest.mark.parametrize("mode", ["package", "environment"])
+def test_an_extension_folder_that_is_a_junction_is_refused_and_kept(
+    plugins_dir, launcher, monkeypatch, mode
+):
+    plugins_dir.mkdir()
+    junction = kept_folder(plugins_dir / install.EXTENSION_DIRECTORY)
+    pretend_junctions(monkeypatch, junction)
+    sidecar = ["--sidecar", str(launcher)] if mode == "package" else []
+    args = ("--plugins-dir", str(plugins_dir), *sidecar, "--json")
+
+    for verb, extra in (
+        ("install", ("--files-only", "--yes")),
+        ("uninstall", ("--yes",)),
+        ("install", ()),
+    ):
+        report, code = run(verb, *args, *extra)
+        assert (code, report["verify"]["failure_stage"]) == (install.EXIT_PREFLIGHT, "ownership")
+        assert "junction" in report["verify"]["failure_reason"]
+    assert outside_files(junction) == ["precious.txt", "sub", "sub/notes.md"]
+    assert sorted(os.listdir(plugins_dir)) == [install.EXTENSION_DIRECTORY]
+
+
+def test_an_installed_extension_swapped_for_a_junction_is_not_removed_through_it(
+    plugins_dir, launcher, monkeypatch
+):
+    args = ("--plugins-dir", str(plugins_dir))
+    run("install", *args, "--sidecar", str(launcher), "--files-only", "--yes", "--json")
+    target = plugins_dir / install.EXTENSION_DIRECTORY
+    shutil.rmtree(target)
+    kept_folder(target)
+    pretend_junctions(monkeypatch, target)
+
+    for verb in ("uninstall", "upgrade"):
+        report, code = run(verb, *args, "--yes", "--json")
+        assert code == install.EXIT_PREFLIGHT, (verb, report)
+    assert outside_files(target) == ["precious.txt", "sub", "sub/notes.md"]
+
+
+def test_a_transaction_removes_a_junction_backup_as_a_link(tmp_path, monkeypatch):
+    plugins = tmp_path / "Plugins"
+    backup = kept_folder(plugins / ".meshy_dcc_sketchup.backup-1")
+    pretend_junctions(monkeypatch, backup)
+    removed_links = []
+    monkeypatch.setattr(install, "_remove_link", removed_links.append)
+
+    def no_tree_removal(path):
+        raise AssertionError(f"safe_remove_tree would follow the junction: {path}")
+
+    monkeypatch.setattr(install, "safe_remove_tree", no_tree_removal)
+    transaction = install._CommittedInstall(
+        target=plugins / install.EXTENSION_DIRECTORY,
+        registration=plugins / install.REGISTRATION_FILENAME,
+        receipt_path=None,
+        backup_target=backup,
+        backup_registration=plugins / ".reg.backup-1",
+        backup_receipt=None,
+        failed_target=plugins / ".meshy_dcc_sketchup.failed-1",
+        failed_registration=plugins / ".reg.failed-1",
+        failed_receipt=None,
+    )
+
+    transaction.finalize()
+
+    assert removed_links == [backup]
+    assert outside_files(backup) == ["precious.txt", "sub", "sub/notes.md"]
+
+
 # --- the package launcher knows its own sidecar ------------------------------
 
 

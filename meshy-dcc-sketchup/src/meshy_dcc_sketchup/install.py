@@ -11,6 +11,7 @@ import plistlib
 import re
 import shutil
 import site
+import stat
 import subprocess
 import sys
 import sysconfig
@@ -55,6 +56,8 @@ SERVER_ARGV_FILENAME = "server_argv.json"
 SIDECAR_MODULE = "meshy_dcc_sketchup"
 # The release package's launcher in `<package>/bin` (`.cmd` on Windows).
 PACKAGE_LAUNCHER = "meshy-dcc-sketchup-sidecar"
+# The reparse tag of a Windows directory junction; `stat` names it only on Windows.
+JUNCTION_REPARSE_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
 # `package`: installed from the release package with --sidecar; the package's
 # own interpreter runs the sidecar. `environment`: a Python environment that
 # pip-installed the adapter (development).
@@ -1558,8 +1561,20 @@ def _registration_manifest(path: Path) -> dict[str, Any]:
 
 
 def _is_link_or_junction(path: Path) -> bool:
-    is_junction = getattr(path, "is_junction", None)
-    return path.is_symlink() or bool(is_junction and is_junction())
+    """A symbolic link, or a Windows directory junction (`mklink /J`).
+
+    The junction test reads the reparse tag, which works from Python 3.8:
+    `Path.is_junction()` only exists from 3.12, and the release package runs
+    CPython 3.11, where `is_symlink()` is false for a junction. Elsewhere the
+    stat result has no reparse tag, so nothing is a junction there.
+    """
+    if path.is_symlink():
+        return True
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return getattr(info, "st_reparse_tag", None) == JUNCTION_REPARSE_TAG
 
 
 def _remove_link(path: Path) -> None:
