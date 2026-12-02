@@ -1203,6 +1203,23 @@ def test_delta_a_snapshot_from_delta_mode_records_no_filters_it_ignored(monkeypa
     assert second["data"]["warnings"] == []
 
 
+def test_filter_json_baseline_records_its_name_filter(monkeypatch):
+    """A filter result lists only the matched nodes, so its name_filter narrows the baseline."""
+    _install_runtime(monkeypatch)
+    captured = _query(mode="filter", name_filter="hero")["data"]
+    assert captured["name_filter"] == "hero"
+
+    result = _query(mode="delta", baseline=_round_trip(captured))["data"]
+
+    assert result["baseline_count"] == 4
+    assert [entry["node_name"] for entry in result["added"]] == ["hidden_leaf", "lone_mesh"]
+    assert any("name_filter=hero" in item for item in result["warnings"])
+
+    whole = _query(mode="delta", baseline=_round_trip(_query(mode="filter")["data"]))["data"]
+    assert whole["added_count"] == 0
+    assert not any("narrower scope" in item for item in whole["warnings"])
+
+
 def test_delta_does_not_warn_about_a_hand_written_baseline(monkeypatch):
     """A list baseline carries no scope, and is treated as whole-scene rather than narrow."""
     _install_runtime(monkeypatch)

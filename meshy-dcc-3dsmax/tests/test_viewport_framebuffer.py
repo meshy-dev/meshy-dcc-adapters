@@ -1201,6 +1201,7 @@ def test_capture_multi_view_refuses_to_switch_when_the_redraw_fails(monkeypatch,
     result = _load_action("action_capture_multi_view.py").main(str(tmp_path), views=["front"], composite=False)
 
     assert result["success"] is False
+    assert "redraw failed" in result["message"]
     assert runtime.viewport.switches == []
     assert not (tmp_path / "view_front.png").exists()
 

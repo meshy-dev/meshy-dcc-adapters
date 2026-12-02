@@ -6,6 +6,8 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 ANIMATION_DIR = Path(__file__).resolve().parents[1] / "src" / "meshy_dcc_3dsmax" / "skills" / "3dsmax-animation"
@@ -537,3 +539,83 @@ def test_quaternion_key_uses_all_four_components(monkeypatch):
 
     assert result["success"] is True, result
     assert runtime.objects[0].rotation.w == 1
+
+
+def _host_rotation_readback(runtime, stored):
+    """The host keeps node.rotation as a quaternion and decomposes it its own way."""
+    native = types.SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0)
+    runtime.EulerAngles = lambda *values: native
+    runtime.quatToEuler = lambda value: types.SimpleNamespace(x=stored[0], y=stored[1], z=stored[2])
+
+
+@pytest.mark.parametrize(
+    "requested,stored",
+    [
+        ([0, 360, 0], [0, 0, 0]),
+        ([270, 0, -720], [-90, 0, 0]),
+        ([0, 120, 0], [180, 60, 180]),
+        ([10, 100, -20], [-170, 80, 160]),
+    ],
+)
+def test_rotation_key_accepts_the_hosts_equivalent_euler_angles(monkeypatch, requested, stored):
+    """quatToEuler returns one canonical decomposition of the same rotation."""
+    runtime = _install_fake_pymxs(monkeypatch)
+    _host_rotation_readback(runtime, stored)
+    from meshy_dcc_3dsmax._animation_contract import set_keyframes
+
+    result = set_keyframes(
+        runtime, node_names=["rotor_main"], keys=[{"frame": 1, "property": "rotation", "value": requested}]
+    )
+
+    assert result["success"] is True, result
+
+
+@pytest.mark.parametrize("stored", [[0, 0, 44], [0, 180, 45], [180, 0, 45]])
+def test_rotation_key_rejects_a_different_rotation(monkeypatch, stored):
+    runtime = _install_fake_pymxs(monkeypatch)
+    _host_rotation_readback(runtime, stored)
+    from meshy_dcc_3dsmax._animation_contract import set_keyframes
+
+    result = set_keyframes(
+        runtime, node_names=["rotor_main"], keys=[{"frame": 1, "property": "rotation", "value": [0, 0, 45]}]
+    )
+
+    assert result["success"] is False
+    assert result["data"]["actual"] == stored
+
+
+@pytest.mark.parametrize(
+    "requested,stored,matches",
+    [
+        ([0, 0, 0.7071068, -0.7071068], [0, 0, -0.7071068, 0.7071068], True),
+        ([0, 0, 0, 2], [0, 0, 0, 1], True),
+        ([0, 0, 0, 1], [0, 0, 0.7071068, 0.7071068], False),
+    ],
+)
+def test_quaternion_key_compares_the_rotation_not_the_components(monkeypatch, requested, stored, matches):
+    """q and -q are one rotation, and the host keeps the quaternion normalized."""
+    runtime = _install_fake_pymxs(monkeypatch)
+    runtime.Quat = lambda *values: types.SimpleNamespace(x=stored[0], y=stored[1], z=stored[2], w=stored[3])
+    from meshy_dcc_3dsmax._animation_contract import set_keyframes
+
+    result = set_keyframes(
+        runtime, node_names=["rotor_main"], keys=[{"frame": 1, "property": "rotation", "value": requested}]
+    )
+
+    assert result["success"] is matches, result
+
+
+@pytest.mark.parametrize("property_name", ["position", "scale", "rotation"])
+def test_extra_vector_values_are_not_passed_to_three_component_constructors(monkeypatch, property_name):
+    runtime = _install_fake_pymxs(monkeypatch)
+    calls = []
+    runtime.Point3 = lambda *values: calls.append(values) or list(values)
+    runtime.EulerAngles = lambda *values: calls.append(values) or list(values)
+    from meshy_dcc_3dsmax._animation_utils import set_transform_key
+
+    result = set_transform_key(
+        runtime, runtime.objects[0], frame=1, property_name=property_name, value=[1, 2, 3, 4, 5]
+    )
+
+    assert result["success"] is True
+    assert calls == [(1.0, 2.0, 3.0)]

@@ -426,7 +426,11 @@ try (callbacks.removeScripts id:#meshy_dcc_3dsmax_menu) catch()
 try (
     local cuiMenuMgr = maxops.GetICuiMenuMgr()
     if cuiMenuMgr != undefined do
-        cuiMenuMgr.LoadConfiguration (cuiMenuMgr.GetCurrentConfiguration())
+    (
+        local currentConfig = cuiMenuMgr.GetCurrentConfiguration()
+        if currentConfig != undefined and currentConfig != "" do
+            cuiMenuMgr.LoadConfiguration currentConfig
+    )
 ) catch()
 
 try (macros.delete "MeshyDcc3dsmax_CopyInstanceId") catch()

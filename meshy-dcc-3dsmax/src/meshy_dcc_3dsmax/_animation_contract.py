@@ -80,7 +80,7 @@ def set_keyframes(
                     frames=[key["frame"]],
                 )
             actual = _read_transform_at(runtime, node, key["frame"], key["property"], quaternion=len(key["value"]) == 4)
-            if not _vectors_match(actual, key["value"]):
+            if not _key_value_matches(key["property"], actual, key["value"]):
                 return anim_error(
                     "Keyframe host readback did not match the requested value",
                     changed_key_count=changed,
@@ -348,6 +348,53 @@ def _vectors_match(actual: Sequence[float], expected: Sequence[float]) -> bool:
     return len(actual) >= len(expected) and all(
         math.isclose(float(left), float(right), rel_tol=1e-6, abs_tol=1e-6) for left, right in zip(actual, expected)
     )
+
+
+def _key_value_matches(property_name: str, actual: Sequence[float], expected: Sequence[float]) -> bool:
+    """Compare a keyed value with its readback; rotations compare as rotations."""
+    if property_name != "rotation":
+        return _vectors_match(actual, expected)
+    if len(expected) == 4:
+        return _quaternions_match(actual, expected)
+    return _euler_angles_match(actual, expected)
+
+
+def _quaternions_match(actual: Sequence[float], expected: Sequence[float]) -> bool:
+    """The host stores the quaternion normalized, and q and -q are the same rotation."""
+    if len(actual) < 4:
+        return False
+    left = [float(value) for value in actual[:4]]
+    right = [float(value) for value in expected[:4]]
+    left_norm = math.sqrt(sum(value * value for value in left))
+    right_norm = math.sqrt(sum(value * value for value in right))
+    if not left_norm or not right_norm:
+        return False
+    left = [value / left_norm for value in left]
+    right = [value / right_norm for value in right]
+    if sum(a * b for a, b in zip(left, right)) < 0.0:
+        left = [-value for value in left]
+    return _vectors_match(left, right)
+
+
+def _euler_angles_match(actual: Sequence[float], expected: Sequence[float]) -> bool:
+    """quatToEuler returns one decomposition of the rotation; accept any equivalent one.
+
+    Each angle is compared modulo 360, and (x, y, z) also matches its twin
+    (x + 180, 180 - y, z + 180), the other decomposition of the same rotation.
+    """
+    if len(actual) < 3 or len(expected) < 3:
+        return False
+    readback = [float(value) for value in actual[:3]]
+    x, y, z = (float(value) for value in expected[:3])
+    return any(
+        all(_same_angle(left, right) for left, right in zip(readback, candidate))
+        for candidate in ((x, y, z), (x + 180.0, 180.0 - y, z + 180.0))
+    )
+
+
+def _same_angle(left: float, right: float) -> bool:
+    tolerance = max(1e-6, 1e-6 * max(abs(left), abs(right)))
+    return abs(math.remainder(left - right, 360.0)) <= tolerance
 
 
 def _curve_key(key: Dict[str, Any]) -> Dict[str, Any]:

@@ -938,10 +938,13 @@ def _baseline_scope(baseline: Any) -> Optional[Dict[str, Any]]:
     nodes = baseline.get("nodes")
     class_name = baseline.get("class_name")
     if isinstance(nodes, list) and nodes and _unwrap_baseline_list(baseline) is nodes:
-        # Nonempty nodes take precedence over snapshot. Record only the known
-        # restrictions of that list; absent snapshot metadata cannot tell us
-        # which shared name/visibility filters were applied.
-        if baseline.get("mode") == "class" and isinstance(class_name, str) and class_name.strip():
+        # Nonempty nodes take precedence over snapshot. Record only the
+        # restrictions the result itself names; outside filter mode it does not
+        # say which shared name/visibility filters were applied.
+        name_filter = baseline.get("name_filter")
+        if baseline.get("mode") == "filter" and isinstance(name_filter, str) and name_filter.strip():
+            scope = dict(scope or {}, name_filter=name_filter.strip())
+        elif baseline.get("mode") == "class" and isinstance(class_name, str) and class_name.strip():
             scope = dict(scope or {}, class_name=class_name.strip(), class_match=baseline.get("class_match"))
         elif baseline.get("mode") == "property" and baseline.get("expected_value") is not None:
             scope = dict(scope or {}, property_filtered=True)

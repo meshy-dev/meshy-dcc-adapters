@@ -1181,6 +1181,15 @@ class TestMenuIntegration:
         assert "if cuiMenuMgr != undefined" in script
         assert 'currentConfig != ""' in script
 
+    def test_new_menu_removal_reloads_only_a_named_configuration(self):
+        """Removal reloads the CUI configuration under the same guard as installation."""
+        from meshy_dcc_3dsmax.menu import _remove_menu_script_2025
+
+        script = _remove_menu_script_2025()
+        assert script.index("callbacks.removeScripts id:#meshy_dcc_3dsmax_menu") < script.index("LoadConfiguration")
+        assert 'currentConfig != ""' in script
+        assert "LoadConfiguration (cuiMenuMgr.GetCurrentConfiguration())" not in script
+
     def test_legacy_menu_is_detached_and_unregistered_before_reinstall(self):
         """The legacy menu is removed by identity and unregistered, so findMenu cannot reuse it."""
         from meshy_dcc_3dsmax.menu import _remove_menu_script_legacy

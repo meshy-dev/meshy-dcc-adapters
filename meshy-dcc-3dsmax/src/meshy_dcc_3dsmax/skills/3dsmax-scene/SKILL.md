@@ -242,12 +242,13 @@ filters. A hand-written list of names records no scope and is treated as
 whole-scene.
 
 Selection snapshots record `selection_only: true`. When the inner result of a
-`class` or filtered `property` query is passed as `baseline` and its `nodes` list
-is not empty, that list is used and its class filter or `property_filtered: true`
-(inferred from `expected_value`, including `0` or `false`) is recognized too.
-Without snapshot metadata only these known restrictions are inferred, not shared
-name or visibility filters. Class and property-value filters do not narrow the
-separate `snapshot` array.
+`filter`, `class`, or filtered `property` query is passed as `baseline` and its
+`nodes` list is not empty, that list is used and its `name_filter`, class filter,
+or `property_filtered: true` (inferred from `expected_value`, including `0` or
+`false`) is recognized too. Without snapshot metadata only these recorded
+restrictions are inferred; a name filter on another mode and `include_hidden`
+are not. Class and property-value filters do not narrow the separate `snapshot`
+array.
 
 Pass `property_name` to compare one property as well. The `snapshot` returned by
 `include_snapshot` carries no property values, so comparing a property needs the

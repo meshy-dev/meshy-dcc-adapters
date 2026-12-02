@@ -169,7 +169,7 @@ def _key_with_pymxs_animation(
     constructor_name = ("Quat" if len(value) == 4 else "EulerAngles") if property_name == "rotation" else "Point3"
     constructor = getattr(runtime, constructor_name, None)
     if callable(constructor):
-        converted = constructor(*value)
+        converted = constructor(*value) if constructor_name == "Quat" else constructor(*value[:3])
     with contextlib.ExitStack() as stack:
         stack.enter_context(animate(True))
         stack.enter_context(attime(frame))

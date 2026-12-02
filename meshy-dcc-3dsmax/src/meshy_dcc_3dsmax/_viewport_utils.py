@@ -500,6 +500,8 @@ def capture_multi_view(
         return render_error("No viewport capture operation is available", probed=list(VIEWPORT_CAPTURE_CALLABLES))
 
     original = viewport_state(runtime, viewport)
+    if original.get("snapshot_error"):
+        return render_error("{}; refusing to switch views".format(original["snapshot_error"]))
     if not original["readable"]:
         return render_error(
             "The current view cannot be read back, so it cannot be restored; refusing to switch views",

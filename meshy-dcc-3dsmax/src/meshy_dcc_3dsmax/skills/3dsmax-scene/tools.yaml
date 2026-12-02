@@ -2976,9 +2976,10 @@ tools:
             it here alongside snapshot (or pass the inner result.data object as
             baseline) to have a narrower-than-comparison baseline named in
             warnings. Selection snapshots record selection_only; an inner
-            class-mode or filtered property-mode result with a non-empty nodes
-            list records class_name or property_filtered. These markers never
-            change the added entries. Ignored outside mode delta.
+            filter-mode, class-mode, or filtered property-mode result with a
+            non-empty nodes list records its name_filter, class_name, or
+            property_filtered. These markers never change the added entries.
+            Ignored outside mode delta.
         include_snapshot:
           type: boolean
           default: false
