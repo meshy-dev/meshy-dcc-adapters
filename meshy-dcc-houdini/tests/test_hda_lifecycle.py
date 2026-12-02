@@ -517,7 +517,7 @@ def test_sync_hda_instance_rejects_an_unreadable_library_without_installing(tmp_
     assert result["success"] is False
     detail = skill_error_detail(result)
     assert "not a valid hda file" in detail
-    assert "Nothing was installed" in detail
+    assert detail.endswith("Nothing was installed.")
     assert session.changed_session() == []
     assert ("syncNodeVersionIfNeeded", "1.0") not in session.calls
 
@@ -532,7 +532,7 @@ def test_sync_hda_instance_rejects_a_loaded_library_without_the_node_type_before
     assert result["success"] is False
     detail = skill_error_detail(result)
     assert "studio::solar" in detail and "solar.hda" in detail
-    assert "Nothing was installed" in detail
+    assert "Nothing was installed, but the library was reloaded from disk." in detail
     # Reloaded first, so the check sees what is on disk, but never installed.
     assert session.changed_session() == [("reloadFile", library)]
     assert ("syncNodeVersionIfNeeded", "1.0") not in session.calls
@@ -609,6 +609,25 @@ def test_sync_hda_instance_reports_an_installed_wrong_library_it_cannot_undo(tmp
     assert "stays installed" in detail and "current" in detail
     assert session.changed_session() == [("installFile", library, True)]
     assert ("syncNodeVersionIfNeeded", "1.0") not in session.calls
+
+
+def test_sync_hda_instance_does_not_claim_an_install_that_installed_nothing(tmp_path: Path) -> None:
+    library = _hda_file(tmp_path)
+    session = _FakeHdaSession(_FakeDefinition("studio::solar", "1.0", "/assets/old.hda"))
+    session.add_library(library, _FakeDefinition("studio::solar", "2.0", library, installed=False))
+    hou = session.hou()
+    hou.hda.installFile = lambda path, force_use_assets=False: session.calls.append(
+        ("installFile", path, force_use_assets)
+    )
+    mod = _load_script("sync_hda_instance.py")
+    with patch.dict(sys.modules, {"hou": hou}):
+        result = mod.sync_hda_instance("/obj/solar1", "1.0", hda_file=library)
+
+    assert result["success"] is False
+    detail = skill_error_detail(result)
+    assert "stays installed" not in detail
+    assert "No definition from the library was installed." in detail
+    assert session.changed_session() == [("installFile", library, True)]
 
 
 def test_sync_hda_instance_fails_when_the_target_version_is_not_reached(tmp_path: Path) -> None:

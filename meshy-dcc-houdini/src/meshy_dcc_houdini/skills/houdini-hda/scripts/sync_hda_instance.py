@@ -126,14 +126,24 @@ def _library_definition_version(hou, file_path: str, node_type_name: str, node_c
     return max(definitions, key=lambda d: _version_key(d.version())).version()
 
 
-def _library_error(exc: _LibraryProblem, *, installed: bool, **context) -> dict:
+def _installed_definition_count(hou, file_path: str) -> Optional[int]:
+    """Return how many of the library's definitions are installed, or None if unknown."""
+    try:
+        return sum(1 for d in hou.hda.definitionsInFile(file_path) if d.isInstalled())
+    except Exception:  # noqa: BLE001 - only used to word the error
+        return None
+
+
+def _library_error(exc: _LibraryProblem, note: str, **context) -> dict:
     message = (
         "Could not read the HDA library"
         if isinstance(exc, _UnreadableLibrary)
         else "HDA library does not define the node type"
     )
-    note = _LEFT_CURRENT if installed else "Nothing was installed."
-    return skill_error(message, "{}. {}".format(str(exc).rstrip("."), note), **context)
+    detail = str(exc).rstrip(".") + "."
+    if note:
+        detail += " " + note
+    return skill_error(message, detail, **context)
 
 
 def sync_hda_instance(
@@ -172,16 +182,22 @@ def sync_hda_instance(
                 "from_version": from_version,
             }
             normalized = os.path.normcase(os.path.abspath(str(path)))
-            if normalized in {os.path.normcase(os.path.abspath(item)) for item in hou.hda.loadedFiles()}:
+            reloaded = normalized in {os.path.normcase(os.path.abspath(item)) for item in hou.hda.loadedFiles()}
+            if reloaded:
                 # Pick up changes saved to the file outside this session before
                 # checking what it defines.
                 hou.hda.reloadFile(str(path))
             try:
                 # Check what can be checked before installing, so an unreadable
-                # or wrong library changes nothing.
+                # or wrong library is not installed.
                 _check_library_before_install(hou, str(path), node_type_name, node_type.category().name())
             except _LibraryProblem as exc:
-                return _library_error(exc, installed=False, **library_context)
+                note = (
+                    "Nothing was installed, but the library was reloaded from disk."
+                    if reloaded
+                    else "Nothing was installed."
+                )
+                return _library_error(exc, note, **library_context)
             # Houdini makes the most recently installed definition current, not
             # the highest version, so installing or reloading a library that is
             # already loaded can leave another definition current.
@@ -191,7 +207,14 @@ def sync_hda_instance(
             try:
                 target_version = _library_definition_version(hou, str(path), node_type_name, node_type.category())
             except _LibraryProblem as exc:
-                return _library_error(exc, installed=True, **library_context)
+                installed = _installed_definition_count(hou, str(path))
+                if installed:
+                    note = _LEFT_CURRENT
+                elif installed == 0:
+                    note = "No definition from the library was installed."
+                else:
+                    note = ""
+                return _library_error(exc, note, **library_context)
 
         if node_type.definition() is None:
             raise ValueError("Node is not a Houdini Digital Asset: {}".format(node_path))
