@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import importlib.util
 import sys
 from argparse import Namespace
@@ -74,6 +75,9 @@ def test_install_package_keeps_python_37_compatible_pip(monkeypatch, tmp_path):
         ("{floor}", True),
         ("{floor}.0", True),
         ("{floor}+local", True),
+        # Inside the range but not a stable release.
+        ("{floor}.1rc1", False),
+        ("{floor}.1.dev1", False),
         # Below the declared floor.
         ("0.19.45", False),
         ("0.19.44", False),
@@ -84,12 +88,11 @@ def test_install_package_keeps_python_37_compatible_pip(monkeypatch, tmp_path):
     ),
 )
 def test_verify_import_enforces_canonical_core_requirement(monkeypatch, core_version, accepted):
-    from packaging.requirements import Requirement
+    # The code string runs inside mayapy, so import the adapter modules it uses
+    # before the version stand-ins below replace the packages.
+    from meshy_dcc_maya import install
 
-    floor = next(
-        spec.version for spec in Requirement(setup_meshy_dcc_maya.CORE_REQUIREMENT).specifier if spec.operator == ">="
-    )
-    core_version = core_version.format(floor=floor)
+    core_version = core_version.format(floor=install.MIN_CORE_VERSION)
     commands = []
     monkeypatch.setattr(setup_meshy_dcc_maya, "run", lambda command, cwd=None: commands.append(command))
 
@@ -97,11 +100,31 @@ def test_verify_import_enforces_canonical_core_requirement(monkeypatch, core_ver
 
     monkeypatch.setitem(sys.modules, "meshy_dcc_maya", SimpleNamespace(__version__="0.9.25"))
     monkeypatch.setitem(sys.modules, "meshy_dcc_core", SimpleNamespace(__version__=core_version))
+    real_import = builtins.__import__
+
+    def import_without_packaging(name, *args, **kwargs):
+        assert name.split(".")[0] != "packaging", "mayapy does not reliably ship packaging"
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_packaging)
     if accepted:
         exec(commands[0][2], {})
     else:
         with pytest.raises((SystemExit, ValueError)):
             exec(commands[0][2], {})
+
+
+def test_verify_import_explains_an_adapter_older_than_the_script(monkeypatch):
+    commands = []
+    monkeypatch.setattr(setup_meshy_dcc_maya, "run", lambda command, cwd=None: commands.append(command))
+    setup_meshy_dcc_maya.verify_import(Path("mayapy"))
+
+    monkeypatch.setitem(sys.modules, "meshy_dcc_maya", SimpleNamespace(__version__="0.1.2"))
+    monkeypatch.setitem(sys.modules, "meshy_dcc_maya._version_contract", None)
+    monkeypatch.setitem(sys.modules, "meshy_dcc_core", SimpleNamespace(__version__="0.2.4"))
+
+    with pytest.raises(SystemExit, match="older than this setup script"):
+        exec(commands[0][2], {})
 
 
 def test_skip_install_core_failure_stops_before_writing_snippets(monkeypatch, tmp_path):

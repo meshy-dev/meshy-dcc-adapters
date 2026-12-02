@@ -572,6 +572,13 @@ def test_preflight_rejects_unsupported_maya_and_core_before_writes(tmp_path, mon
         ("{floor}+local", 0),
         # Above the declared floor: the next patch release.
         ("0.2.1", 0),
+        ("0.2.1.post1", 0),
+        # Inside the range but not a stable release, or past the ceiling.
+        ("0.2.1rc1", 10),
+        ("0.2.1.dev1", 10),
+        ("0.3.0", 10),
+        ("0.3.0rc1", 10),
+        ("1!0.2.1", 10),
     ),
 )
 def test_operator_dry_run_strictly_validates_complete_core_version_before_writes(
@@ -801,7 +808,7 @@ def test_module_zip_rejects_missing_or_mismatched_core_bounds_before_writes(
     assert not (tmp_path / "escape.py").exists()
 
 
-@pytest.mark.parametrize("embedded_core_version", (None, "0.19.44", "1.0", "1.0.0"))
+@pytest.mark.parametrize("embedded_core_version", (None, "0.19.44", "1.0", "1.0.0", "0.2.1rc1", "not-a-version"))
 def test_module_zip_rejects_invalid_embedded_core_version_before_writes(
     embedded_core_version, tmp_path, monkeypatch, capsys
 ):
