@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import os
 import shutil
 import zipfile
 from pathlib import Path
@@ -12,7 +13,7 @@ import pytest
 
 pytest.importorskip("pxr")
 
-from meshy_model import CHANNELS, write_model_layer, write_model_usdz  # noqa: E402
+from meshy_model import CHANNELS, write_model_layer, write_model_usdz, write_png  # noqa: E402
 
 SKILL = Path(__file__).parents[1] / "src" / "meshy_dcc_openusd" / "skills" / "meshy-openusd"
 ROOTS_ENV = "MESHY_DCC_OPENUSD_ALLOWED_ROOTS"
@@ -551,3 +552,91 @@ def test_a_texture_of_an_unsupported_type_is_named_before_packaging(project, tmp
     assert result["error"] == "unsupported_texture_format"
     assert "albedo.webp" in result["message"]
     assert not (project / "packages" / "scene.usdz").exists()
+
+
+# ── symbolic links are judged by what they point at ─────────────────────────
+
+needs_symlinks = pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+
+
+def _linked_texture_model(folder: Path, target: Path) -> Path:
+    """A loose layer whose texture ``./textures/a.png`` is a symlink to *target*."""
+    (folder / "textures").mkdir(parents=True)
+    os.symlink(target, folder / "textures" / "a.png")
+    layer = folder / "linked.usda"
+    layer.write_text(TRIANGLE.replace("TEXTURE", "./textures/a.png"))
+    return layer
+
+
+@needs_symlinks
+def test_a_symlink_to_an_outside_file_that_is_not_an_image_is_skipped(project, tmp_path):
+    secret = _secret(tmp_path)
+    layer = _linked_texture_model(tmp_path / "exports", secret)
+    link = layer.parent / "textures" / "a.png"
+
+    result = _tool("import_model")(model_path=str(layer))
+
+    assert result["success"] is True, result
+    context = result["context"]
+    assert not _carries(project / "assets" / "linked.usdz", SECRET)
+    (skipped,) = context["skipped_dependencies"]
+    assert Path(skipped["resolved_path"]) == secret.resolve()
+    assert Path(skipped["link_path"]) == link
+    assert _resolved(context["external_dependencies"]) == [secret.resolve()]
+    assert context["readback"]["problems"]["unresolved_textures"]
+
+
+@needs_symlinks
+def test_a_symlink_to_an_outside_image_packages_and_is_listed_by_its_target(project, tmp_path):
+    outside = tmp_path / "library" / "albedo.png"
+    write_png(outside)
+    layer = _linked_texture_model(tmp_path / "exports", outside)
+
+    result = _tool("import_model")(model_path=str(layer))
+
+    assert result["success"] is True, result
+    context = result["context"]
+    assert context["skipped_dependencies"] == []
+    (external,) = context["external_dependencies"]
+    assert Path(external["resolved_path"]) == outside.resolve()
+    assert Path(external["link_path"]) == layer.parent / "textures" / "a.png"
+    package = zipfile.ZipFile(project / "assets" / "linked.usdz")
+    assert outside.read_bytes() in [package.read(name) for name in package.namelist()]
+    assert context["readback"]["complete"] is True
+
+
+@needs_symlinks
+def test_a_symlink_inside_the_model_folder_is_an_ordinary_texture(project, tmp_path):
+    exports = tmp_path / "exports"
+    pool = exports / "pool" / "albedo.png"
+    write_png(pool)
+    layer = _linked_texture_model(exports, pool)
+
+    result = _tool("import_model")(model_path=str(layer))
+
+    assert result["success"] is True, result
+    assert result["context"]["skipped_dependencies"] == []
+    assert result["context"]["external_dependencies"] == []
+    assert result["context"]["readback"]["complete"] is True
+
+
+@needs_symlinks
+def test_packaging_judges_a_symlinked_file_by_its_target(project, tmp_path, download):
+    from pxr import Sdf, Usd
+
+    secret = _secret(tmp_path)
+    os.symlink(secret, project / "notes.png")
+    assert _tool("import_model")(model_path=str(download))["success"] is True
+    stage = Usd.Stage.Open(str(project / "scene.usda"))
+    stage.GetPrimAtPath("/World").CreateAttribute("notes", Sdf.ValueTypeNames.Asset).Set("./notes.png")
+    stage.GetRootLayer().Save()
+
+    result = _tool("validate_and_package")()
+
+    assert result["success"] is True, result
+    context = result["context"]
+    assert not _carries(project / "packages" / "scene.usdz", SECRET)
+    (skipped,) = context["skipped_dependencies"]
+    assert Path(skipped["resolved_path"]) == secret.resolve()
+    assert Path(skipped["link_path"]) == project / "notes.png"
+    assert _resolved(context["external_dependencies"]) == [secret.resolve()]

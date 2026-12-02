@@ -68,11 +68,13 @@ anchored  1001..1084   ──on-failure retry (no start_time_code)──▶  1..
 This is silent — no warning is raised and the parity result is not invalidated,
 because the retry produced a self-consistent stage, just on the wrong base.
 
-Always re-supply `start_time_code` when retrying an anchored import:
+Always re-supply `start_time_code` when retrying an anchored import. Call the
+tool by the slug `search` or `load-skill` returns (`openusd.<instance>.…`,
+where `<instance>` is the `instance_short` from `meshy-dcc list`):
 
 ```bash
 # not: import_timeline(stage_file, otio_file)              # resets to 1..84
-meshy-dcc call openusd_timeline__import_timeline --dcc-type openusd \
+meshy-dcc call openusd.<instance>.openusd_timeline__import_timeline \
   --json '{"stage_file": "shot.usda", "otio_file": "shot.otio", "start_time_code": 1001}'
 ```
 

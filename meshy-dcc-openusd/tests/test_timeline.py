@@ -147,11 +147,11 @@ def test_timeline_tools_fail_loudly_when_otio_is_missing(monkeypatch, tmp_path):
     create_stage(str(stage_file))
     monkeypatch.setattr(timeline_module, "_OTIO_RUNTIME_INFO", OtioRuntimeInfo(has_otio=False))
 
-    with pytest.raises(OpenUsdError, match="meshy-dcc-openusd"):
+    with pytest.raises(OpenUsdError, match=r"pip install \"opentimelineio"):
         import_timeline(str(stage_file), otio_json="{}")
-    with pytest.raises(OpenUsdError, match="meshy-dcc-openusd"):
+    with pytest.raises(OpenUsdError, match=r"pip install \"opentimelineio"):
         export_timeline(str(stage_file))
-    with pytest.raises(OpenUsdError, match="meshy-dcc-openusd"):
+    with pytest.raises(OpenUsdError, match=r"pip install \"opentimelineio"):
         verify_timeline_parity(str(stage_file))
 
 

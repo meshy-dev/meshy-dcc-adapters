@@ -423,26 +423,33 @@ class _DependencyFilter:
         if not asset_path:
             return info
         # File-format arguments (``part.usda:SDF_FORMAT_ARGS:...``) are not part of the file name.
-        resolved = Sdf.Layer.SplitIdentifier(layer.ComputeAbsolutePath(asset_path))[0]
+        linked = Sdf.Layer.SplitIdentifier(layer.ComputeAbsolutePath(asset_path))[0]
+        # Judge the file a symlink points at, not the link: its type, its folder,
+        # and the path reported. A member of a package is judged by its name.
+        packaged = Ar.IsPackageRelativePath(linked)
+        outer = Ar.SplitPackageRelativePathOuter(linked)[0] if packaged else linked
+        real_outer = os.path.realpath(outer)
+        real = real_outer + linked[len(outer) :]
+        member = Ar.SplitPackageRelativePathInner(linked)[1] if packaged else real
         key = (layer.identifier, asset_path)
-        entry = {"layer": layer.identifier, "asset_path": asset_path, "resolved_path": resolved}
+        entry = {"layer": layer.identifier, "asset_path": asset_path, "resolved_path": real}
+        if real != linked:
+            entry["link_path"] = linked
         if layer.GetFileFormat().IsPackage() or Ar.IsPackageRelativePath(layer.identifier):
-            if not Ar.IsPackageRelativePath(resolved):
+            if not packaged:
                 self.external[key] = entry
             return info
-        outer = Ar.SplitPackageRelativePathOuter(resolved)[0] if Ar.IsPackageRelativePath(resolved) else resolved
-        if not self._inside(outer):
+        if not self._inside(real_outer):
             self.external[key] = entry
-        member = Ar.SplitPackageRelativePathInner(resolved)[1] if Ar.IsPackageRelativePath(resolved) else resolved
         # Expressions arrive evaluated; one that did not cannot be checked, so it stays out.
         if Sdf.VariableExpression.IsExpression(asset_path) or Path(member).suffix.lower() not in PACKAGE_SUFFIXES:
             self.skipped[key] = entry
             return UsdUtils.DependencyInfo()
         return info
 
-    def _inside(self, path: str) -> bool:
-        resolved = Path(path).resolve()
-        return resolved == self.folder or self.folder in resolved.parents
+    def _inside(self, real_path: str) -> bool:
+        path = Path(real_path)
+        return path == self.folder or self.folder in path.parents
 
     def report(self) -> Dict[str, List[Dict[str, str]]]:
         return {
