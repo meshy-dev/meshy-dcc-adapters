@@ -26,6 +26,8 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 import pytest
 import yaml
 
+from tests.conftest import isolated_environment
+
 _ROOT = Path(__file__).resolve().parents[1]
 _SKILLS = _ROOT / "src" / "meshy_dcc_zbrush" / "skills"
 _TOKEN = "loopback-test-token"
@@ -105,22 +107,12 @@ class _FakeBridge:
 
 
 def _sidecar_env(tmp_path: Path) -> Dict[str, str]:
-    env = dict(os.environ)
-    home = tmp_path / "home"
-    home.mkdir(exist_ok=True)
-    env.update(
-        {
-            "HOME": str(home),
-            "CFFIXED_USER_HOME": str(home),
-            "MESHY_DCC_REGISTRY_DIR": str(tmp_path / "registry"),
-            "MESHY_DCC_DATA_DIR": str(tmp_path / "data"),
-            "MESHY_DCC_LOG_DIR": str(tmp_path / "logs"),
-            "MESHY_DCC_DISABLE_TELEMETRY": "1",
-            "MESHY_DCC_TELEMETRY": "0",
-            "DO_NOT_TRACK": "1",
-            "MESHY_DCC_ZBRUSH_BRIDGE_TOKEN": _TOKEN,
-        }
-    )
+    # Pass the isolated home, data, log and registry folders explicitly: the
+    # sidecar writes its log and jobs database there.
+    env = {name: value for name, value in os.environ.items() if not name.startswith("MESHY_DCC_")}
+    env.update(isolated_environment(tmp_path / "sidecar"))
+    (tmp_path / "sidecar" / "home").mkdir(parents=True, exist_ok=True)
+    env["MESHY_DCC_ZBRUSH_BRIDGE_TOKEN"] = _TOKEN
     return env
 
 
