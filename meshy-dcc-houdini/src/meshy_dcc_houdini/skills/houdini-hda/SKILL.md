@@ -58,8 +58,11 @@ press button parms, and cook the node.
 3. Use `save_node_as_hda` for a new asset, then `publish_hda_library` for an
    explicitly namespaced/versioned library with metadata and dependencies.
 4. Gate the result with `validate_hda_contract`.
-5. Use `sync_hda_instance` to reload a library, match an instance to the current
-   definition, and run its native `SyncNodeVersion` handler.
+5. Use `sync_hda_instance` to match an instance to the current definition and
+   run its native `SyncNodeVersion` handler. With `hda_file`, that library is
+   made the current definition first, even when it is already loaded, and the
+   call fails instead of reporting success when the instance does not end up on
+   that library's version.
 6. Use `houdini-hda-automation` graph cooking tools when a reusable
    asset needs pipeline-level verification.
 
