@@ -21,9 +21,10 @@ def get_active_dialog(
     from meshy_dcc_zbrush import _dialogs  # noqa: PLC0415
 
     try:
+        target = _dialogs.target_process_id(process_id)
         info = _dialogs.get_active_dialog(
             _dialogs.sidecar_bridge(),
-            process_id=process_id or _dialogs.host_process_id(),
+            process_id=target,
             force_capture=bool(force_capture),
             output_dir=output_dir,
             probe_timeout=float(probe_timeout_secs),

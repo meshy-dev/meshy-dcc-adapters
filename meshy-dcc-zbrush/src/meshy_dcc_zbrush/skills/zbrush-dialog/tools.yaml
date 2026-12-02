@@ -33,7 +33,9 @@ tools:
           minimum: 1
           description: >-
             Optional ZBrush process id. Defaults to the ZBrush this sidecar serves;
-            required when several ZBrush processes run and that is unknown.
+            required when several ZBrush processes run and that is unknown. Another
+            instance's id is refused (PROCESS_ID_MISMATCH): use that instance's
+            own sidecar.
         output_dir:
           type: string
           description: >-
@@ -54,10 +56,12 @@ tools:
   - name: click_dialog_button
     description: >-
       Click one labelled button (for example OK, Cancel, Yes, No) on the modal
-      ZBrush note that blocks ZBrush, then verify that the bridge answers
-      again. Reads the window first, matches exactly one visible label, posts
-      one mouse click at its centre, and returns dismissed=true only when
-      ZBrush is free. Refuses when no dialog blocks ZBrush unless force=true.
+      ZBrush note that blocks ZBrush, then check the result. Reads the window
+      first, matches exactly one visible label, and posts one mouse click at
+      its centre. Returns dialog_closed (the clicked dialog is gone; null when
+      that cannot be seen) and zbrush_answers (the bridge answers again)
+      separately; dismissed=true only when both hold. Refuses when no dialog
+      blocks ZBrush unless force=true.
     source_file: scripts/click_dialog_button.py
     execution: sync
     # Sidecar-only on purpose: it must run while a note blocks the ZBrush main
@@ -97,7 +101,9 @@ tools:
           minimum: 1
           description: >-
             Optional ZBrush process id. Defaults to the ZBrush this sidecar serves;
-            required when several ZBrush processes run and that is unknown.
+            required when several ZBrush processes run and that is unknown. Another
+            instance's id is refused (PROCESS_ID_MISMATCH): use that instance's
+            own sidecar.
         output_dir:
           type: string
           description: >-

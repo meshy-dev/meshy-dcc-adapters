@@ -68,6 +68,11 @@ macOS it pumps them from a loop that keeps calling `zbc.update`.
 | `zbrush-file` | `save_project`, `save_tool`, `open_project` |
 | `zbrush-dialog` | `get_active_dialog`, `click_dialog_button` (macOS only: read and answer a note that blocks ZBrush) |
 
+`zbrush-dialog` answers a note or message box that blocks a running ZBrush.
+It cannot answer a dialog that ZBrush shows while it starts, before its bridge
+listens (for example the notice after an abnormal exit): the bridge starts the
+sidecar only once it listens, so close such a dialog by hand.
+
 ZBrush imports OBJ without a dialog; FBX opens an interactive importer and is
 refused, and ZBrush has no GLB importer. An OBJ face with more than four
 vertices would open a blocking Note, so the import refuses it first. ZBrush

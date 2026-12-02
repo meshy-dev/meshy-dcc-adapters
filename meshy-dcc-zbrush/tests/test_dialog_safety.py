@@ -248,6 +248,41 @@ class DialogJxaSafetyTests(unittest.TestCase):
         self.assertEqual(output["result"].get("error"), "DIALOG_NOT_FRONTMOST")
         self.assertEqual(output["posted"], [])
 
+    def _alert_and_cover(self, cover_bounds, *, alpha=1, cover_in_front=True):
+        alert = _window(7)
+        alert["kCGWindowBounds"] = {"X": 100, "Y": 100, "Width": 260, "Height": 143}
+        cover = _window(99, owner="OtherApp", layer=3, alpha=alpha)
+        cover["kCGWindowBounds"] = cover_bounds
+        return [cover, alert] if cover_in_front else [alert, cover]
+
+    def test_a_window_over_the_warning_refuses_although_the_buttons_are_clear(self):
+        # The cover hides the warning line; OK at (130, 220) and Cancel at
+        # (300, 220) stay clear, so the click-point check alone would let
+        # either click through.
+        windows = self._alert_and_cover({"X": 100, "Y": 110, "Width": 260, "Height": 40})
+        for x in (130, 300):
+            with self.subTest(x=x):
+                click = _jxa(_dialogs._JXA_CLICK, windows, x, 220, 7)
+                self.assertTrue(click["result"]["ok"])
+        covered = _jxa(_dialogs._JXA_COVERED, windows, 7, 100, 100, 260, 143)
+        self.assertEqual(covered["result"], {"found": True, "covering": [99]})
+        self.assertEqual(covered["posted"], [])
+
+    def test_cover_check_ignores_clear_windows_behind_or_beside_the_box(self):
+        cases = {
+            "transparent": self._alert_and_cover({"X": 100, "Y": 110, "Width": 260, "Height": 40}, alpha=0),
+            "behind": self._alert_and_cover({"X": 100, "Y": 110, "Width": 260, "Height": 40}, cover_in_front=False),
+            "beside": self._alert_and_cover({"X": 360, "Y": 100, "Width": 100, "Height": 143}),
+        }
+        for label, windows in cases.items():
+            with self.subTest(case=label):
+                covered = _jxa(_dialogs._JXA_COVERED, windows, 7, 100, 100, 260, 143)
+                self.assertEqual(covered["result"], {"found": True, "covering": []})
+
+    def test_cover_check_reports_a_box_that_is_not_on_screen(self):
+        covered = _jxa(_dialogs._JXA_COVERED, [_window(5)], 7, 100, 100, 260, 143)
+        self.assertEqual(covered["result"]["found"], False)
+
     def test_owner_name_must_equal_zbrush_exactly(self):
         for owner in ("ZBrush Helper", "Fake ZBrush", "zbrush", "ZBrush ", "ZBrushCore"):
             with self.subTest(owner=owner):
@@ -312,10 +347,14 @@ class MacOSBackendGuardTests(unittest.TestCase):
         self.ocr = _alert_ocr("Delete SubTool. This cannot be undone.", ("OK", "Cancel"))
         self.capture_size = (520, 286)
         self.windows = {"screen_locked": False, "windows": [_MAIN, _ALERT]}
+        self.covered = {"found": True, "covering": []}
+        # What the click does to the window list: by default the message box closes.
+        self.after_click = [_MAIN]
         names = {
             _dialogs._JXA_WINDOWS: "windows",
             _dialogs._JXA_ACTIVATE: "activate",
             _dialogs._JXA_RESTORE_FOCUS: "restore_focus",
+            _dialogs._JXA_COVERED: "covered",
             _dialogs._JXA_OCR: "ocr",
             _dialogs._JXA_CLICK: "click",
         }
@@ -323,10 +362,13 @@ class MacOSBackendGuardTests(unittest.TestCase):
         def fake_jxa(source, *args):
             name = names[source]
             self.jxa_calls.append((name, args))
+            if name == "click":
+                self.windows = dict(self.windows, windows=list(self.after_click))
             return {
                 "windows": self.windows,
                 "activate": {"ok": True, "previous_pid": 111},
                 "restore_focus": {"ok": True},
+                "covered": self.covered,
                 "ocr": self.ocr,
                 "click": {"ok": True},
             }[name]
@@ -362,7 +404,8 @@ class MacOSBackendGuardTests(unittest.TestCase):
         result = self.click("OK")
         self.assertTrue(result["dismissed"])
         order = [name for name, _args in self.jxa_calls if name != "windows"]
-        self.assertEqual(order, ["activate", "ocr", "click", "restore_focus"])
+        # The cover check runs before the capture.
+        self.assertEqual(order, ["activate", "covered", "ocr", "click", "restore_focus"])
         self.assertEqual(self.calls("restore_focus"), [(111,)])
         self.assertEqual(self.calls("click")[0][2], 9)
 
@@ -424,6 +467,9 @@ class MacOSBackendGuardTests(unittest.TestCase):
         result = self.click("OK", "ready", force=True)
         self.assertEqual(result["bridge_state_before"], "ready")
         self.assertEqual(len(self.calls("click")), 1)
+        # A forced click on a message box still checks that box.
+        self.assertIs(result["dialog_closed"], True)
+        self.assertEqual(len(self.calls("windows")), 2)
 
     def test_missing_accessibility_is_a_typed_refusal(self):
         self.ocr = _alert_ocr("Remesh finished. Keep the new mesh?", ("OK", "Cancel"))
@@ -463,6 +509,7 @@ class MacOSBackendGuardTests(unittest.TestCase):
 
     def test_refused_click_keeps_its_reason_when_giving_focus_back_also_fails(self):
         self.ocr = _alert_ocr("Remesh finished. Keep the new mesh?", ("OK", "Cancel"))
+        self.after_click = [_MAIN, _ALERT]  # a refused click leaves the box open
         original = self.backend._jxa.side_effect
         for refusal in ("DIALOG_NOT_FRONTMOST", "ACCESSIBILITY_PERMISSION_REQUIRED"):
             with self.subTest(refusal=refusal):
@@ -500,6 +547,44 @@ class MacOSBackendGuardTests(unittest.TestCase):
         self.assertEqual(len(self.calls("click")), 1)
         self.assertEqual(self.calls("restore_focus"), [(111,)])
         self.assertEqual(len(self.calls("windows")), 2)
+
+    def test_a_covered_message_box_is_refused_before_capture(self):
+        # What OCR would read with the warning hidden: a plain question.
+        self.ocr = _alert_ocr("Are you sure you want to continue?", ("OK", "Cancel"))
+        for covered in ({"found": True, "covering": [99]}, {"found": False, "covering": []}):
+            with self.subTest(covered=covered):
+                self.covered = covered
+                self.jxa_calls.clear()
+                with self.assertRaises(_dialogs.DialogError) as raised:
+                    self.click("OK")
+                self.assertEqual(raised.exception.code, "DIALOG_NOT_FRONTMOST")
+                self.assertEqual(self.commands, [])
+                self.assertEqual(self.calls("ocr"), [])
+                self.assertEqual(self.calls("click"), [])
+                self.assertEqual(self.calls("restore_focus"), [(111,)])
+                with self.assertRaises(_dialogs.DialogError) as raised:
+                    _dialogs.get_active_dialog(_Bridge("blocked"), backend=self.backend, output_dir=self.tmp.name)
+                self.assertEqual(raised.exception.code, "DIALOG_NOT_FRONTMOST")
+                self.assertEqual(self.commands, [])
+
+    def test_a_second_message_box_after_the_click_is_not_reported_as_recovery(self):
+        self.ocr = _alert_ocr("Remesh finished. Keep the new mesh?", ("OK", "Cancel"))
+        self.after_click = [_MAIN, dict(_ALERT, window_id=10)]
+        result = self.click("OK", "blocked", "blocked")
+        self.assertIs(result["dialog_closed"], True)
+        self.assertIs(result["zbrush_answers"], False)
+        self.assertIs(result["dismissed"], False)
+        self.assertEqual(result["bridge_state_after"], "blocked")
+
+    def test_a_forced_click_that_leaves_the_box_open_is_reported(self):
+        self.ocr = _alert_ocr("Remesh finished. Keep the new mesh?", ("OK", "Cancel"))
+        self.after_click = [_MAIN, _ALERT]
+        with self.assertRaises(_dialogs.DialogError) as raised:
+            self.click("OK", "ready", force=True)
+        self.assertEqual(raised.exception.code, "DIALOG_STILL_OPEN")
+        self.assertIs(raised.exception.context["dialog_closed"], False)
+        self.assertIs(raised.exception.context["zbrush_answers"], True)
+        self.assertIs(raised.exception.context["click_sent"], True)
 
     def test_capture_runs_screencapture_by_absolute_path_without_a_shell(self):
         self.ocr = _alert_ocr("Remesh finished. Keep the new mesh?", ("OK", "Cancel"))

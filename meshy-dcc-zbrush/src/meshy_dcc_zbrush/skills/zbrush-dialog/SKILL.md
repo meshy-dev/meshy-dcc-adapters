@@ -33,16 +33,23 @@ these tools never send work to ZBrush. They run in the sidecar process:
    on-device OCR. It returns the `dialog_text`, `button_candidates`, and a
    screenshot path.
 2. `click_dialog_button` re-reads the window, finds one exact label, posts one
-   mouse click on its centre, and pings the bridge again to prove that ZBrush
-   is free. It refuses to click when ZBrush is not blocked, unless
+   mouse click on its centre, then reports two facts separately:
+   `dialog_closed` (the clicked dialog is gone; `null` when that cannot be
+   seen, as after a forced click on a note in the main window) and
+   `zbrush_answers` (the bridge answers again). `dismissed` is true only when
+   both hold. It refuses to click when ZBrush is not blocked, unless
    `force=true`.
 
 ## Safe use
 
 - ZBrush draws its own notes inside the main window (for example the OBJ
   n-gon import question), so the tool reads that window. Script message boxes
-  (`message_ok_cancel` and friends) and the startup crash notice open in a
-  small separate window; the tool reads those too.
+  (`message_ok_cancel` and friends) open in a small separate window; the tool
+  reads those too, from screen pixels, so it refuses one that another window
+  covers even in part (`DIALOG_NOT_FRONTMOST`).
+- If a click closes the dialog but ZBrush still does not answer
+  (`dialog_closed: true`, `zbrush_answers: false`), another dialog may have
+  opened: call `get_active_dialog` again before anything else.
 - Read the dialog first and choose the button from `button_candidates`.
   `dialog_kind` is `informational`, `question`, or
   `destructive_confirmation`. On a destructive note every button except
@@ -59,8 +66,10 @@ these tools never send work to ZBrush. They run in the sidecar process:
   reports that ZBrush is not blocked: they wait behind an open note.
 - Every `click_dialog_button` result says whether a click went out:
   `click_sent: false` means nothing was clicked. If it fails with
-  `click_sent: true` (the click was posted, then giving the focus back or
-  checking the result failed) or `click_sent: "unknown"` (osascript failed
+  `click_sent: true` (the click was posted, then ZBrush stayed blocked
+  (`DIALOG_STILL_BLOCKING`), the message box stayed open
+  (`DIALOG_STILL_OPEN`), or giving the focus back or checking the result
+  failed) or `click_sent: "unknown"` (osascript failed
   while posting it), do not click again: call `get_active_dialog` to see
   whether ZBrush is still blocked. `focus_restored: false` means the app
   that was in front did not get the focus back.
@@ -105,7 +114,10 @@ The click is refused, and nothing is clicked, when:
 - no visible label matches `button_name` (`BUTTON_NOT_FOUND`) or more than one
   does (`AMBIGUOUS_BUTTON`), or no dialog text is visible
   (`DIALOG_TEXT_NOT_FOUND`);
-- another window covers the button (`DIALOG_NOT_FRONTMOST`);
+- another window covers the button, or any part of a message box
+  (`DIALOG_NOT_FRONTMOST`);
+- `process_id` names a ZBrush other than the one this sidecar serves
+  (`PROCESS_ID_MISMATCH`);
 - the Mac is locked (`SCREEN_LOCKED`), or the capture does not have the
   window's shape (`CAPTURE_MISMATCH`);
 - several ZBrush processes have windows and the session does not know which
@@ -122,6 +134,13 @@ serves (or the given `process_id`), are read or clicked.
   `zbrush.commands`.
 - macOS only. Other platforms return `UNSUPPORTED_PLATFORM`; use the shared
   `ui-control` skill to snapshot the ZBrush window and click the button there.
+- One ZBrush per sidecar. The tools judge a dialog by this sidecar's bridge, so
+  a `process_id` of another ZBrush instance is refused
+  (`PROCESS_ID_MISMATCH`); use that instance's own sidecar.
+- Not for dialogs shown while ZBrush starts, before its bridge listens (for
+  example the notice after an abnormal exit). With
+  `meshy-dcc start-instance`, the bridge starts the sidecar only once it
+  listens, so there is no sidecar to call yet: close such a dialog by hand.
 - Keep the Mac unlocked (`SCREEN_LOCKED`).
 
 ### macOS permissions (first use)

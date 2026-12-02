@@ -549,7 +549,9 @@ def test_a_short_line_above_the_warning_does_not_cut_it_off(label: str) -> None:
         note=False, message=_BENIGN_MESSAGE, middle=(label, "This cannot be undone."), buttons=("OK", "Cancel")
     )
     dialog = _dialogs.locate_dialog(_dialogs.text_lines_from_ocr(ocr, _WINDOW))
-    assert "This cannot be undone." in dialog["message"].splitlines()
+    assert dialog["message"].splitlines() == [_BENIGN_MESSAGE, label, "This cannot be undone."]
+    # The short line is text above a message paragraph, never a clickable candidate.
+    assert [item["text"] for item in dialog["buttons"]] == ["OK", "Cancel"]
     assert (dialog["kind"], dialog["destructive"]) == ("destructive_confirmation", True)
 
     backend = _FakeBackend(ocr)
@@ -557,6 +559,29 @@ def test_a_short_line_above_the_warning_does_not_cut_it_off(label: str) -> None:
         _dialogs.click_dialog_button(_FakeBridge(["blocked"]), "OK", backend=backend, settle_seconds=0)
     assert caught.value.code == "DESTRUCTIVE_CONFIRMATION"
     assert backend.clicks == []
+
+
+def test_two_genuine_button_rows_stay_buttons() -> None:
+    width, height = _WINDOW["width"], _WINDOW["height"]
+    left, top = _NOTE_ORIGIN
+
+    def obs(text: str, x: float, y: float, w: float, h: float) -> dict:
+        line = {"text": text, "confidence": 1.0, "x": (left + x) / width, "y": 1 - (top + y + h) / height}
+        line.update(w=w / width, h=h / height)
+        return line
+
+    ocr = {
+        "lines": [
+            obs(_BENIGN_MESSAGE, 108, 20, 420, 18.7),
+            obs("Keep Both", 117, 110, 100, 15.0),
+            obs("Keep Mine", 267, 110, 100, 15.0),
+            obs("OK", 117, 140, 100, 15.0),
+            obs("Cancel", 267, 140, 100, 15.0),
+        ]
+    }
+    dialog = _dialogs.locate_dialog(_dialogs.text_lines_from_ocr(ocr, _WINDOW))
+    assert [item["text"] for item in dialog["buttons"]] == ["Keep Both", "Keep Mine", "OK", "Cancel"]
+    assert dialog["message"] == _BENIGN_MESSAGE
 
 
 def test_sentences_on_or_under_the_button_row_are_listed_but_do_not_count() -> None:
@@ -672,6 +697,64 @@ def test_click_reports_click_sent_when_checking_the_alert_window_fails() -> None
     assert len(backend.clicks) == 1
 
 
+class _ClosingAlertBackend(_FakeBackend):
+    """A message box that closes on the click, optionally replaced by another one."""
+
+    def __init__(self, text: str = "Remesh finished. Keep the new mesh?", closes: bool = True) -> None:
+        super().__init__({"lines": [_alert_line(text, 120, w=230), _alert_line("OK", 180, 14, x=110, w=40)]})
+        self.closes = closes
+        self.open = True
+
+    def find_window(self, process_id: Optional[int] = None) -> Dict[str, Any]:
+        return dict(_ALERT, kind="dialog_window")
+
+    def click(self, window: Dict[str, Any], x: float, y: float) -> Dict[str, Any]:
+        self.open = not self.closes
+        return super().click(window, x, y)
+
+    def window_exists(self, window: Dict[str, Any]) -> bool:
+        return self.open
+
+
+def test_a_closed_box_with_a_blocked_bridge_is_not_reported_as_free(tmp_path) -> None:
+    # Clicking OK closed the first message box but a second one keeps ZBrush blocked.
+    click_mod = _load_skill_script("click_dialog_button.py")
+    with (
+        patch.object(_dialogs, "sidecar_bridge", return_value=_FakeBridge(["blocked"])),
+        patch.object(_dialogs, "default_backend", return_value=_ClosingAlertBackend()),
+        patch.object(_dialogs.time, "sleep", lambda _seconds: None),
+    ):
+        envelope = click_mod.click_dialog_button(button_name="OK", output_dir=str(tmp_path))
+    assert envelope["success"] is True
+    context = envelope["context"]
+    assert (context["dialog_closed"], context["zbrush_answers"], context["dismissed"]) == (True, False, False)
+    assert "answers again" not in envelope["message"]
+    assert "does not answer yet" in envelope["message"]
+    assert "get_active_dialog" in envelope["prompt"]
+
+
+def test_forced_clicks_check_the_dialog_not_just_the_bridge() -> None:
+    # A message box: the forced click is judged by the box itself.
+    with pytest.raises(_dialogs.DialogError) as caught:
+        _dialogs.click_dialog_button(
+            _FakeBridge(["ready"]), "OK", backend=_ClosingAlertBackend(closes=False), force=True, settle_seconds=0
+        )
+    assert caught.value.code == "DIALOG_STILL_OPEN"
+    closed = _dialogs.click_dialog_button(
+        _FakeBridge(["ready"]), "OK", backend=_ClosingAlertBackend(), force=True, settle_seconds=0
+    )
+    assert (closed["dialog_closed"], closed["zbrush_answers"], closed["dismissed"]) == (True, True, True)
+
+    # A note in the main window: its closing cannot be seen from a bridge that already answered.
+    canvas = _dialogs.click_dialog_button(
+        _FakeBridge(["ready"]), "Symmetrical Triangles Only", backend=_FakeBackend(), force=True, settle_seconds=0
+    )
+    assert (canvas["dialog_closed"], canvas["zbrush_answers"], canvas["dismissed"]) == (None, True, False)
+    click_mod = _load_skill_script("click_dialog_button.py")
+    message, prompt = click_mod._outcome(canvas)
+    assert "cannot be seen" in message and "force_capture=true" in prompt
+
+
 def test_click_reports_click_sent_when_giving_focus_back_fails(tmp_path) -> None:
     class _FocusBackend(_FakeBackend):
         @contextmanager
@@ -739,6 +822,28 @@ def test_click_dialog_button_reports_a_dialog_that_still_blocks() -> None:
         )
     assert caught.value.code == "DIALOG_STILL_BLOCKING"
     assert len(backend.clicks) == 1
+    # The bridge cannot tell the clicked note from a next one, so "closed" stays unknown.
+    context = caught.value.context
+    assert (context["dialog_closed"], context["zbrush_answers"], context["dismissed"]) == (None, False, False)
+    assert context["click_sent"] is True
+
+
+def test_a_message_box_that_stays_open_is_never_reported_closed() -> None:
+    # ZBrush answers again, but the clicked box is still there.
+    with pytest.raises(_dialogs.DialogError) as caught:
+        _dialogs.click_dialog_button(
+            _FakeBridge(["blocked", "ready"]), "OK", backend=_ClosingAlertBackend(closes=False), settle_seconds=0
+        )
+    assert caught.value.code == "DIALOG_STILL_OPEN"
+    assert (caught.value.context["dialog_closed"], caught.value.context["zbrush_answers"]) == (False, True)
+
+    # Neither closed nor answering: still blocked.
+    with pytest.raises(_dialogs.DialogError) as caught:
+        _dialogs.click_dialog_button(
+            _FakeBridge(["blocked"]), "OK", backend=_ClosingAlertBackend(closes=False), settle_seconds=0
+        )
+    assert caught.value.code == "DIALOG_STILL_BLOCKING"
+    assert (caught.value.context["dialog_closed"], caught.value.context["dismissed"]) == (False, False)
 
 
 def test_dialog_tools_refuse_to_run_inside_zbrush() -> None:
@@ -812,8 +917,37 @@ def test_skill_scripts_default_to_the_watched_zbrush(tmp_path) -> None:
     ):
         get_mod.get_active_dialog(output_dir=str(tmp_path))
         click_mod.click_dialog_button(button_name="OK", output_dir=str(tmp_path))
+        get_mod.get_active_dialog(output_dir=str(tmp_path), process_id=4321)
+    assert backend.process_ids == [4321, 4321, 4321]
+
+    # Without a known host, an explicit id selects the window.
+    with (
+        patch.object(_dialogs, "sidecar_bridge", return_value=_FakeBridge(["blocked"])),
+        patch.object(_dialogs, "default_backend", return_value=backend),
+        patch.object(_dialogs, "host_process_id", return_value=None),
+    ):
         get_mod.get_active_dialog(output_dir=str(tmp_path), process_id=99)
-    assert backend.process_ids == [4321, 4321, 99]
+    assert backend.process_ids[-1] == 99
+
+
+def test_skill_scripts_refuse_another_instance_process_id(tmp_path) -> None:
+    get_mod = _load_skill_script("get_active_dialog.py")
+    click_mod = _load_skill_script("click_dialog_button.py")
+    backend = _FakeBackend()
+    bridge = _FakeBridge(["ready"])
+    with (
+        patch.object(_dialogs, "sidecar_bridge", return_value=bridge),
+        patch.object(_dialogs, "default_backend", return_value=backend),
+        patch.object(_dialogs, "host_process_id", return_value=4321),
+    ):
+        read = get_mod.get_active_dialog(process_id=99, force_capture=True)
+        click = click_mod.click_dialog_button(button_name="OK", process_id=99, force=True)
+    for envelope in (read, click):
+        assert (envelope["success"], envelope["error"]) == (False, "PROCESS_ID_MISMATCH")
+        assert envelope["context"]["host_process_id"] == 4321
+    assert click["context"]["click_sent"] is False
+    # Neither the bridge nor the window of the other instance was touched.
+    assert bridge.calls == [] and backend.captures == [] and backend.clicks == []
 
 
 def test_non_macos_platforms_report_unsupported(monkeypatch) -> None:
@@ -891,7 +1025,7 @@ def test_skill_reports_screen_lock_as_a_typed_error() -> None:
 
 
 # --------------------------------------------------------------------------
-# Native alert windows (script message boxes, startup crash notice)
+# Native alert windows (script message boxes)
 # --------------------------------------------------------------------------
 
 _ALERT = {"window_id": 9, "process_id": 4321, "x": 734.0, "y": 234.0, "width": 260.0, "height": 223.0}
@@ -955,7 +1089,7 @@ def test_find_window_refuses_to_guess_between_zbrush_processes() -> None:
         assert backend.find_window(None)["window_id"] == 1
 
 
-def test_click_answers_a_startup_alert_before_the_bridge_listens() -> None:
+def test_a_running_sidecar_closes_an_alert_shown_before_the_bridge_listens() -> None:
     class _AlertBackend(_FakeBackend):
         def __init__(self) -> None:
             super().__init__(
@@ -978,8 +1112,10 @@ def test_click_answers_a_startup_alert_before_the_bridge_listens() -> None:
         def window_exists(self, window: Dict[str, Any]) -> bool:
             return self.open
 
+    # Reachable only from a sidecar that already runs on its own: under
+    # start-instance, nothing is running before the bridge listens.
     result = _dialogs.click_dialog_button(_FakeBridge(["unreachable"]), "OK", backend=_AlertBackend(), settle_seconds=0)
-    assert result["dismissed"] is True
+    assert (result["dialog_closed"], result["zbrush_answers"], result["dismissed"]) == (True, False, False)
     assert (result["dialog_kind"], result["bridge_state_after"]) == ("informational", "unreachable")
 
 

@@ -11,10 +11,17 @@ the ZBrush main thread:
    kinds: its own notes, drawn inside the main window canvas
    (``DrawUserNoteImpl``, for example the OBJ n-gon import question), and
    message boxes in a small separate window (script ``message_ok_cancel`` and
-   friends, and the native startup crash notice);
+   friends). A message box is read from screen pixels, so it is refused when
+   any other window covers part of it;
 3. refuse risky answers on destructive-looking dialogs unless the caller opts in;
 4. post one mouse click on the requested button (only when that dialog is the
-   top window at the click point), then verify that ZBrush is free.
+   top window at the click point), then check separately whether the dialog
+   closed and whether ZBrush answers again.
+
+A dialog that ZBrush shows while it starts, before its bridge listens, is out
+of reach under ``meshy-dcc start-instance``: the bridge starts the sidecar only
+once it listens, so there is no sidecar to run these tools. It has to be
+closed by hand.
 
 macOS uses CoreGraphics, ``screencapture`` and the Vision framework through
 ``osascript`` (no extra Python dependencies). Other platforms report
@@ -88,6 +95,24 @@ def host_process_id() -> Optional[int]:
     pid = int(getattr(server, "dcc_pid", 0) or 0) if server is not None else 0
     # Without --watch-pid, Core reports the sidecar's own pid, which owns no ZBrush window.
     return pid if pid > 0 and pid != os.getpid() else None
+
+
+def target_process_id(process_id: Optional[int]) -> Optional[int]:
+    """Return the ZBrush process to read: the watched host, or ``process_id`` when the host is unknown.
+
+    The bridge probe always reaches this sidecar's own ZBrush, so reading or
+    clicking another instance's window would judge it by the wrong bridge.
+    """
+    host = host_process_id()
+    if process_id and host and int(process_id) != host:
+        raise DialogError(
+            "PROCESS_ID_MISMATCH",
+            f"This sidecar serves ZBrush process {host}, not {int(process_id)}",
+            prompt="Call the dialog tools through the sidecar of that ZBrush instance; this one probes only its own.",
+            process_id=int(process_id),
+            host_process_id=host,
+        )
+    return int(process_id) if process_id else host
 
 
 def probe_bridge(bridge: Any, timeout: float = PROBE_TIMEOUT_SECONDS) -> Dict[str, Any]:
@@ -319,7 +344,15 @@ def locate_dialog(lines: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         and button_top - 0.25 * line_height <= item["bounds"]["y"] <= bottom + 8 * line_height
         and left - 2 * line_height <= item["center"]["x"] <= right + 4 * line_height
     ]
-    message = sorted(headings + block + paragraphs, key=lambda item: (item["bounds"]["y"], item["bounds"]["x"]))
+    # A short line above a paragraph of the message ("Note" over a warning)
+    # reads like a button but is text: clicking it would land on the text.
+    # The lowest button row stays as it is: no paragraph sits under it.
+    demoted = [item for item in buttons if any(line["bounds"]["y"] > item["bounds"]["y"] for line in paragraphs)]
+    if demoted:
+        buttons = [item for item in buttons if all(item is not line for line in demoted)]
+    message = sorted(
+        headings + block + paragraphs + demoted, key=lambda item: (item["bounds"]["y"], item["bounds"]["x"])
+    )
     return _dialog_result(
         message,
         buttons,
@@ -468,7 +501,14 @@ def _observe(
 
 
 def _startup_dialog_visible(backend: Any, process_id: Optional[int]) -> bool:
-    """Return True when ZBrush shows a native alert before its bridge listens."""
+    """Return True when ZBrush shows a native alert while its bridge does not listen.
+
+    This only matters for a sidecar that is already running on its own (for
+    example ``meshy-dcc-zbrush serve`` started by hand) when ZBrush shows an
+    alert before its bridge listens. Under ``meshy-dcc start-instance`` the
+    bridge starts the sidecar once it listens, so such an alert leaves no
+    sidecar to call, and it has to be closed by hand.
+    """
     try:
         return (backend or default_backend()).find_window(process_id).get("kind") == _DIALOG_WINDOW
     except DialogError:
@@ -651,18 +691,33 @@ def _verify_click(
     settle_seconds: float,
     verify_attempts: int,
 ) -> Dict[str, Any]:
+    # Two separate facts: did the clicked dialog close, and does ZBrush answer?
+    # A second message box can open as the first one closes, and a forced click
+    # starts with a bridge that already answers, so neither proves the other.
+    dialog_window = window.get("kind") == _DIALOG_WINDOW
+    was_blocked = before in {STATUS_BLOCKED, STATUS_UNREACHABLE}
     state = before
-    dismissed = False
+    closed: Optional[bool] = None
     for _attempt in range(max(1, verify_attempts)):
         time.sleep(settle_seconds)
         state = probe_bridge(bridge, probe_timeout).get("status")
-        if state in {STATUS_READY, STATUS_BUSY}:
-            dismissed = True
-        elif window.get("kind") == _DIALOG_WINDOW:
-            # A startup alert closes before the bridge listens: check the window itself.
-            dismissed = not backend.window_exists(window)
-        if dismissed:
+        answers = state in {STATUS_READY, STATUS_BUSY}
+        if dialog_window:
+            closed = not backend.window_exists(window)
+            # A bridge that was not listening may never listen (an alert shown
+            # before the bridge started); do not wait for it once the box closed.
+            if closed and (answers or before == STATUS_UNREACHABLE or not was_blocked):
+                break
+        elif was_blocked:
+            # A note drawn in the main window holds the bridge: an answer means it
+            # closed, but a bridge that stays blocked may be held by the next note.
+            closed = True if answers else None
+            if closed:
+                break
+        else:
+            # A forced click on a note in the main window: its closing cannot be seen.
             break
+    answers = state in {STATUS_READY, STATUS_BUSY}
     result = {
         "button": target["text"],
         "clicked_at": target["center"],
@@ -673,15 +728,24 @@ def _verify_click(
         "screenshot_path": observed["screenshot_path"],
         "bridge_state_before": before,
         "bridge_state_after": state,
-        "dismissed": dismissed,
+        "dialog_closed": closed,
+        "zbrush_answers": answers,
+        "dismissed": closed is True and answers,
         "click_sent": True,
         "click": click,
     }
-    if not dismissed and before in {STATUS_BLOCKED, STATUS_UNREACHABLE}:
+    if was_blocked and not answers and closed is not True:
         raise DialogError(
             "DIALOG_STILL_BLOCKING",
             "ZBrush is still blocked after the click",
             prompt="Another note may have opened; call zbrush_dialog__get_active_dialog again.",
+            **result,
+        )
+    if closed is False:
+        raise DialogError(
+            "DIALOG_STILL_OPEN",
+            "The message box is still open after the click",
+            prompt="The click did not close it; call zbrush_dialog__get_active_dialog with force_capture=true.",
             **result,
         )
     return result
@@ -772,6 +836,28 @@ function run(argv) {
   if (app && !app.isNil()) app.activateWithOptions($.NSApplicationActivateIgnoringOtherApps);
   $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.3));
   return JSON.stringify({ok: true});
+}
+"""
+
+_JXA_COVERED = """
+ObjC.import('CoreGraphics');
+function run(argv) {
+  var target = parseInt(argv[0], 10);
+  var r = {x: parseFloat(argv[1]), y: parseFloat(argv[2]), w: parseFloat(argv[3]), h: parseFloat(argv[4])};
+  var list = ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, $.kCGNullWindowID));
+  var covering = [];
+  // The list runs front to back: every visible window before the target is in front of it.
+  for (var i = 0; i < list.count; i++) {
+    var item = list.objectAtIndex(i);
+    var id = ObjC.unwrap(item.objectForKey('kCGWindowNumber'));
+    if (id === target) return JSON.stringify({found: true, covering: covering});
+    if (ObjC.unwrap(item.objectForKey('kCGWindowAlpha')) === 0) continue;
+    var b = item.objectForKey('kCGWindowBounds');
+    var x = ObjC.unwrap(b.objectForKey('X')), y = ObjC.unwrap(b.objectForKey('Y'));
+    var w = ObjC.unwrap(b.objectForKey('Width')), h = ObjC.unwrap(b.objectForKey('Height'));
+    if (x < r.x + r.w && r.x < x + w && y < r.y + r.h && r.y < y + h) covering.push(id);
+  }
+  return JSON.stringify({found: false, covering: covering});
 }
 """
 
@@ -978,8 +1064,27 @@ class MacOSDialogBackend:
         with self.foreground(window):
             self._screencapture(window, output_path)
 
+    def _require_uncovered(self, window: Dict[str, Any]) -> None:
+        """Refuse a message box that any window in front of it overlaps, even in part.
+
+        Its capture is screen pixels: a window over the warning would hide it
+        from OCR while the buttons stay visible, and the click guard only
+        checks the click point.
+        """
+        bounds = [float(window[key]) for key in ("x", "y", "width", "height")]
+        info = self._jxa(_JXA_COVERED, int(window["window_id"]), *bounds)
+        covering = list(info.get("covering") or [])
+        if covering or not info.get("found"):
+            raise DialogError(
+                "DIALOG_NOT_FRONTMOST",
+                "Another window covers part of the ZBrush message box, so its text cannot be read in full",
+                prompt="Nothing was clicked. Move the covering window away from the message box, then retry.",
+                covering_window_ids=covering,
+            )
+
     def _screencapture(self, window: Dict[str, Any], output_path: str) -> None:
         if window.get("kind") == _DIALOG_WINDOW:
+            self._require_uncovered(window)
             # A message box is a child of the main window, and "-l <id>" hands back the
             # whole main window. Capture its screen rectangle; ZBrush is in front here.
             region = ",".join(str(int(round(float(window[key])))) for key in ("x", "y", "width", "height"))
