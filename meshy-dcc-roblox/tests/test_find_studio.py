@@ -62,6 +62,27 @@ def test_unset_or_empty_variables_use_the_standard_folders(windows_env, isolated
     ]
 
 
+def _no_home(cls):
+    raise RuntimeError("Could not determine home directory.")
+
+
+@pytest.mark.parametrize("value", [None, ""], ids=["unset", "empty"])
+def test_without_a_home_folder_the_system_folders_are_still_scanned(
+    windows_env, monkeypatch, value
+):
+    if value is None:
+        del windows_env["LOCALAPPDATA"]
+    else:
+        windows_env["LOCALAPPDATA"] = value
+    monkeypatch.setattr(Path, "home", classmethod(_no_home))
+    assert cli._windows_studio_roots() == [
+        Path(windows_env["ProgramFiles"]) / "Roblox" / "Versions",
+        Path(windows_env["ProgramFiles(x86)"]) / "Roblox" / "Versions",
+    ]
+    exe = add_studio(windows_env["ProgramFiles"], "version-a", 1_000)
+    assert cli.find_studio() == exe
+
+
 def test_empty_variables_never_scan_the_working_directory(windows_env, tmp_path, monkeypatch):
     for name in list(windows_env):
         windows_env[name] = ""
