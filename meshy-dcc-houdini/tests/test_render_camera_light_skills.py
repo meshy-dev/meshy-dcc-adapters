@@ -2837,6 +2837,36 @@ class TestRenderExecution:
         assert result["context"]["output_parm_name"] == expected
         launch.assert_called_once_with(mock_hou, "/out/mantra1", [1, 1], parms[expected].unexpandedString())
 
+    @pytest.mark.parametrize("output_parm", ["outputimage", "copoutput", "lopoutput", "sopoutput", "filename"])
+    @pytest.mark.parametrize(("output_mode", "disk_mode"), [(None, False), (0, False), (1, True)])
+    def test_render_rop_prefers_other_outputs_over_soho_diskfile_unless_writing_to_disk(
+        self, tmp_path: Path, output_parm: str, output_mode, disk_mode: bool
+    ) -> None:
+        mod = _load_script("houdini-render", "render_rop.py")
+        parms = {
+            output_parm: _scalar_parm(str(tmp_path / "out.$F4.exr")),
+            "soho_diskfile": _scalar_parm(str(tmp_path / "script.$F4.soho")),
+        }
+        if output_mode is not None:
+            parms["soho_outputmode"] = _scalar_parm(output_mode)
+        rop = _node("/out/rop1", "rop1", "custom_rop")
+        rop.parmTuple.return_value = None
+        rop.parm.side_effect = parms.get
+        mock_hou = MagicMock()
+        mock_hou.node.return_value = rop
+        mock_hou.isUIAvailable.return_value = False
+        job = {"job_id": "e" * 32, "state": "queued", "pid": 4321}
+
+        with patch.dict(sys.modules, {"hou": mock_hou}), patch.object(
+            mod, "launch_background_render", return_value=job
+        ) as launch:
+            result = mod.render_rop("/out/rop1", frame_range=[1, 1], background=True)
+
+        expected = "soho_diskfile" if disk_mode else output_parm
+        assert result["success"] is True
+        assert result["context"]["output_parm_name"] == expected
+        launch.assert_called_once_with(mock_hou, "/out/rop1", [1, 1], parms[expected].unexpandedString())
+
     def test_render_rop_rejects_headless_opengl_before_background_launch(self, tmp_path: Path) -> None:
         mod = _load_script("houdini-render", "render_rop.py")
         picture = _scalar_parm(str(tmp_path / "viewport.$F4.png"))

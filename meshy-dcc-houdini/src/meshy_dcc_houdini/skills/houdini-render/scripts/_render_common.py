@@ -15,12 +15,14 @@ MANTRA_SPECIFIC_RESOLUTION = "specific"
 PRIMARY_OUTPUT_PARMS = (
     "picture",
     "vm_picture",
-    "soho_diskfile",
     "outputimage",
     "copoutput",
     "lopoutput",
     "sopoutput",
     "filename",
+    # Last: a SOHO ROP's script file is the output only when soho_outputmode
+    # writes it to disk (see output_parm_names) or nothing else is set.
+    "soho_diskfile",
 )
 
 
