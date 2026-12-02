@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 # Import built-in modules
+import sys
 from typing import Any, Callable, Optional, Tuple
 
 # Import third-party modules
@@ -38,8 +39,11 @@ def _running_qt() -> Tuple[Any, Any]:
     Maya 2025+ runs PySide6 and Maya 2023/2024 run PySide2.  Either binding
     may also be importable without being the one in use (a stray PySide6
     wheel next to Maya 2024), so pick the binding whose application exists.
+    A binding that is already imported is tried first: importing the other
+    one would load a second Qt into Maya.
     """
-    for binding in ("PySide6", "PySide2"):
+    bindings = sorted(("PySide6", "PySide2"), key=lambda name: name + ".QtCore" not in sys.modules)
+    for binding in bindings:
         try:
             if binding == "PySide6":
                 from PySide6.QtCore import QCoreApplication, QTimer  # noqa: PLC0415

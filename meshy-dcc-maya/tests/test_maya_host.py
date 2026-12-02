@@ -206,6 +206,31 @@ def test_importable_pyside6_without_an_app_uses_the_running_pyside2(qt):
     host.detach_tick()
 
 
+def test_an_already_imported_binding_is_tried_before_importing_another(qt, monkeypatch):
+    # Importing PySide6 into a Maya running PySide2 loads a second Qt.
+    from meshy_dcc_maya.host import MayaHost
+
+    app = object()
+    bindings = qt(pyside2_app=app, pyside6=False)
+    imported = []
+
+    class _RecordPySide6Imports:
+        def find_spec(self, name, path=None, target=None):
+            if name.split(".")[0] == "PySide6":
+                imported.append(name)
+            return None
+
+    monkeypatch.delitem(sys.modules, "PySide6")
+    monkeypatch.delitem(sys.modules, "PySide6.QtCore")
+    monkeypatch.setattr(sys, "meta_path", [_RecordPySide6Imports()] + sys.meta_path)
+    host = MayaHost(_Dispatcher())
+    host.attach_tick(MagicMock(return_value=0.5))
+
+    assert imported == []
+    assert bindings["PySide2"].timers[0].parent is app
+    host.detach_tick()
+
+
 def test_attach_tick_without_a_running_qt_application_raises(qt):
     from meshy_dcc_maya.host import MayaHost
 

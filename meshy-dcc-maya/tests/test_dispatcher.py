@@ -469,6 +469,18 @@ class TestMayaStandaloneDispatcher:
         assert result["output"] == threading.main_thread().ident
         assert dispatcher.queue_size() == 0
 
+    def test_main_thread_scene_call_after_shutdown_is_interrupted(self):
+        from meshy_dcc_maya.dispatcher import MayaStandaloneDispatcher
+
+        dispatcher = MayaStandaloneDispatcher()
+        dispatcher.shutdown()
+        executed = []
+        result = dispatcher.submit_callable("scene", lambda: executed.append(True), affinity="main")
+
+        assert result["success"] is False
+        assert result["error"] == "Interrupted"
+        assert executed == []
+
     def test_main_thread_dispatch_callable_does_not_deadlock(self):
         from meshy_dcc_maya.dispatcher import MayaStandaloneDispatcher
 

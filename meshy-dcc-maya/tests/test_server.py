@@ -340,7 +340,7 @@ class TestMayaMcpServerApi:
         assert server._execution_bridge.dispatcher is None
         assert server._maya_dispatcher is None
 
-    def test_default_standalone_dispatcher_detects_mayapy_executable(self, monkeypatch):
+    def test_default_standalone_dispatcher_detects_mayapy_executable(self, monkeypatch, caplog):
         """mayapy may report ``about(batch=True) == False`` after standalone init."""
         srv_mod = _import_server()
         maya_mod = types.ModuleType("maya")
@@ -360,10 +360,13 @@ class TestMayaMcpServerApi:
                 "maya.standalone": standalone_mod,
             },
         ):
-            dispatcher = srv_mod.MayaMcpServer._default_standalone_dispatcher()
+            with caplog.at_level(logging.WARNING, logger=srv_mod.logger.name):
+                dispatcher = srv_mod.MayaMcpServer._default_standalone_dispatcher()
 
         assert dispatcher is not None
         assert type(dispatcher).__name__ == "MayaStandaloneDispatcher"
+        # Nothing pumps this dispatcher for the caller: say how to do it.
+        assert "drain_queue" in caplog.text and "serve_headless" in caplog.text
 
     def test_constructor_installs_ui_dispatcher_for_gui_start_server(self):
         """Direct GUI ``start_server()`` needs a main-thread dispatcher by default."""

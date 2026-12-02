@@ -422,6 +422,11 @@ class MayaMcpServer(DccServerBase):
             from meshy_dcc_maya.dispatcher import MayaStandaloneDispatcher  # noqa: PLC0415
         except Exception:  # noqa: BLE001
             return None
+        logger.warning(
+            "[maya] mayapy: Maya tools run only when the main thread calls "
+            "dispatcher.drain_queue(); use meshy_dcc_maya.headless.serve_headless() "
+            "to serve from the main thread instead."
+        )
         return MayaStandaloneDispatcher()
 
     def attach_dispatcher(self, dispatcher: Any) -> None:
