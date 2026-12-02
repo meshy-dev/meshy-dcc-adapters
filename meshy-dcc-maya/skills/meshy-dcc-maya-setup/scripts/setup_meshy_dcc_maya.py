@@ -113,19 +113,21 @@ def install_package(mayapy: Path, source: str, repo_root: Path, skip_install: bo
 def verify_import(mayapy: Path) -> None:
     code = (
         """\
-from packaging.requirements import Requirement
-from packaging.version import InvalidVersion, Version
-
 import meshy_dcc_core
 import meshy_dcc_maya
+from meshy_dcc_maya._version_contract import InvalidVersion, Version
+from meshy_dcc_maya.install import CORE_VERSION_REQUIREMENT, _core_version_specifier
 
-requirement = Requirement(%r)
+expected = %r
+if CORE_VERSION_REQUIREMENT != expected:
+    raise SystemExit("meshy-dcc-maya requires %%s; this setup expects %%s" %% (CORE_VERSION_REQUIREMENT, expected))
+requirement = _core_version_specifier()
 try:
     core_version = Version(str(meshy_dcc_core.__version__))
 except InvalidVersion as exc:
     raise SystemExit("Invalid meshy-dcc-core version: %%s" %% exc)
-if core_version not in requirement.specifier:
-    raise SystemExit("Unsupported meshy-dcc-core %%s; required %%s" %% (core_version, requirement.specifier))
+if core_version not in requirement:
+    raise SystemExit("Unsupported meshy-dcc-core %%s; required %%s" %% (core_version, requirement))
 print("meshy-dcc-maya", meshy_dcc_maya.__version__)
 print("meshy-dcc-core", core_version)
 """

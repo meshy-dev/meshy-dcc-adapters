@@ -80,6 +80,19 @@ PENDING_DIR_NAME = "pending"
 BOOTSTRAP_LOG_PREFIX = "userSetup"
 SCHEMA_VERSION = 1
 
+#: Bytes a single day's JSONL may reach before it is rotated. Matches core's
+#: ``RotatingFileHandler(maxBytes=..., backupCount=4)`` in
+#: ``meshy_dcc_core.host_errors`` so both logs age out at the same rate.
+#:
+#: One cap for both writers of ``userSetup-<YYYYMMDD>.jsonl``: this module's
+#: ``finished`` / ``hang_detected`` events and ``maya/userSetup.py``'s
+#: ``failed`` records. ``userSetup.py`` uses these values when the adapter
+#: imports and keeps equal literals for when it does not.
+BOOTSTRAP_ERROR_MAX_BYTES = 5 * 1024 * 1024
+#: Number of rotated generations kept alongside the live file (``.1`` .. ``.4``
+#: in core's naming), so the directory is bounded at 5 x 5 MB.
+BOOTSTRAP_ERROR_BACKUP_COUNT = 4
+
 
 def resolve_bootstrap_timeout_secs(environ: Optional[Dict[str, str]] = None) -> Optional[float]:
     """Return the hang threshold in seconds, or ``None`` when disabled.
@@ -137,15 +150,53 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def rotate_bootstrap_log(path: Path, backup_count: Optional[int] = None) -> None:
+    """Rotate ``path`` through ``.1`` .. ``.N``, mirroring core's handler.
+
+    Core uses :class:`logging.handlers.RotatingFileHandler`, which renames
+    ``.i`` to ``.i+1`` from the oldest generation down and then moves the live
+    file to ``.1``. Reproducing that naming keeps the two logs -- core's
+    ``host-errors.log`` and this one -- inspectable with the same habits.
+
+    Rotation only renames and never truncates in place, so an append racing a
+    rotation lands in a rotated generation instead of being lost. That is what
+    lets both writers of the file rotate it without coordinating.
+    """
+    count = BOOTSTRAP_ERROR_BACKUP_COUNT if backup_count is None else backup_count
+    for generation in range(count - 1, 0, -1):
+        source = path.with_name("{}.{}".format(path.name, generation))
+        destination = path.with_name("{}.{}".format(path.name, generation + 1))
+        if not source.exists():
+            continue
+        if destination.exists():
+            destination.unlink()
+        source.replace(destination)
+    first = path.with_name("{}.1".format(path.name))
+    if first.exists():
+        first.unlink()
+    if path.exists():
+        path.replace(first)
+
+
 def _append_record(path: Path, record: Dict[str, Any]) -> None:
+    """Append one record, rotating first when the append would pass the cap.
+
+    ``failed`` records only appear while a bootstrap is broken, but
+    ``finished`` records are appended on every healthy launch. Once nothing
+    fails this is the only writer, so the cap has to be enforced here too.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(record, ensure_ascii=False, sort_keys=True)
+    # Rotate on what the file is about to become, as ``maya/userSetup.py`` does.
+    if path.exists() and path.stat().st_size + len(payload.encode("utf-8")) + 1 > BOOTSTRAP_ERROR_MAX_BYTES:
+        rotate_bootstrap_log(path)
     # ``newline=""``: this file is shared with ``maya/userSetup.py``, which
     # appends the ``failed`` records to the very same
     # ``userSetup-<YYYYMMDD>.jsonl``. Default text mode would rewrite the
     # trailing ``\n`` to CRLF on Windows and leave one file with two line
     # endings -- the exact thing capping the log was meant to make readable.
     with path.open("a", encoding="utf-8", newline="") as stream:
-        stream.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+        stream.write(payload + "\n")
 
 
 def _marker_path(run_id: str, environ: Optional[Dict[str, str]] = None) -> Path:
@@ -274,7 +325,7 @@ def read_pending_markers(
 def _rotated_generations(path: Path) -> List[Path]:
     """Rotated copies of ``path`` (``.1`` .. ``.N``), oldest generation first.
 
-    ``maya/userSetup.py`` caps each day's log and rotates it through numbered
+    Both writers cap each day's log and rotate it through numbered
     generations. Reading only ``*.jsonl`` would make every rotated record
     invisible to this interface, so the generations are folded back in --
     highest number first, which is oldest first.

@@ -234,23 +234,22 @@ def test_single_segment_pep440_core_version_claim_is_rejected() -> None:
         _assert_surface_contract("single-segment-version.md", content, canonical)
 
 
-def test_installer_core_dependency_contract_matches_package_metadata() -> None:
-    from packaging.requirements import Requirement
+def _declared_core_bounds(operator):
+    from meshy_dcc_maya._version_contract import Version
 
+    clauses = CORE_DECLARATION.fullmatch(_core_dependency()).group("spec").split(",")
+    return [Version(clause.strip()[len(operator) :]) for clause in clauses if clause.strip().startswith(operator)]
+
+
+def test_installer_core_dependency_contract_matches_package_metadata() -> None:
     from meshy_dcc_maya import install
 
     assert install.CORE_VERSION_REQUIREMENT == _core_dependency()
-    assert install._core_version_specifier() == Requirement(_core_dependency()).specifier
-
-
+    assert "meshy-dcc-core" + str(install._core_version_specifier()) == _core_dependency()
 
 
 def _declared_core_floor():
-    from packaging.requirements import Requirement
-    from packaging.version import Version
-
-    specifier = Requirement(_core_dependency()).specifier
-    floors = [Version(spec.version) for spec in specifier if spec.operator == ">="]
+    floors = _declared_core_bounds(">=")
     assert floors, "declared Core dependency has no lower bound: %s" % _core_dependency()
     return max(floors)
 
@@ -264,16 +263,14 @@ def test_declared_core_range_spans_at_most_one_core_minor_line() -> None:
     older line reopens the exact failure this contract exists to prevent -- a
     declared range whose lower end is missing capabilities the adapter relies on.
     """
-    from packaging.requirements import Requirement
-    from packaging.version import Version
+    from meshy_dcc_maya._version_contract import Version
 
-    specifier = Requirement(_core_dependency()).specifier
-    ceilings = [Version(spec.version) for spec in specifier if spec.operator == "<"]
+    ceilings = _declared_core_bounds("<")
     assert ceilings, "declared Core dependency has no upper bound: %s" % _core_dependency()
 
     floor = _declared_core_floor()
     ceiling = min(ceilings)
-    limit = Version("%d.%d.0" % (floor.major, floor.minor + 1))
+    limit = Version("%d.%d.0" % (floor.release[0], floor.release[1] + 1))
     assert ceiling <= limit, "declared Core range %s spans more than one minor line (upper bound %s, limit %s)" % (
         _core_dependency(),
         ceiling,

@@ -8,7 +8,7 @@ CPython (python-build-standalone, pinned below) for it::
     module/                        the Maya module (the .mod file points here)
       plug-ins/meshy_dcc_maya_plugin.py
       scripts/userSetup.py         loads the plug-in when Maya starts
-      python/                      this adapter, meshy_dcc_core and packaging
+      python/                      this adapter and meshy_dcc_core
     python/                        CPython for the installer
     bin/meshy-dcc-maya             runs module_install.py with that CPython
                                    (bin/meshy-dcc-maya.cmd on Windows)
@@ -162,7 +162,6 @@ def build(core_wheel: Path, platform: str, output_dir: Path, cache: Path) -> Pat
                 "--no-deps",
                 str(core_wheel),
                 str(ROOT),
-                "packaging==24.2",
             ],
             check=True,
         )

@@ -33,6 +33,10 @@ BOOTSTRAP_ERROR_SCHEMA_VERSION = 1
 #: ``userSetup-<YYYYMMDD>.jsonl``. Rotation therefore only renames and never
 #: truncates in place, so a concurrent append lands in a rotated generation
 #: rather than being lost.
+#:
+#: Both writers rotate the file. The values that apply come from
+#: ``meshy_dcc_maya._bootstrap_watch`` (see :func:`_rotation_policy`); these
+#: equal literals are the fallback for when the adapter cannot be imported.
 BOOTSTRAP_ERROR_MAX_BYTES = 5 * 1024 * 1024
 #: Number of rotated generations kept alongside the live file (``.1`` .. ``.4``
 #: in core's naming), so the directory is bounded at 5 x 5 MB.
@@ -219,6 +223,21 @@ def _package_version(module_name: str) -> Optional[str]:
     return str(version) if version else None
 
 
+def _rotation_policy() -> tuple:
+    """Return ``(max_bytes, rotate)`` for the shared daily JSONL.
+
+    ``_bootstrap_watch`` appends ``finished`` / ``hang_detected`` records to the
+    same file and rotates it too, so both writers use its cap and rotation when
+    the adapter imports. The local copies cover a session where it does not.
+    """
+    watch = _bootstrap_watch()
+    rotate = getattr(watch, "rotate_bootstrap_log", None)
+    max_bytes = getattr(watch, "BOOTSTRAP_ERROR_MAX_BYTES", None)
+    if rotate is None or max_bytes is None:
+        return BOOTSTRAP_ERROR_MAX_BYTES, _rotate_bootstrap_log
+    return max_bytes, rotate
+
+
 def _rotate_bootstrap_log(path: Path) -> None:
     """Rotate ``path`` through ``.1`` .. ``.N``, mirroring core's handler.
 
@@ -281,8 +300,9 @@ def _write_failure_record(stage: str, error_type: str, message: str, formatted: 
         # is: a single large traceback can push a nearly-empty file past the
         # cap in one append.
         pending = len(payload.encode("utf-8")) + 1
-        if log_path.exists() and log_path.stat().st_size + pending > BOOTSTRAP_ERROR_MAX_BYTES:
-            _rotate_bootstrap_log(log_path)
+        max_bytes, rotate = _rotation_policy()
+        if log_path.exists() and log_path.stat().st_size + pending > max_bytes:
+            rotate(log_path)
         # ``newline=""``: on Windows the default text mode rewrites the
         # trailing ``\n`` to ``\r\n``, and a CRLF JSONL is not the line format
         # every downstream reader assumes.

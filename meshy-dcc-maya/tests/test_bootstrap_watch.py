@@ -490,3 +490,117 @@ def test_read_bootstrap_records_includes_rotated_generations(tmp_path) -> None:
     stages = [record["stage"] for record in watch.read_bootstrap_records(tmp_path)]
 
     assert stages == ["oldest", "older", "live"]
+
+
+def _generations(live):
+    """The live log plus every numbered generation that exists, newest first."""
+    paths = [live]
+    generation = 1
+    while live.with_name("{}.{}".format(live.name, generation)).exists():
+        paths.append(live.with_name("{}.{}".format(live.name, generation)))
+        generation += 1
+    return paths
+
+
+def test_watch_appends_rotate_at_the_shared_cap(monkeypatch, tmp_path) -> None:
+    """``finished`` records alone must not grow the daily log without bound.
+
+    They are appended on every healthy launch, and once nothing fails they are
+    the only writer, so the watch side has to rotate on its own. The cap is
+    shrunk so a few hundred real appends cover several generations.
+    """
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setattr(watch, "BOOTSTRAP_ERROR_MAX_BYTES", 2048)
+
+    for seq in range(200):
+        watch.record_bootstrap_finished(None, seq=seq)
+
+    live = watch.bootstrap_log_path()
+    paths = _generations(live)
+    assert len(paths) == watch.BOOTSTRAP_ERROR_BACKUP_COUNT + 1, [path.name for path in paths]
+    for path in paths:
+        assert path.stat().st_size <= 2048, path.name
+        assert b"\r\n" not in path.read_bytes()
+    records = watch.read_bootstrap_records(tmp_path)
+    assert {record["status"] for record in records} == {watch.STATUS_FINISHED}
+    sequence = [record["seq"] for record in records]
+    assert sequence == sorted(sequence), "rotated generations must still read oldest first"
+    assert sequence[-1] == 199
+
+
+def test_watch_rotates_before_a_record_would_overflow(monkeypatch, tmp_path) -> None:
+    """Rotate on the size the file is about to reach, as ``userSetup.py`` does."""
+    _isolate(monkeypatch, tmp_path)
+    live = watch.bootstrap_log_path()
+    live.write_text("x" * (watch.BOOTSTRAP_ERROR_MAX_BYTES - 64) + "\n", encoding="utf-8")
+
+    watch.record_bootstrap_finished(None)
+
+    rotated = live.with_name(live.name + ".1")
+    assert rotated.stat().st_size == watch.BOOTSTRAP_ERROR_MAX_BYTES - 63
+    assert [json.loads(line)["status"] for line in live.read_text(encoding="utf-8").splitlines()] == [
+        watch.STATUS_FINISHED
+    ]
+
+
+def test_hang_reports_rotate_too(monkeypatch, tmp_path) -> None:
+    _isolate(monkeypatch, tmp_path)
+    live = watch.bootstrap_log_path()
+    live.write_text("x" * watch.BOOTSTRAP_ERROR_MAX_BYTES + "\n", encoding="utf-8")
+    _write_marker(tmp_path, "run-hung", age_secs=120.0)
+    monkeypatch.setattr(watch, "_warn", lambda _message: None)
+
+    watch.report_bootstrap_hang()
+
+    assert live.with_name(live.name + ".1").exists()
+    assert live.stat().st_size < watch.BOOTSTRAP_ERROR_MAX_BYTES
+
+
+def test_user_setup_falls_back_to_the_same_rotation_policy(monkeypatch, tmp_path) -> None:
+    """``userSetup.py`` keeps literal copies for when the adapter cannot import; they must match."""
+    _isolate(monkeypatch, tmp_path)
+    module = _exec_user_setup(monkeypatch, _stub_cmds()[0])
+
+    assert module.BOOTSTRAP_ERROR_MAX_BYTES == watch.BOOTSTRAP_ERROR_MAX_BYTES
+    assert module.BOOTSTRAP_ERROR_BACKUP_COUNT == watch.BOOTSTRAP_ERROR_BACKUP_COUNT
+
+
+def test_user_setup_failures_use_the_watch_rotation_policy(monkeypatch, tmp_path) -> None:
+    """Both writers of the shared log rotate it the same way, and both write LF.
+
+    ``failed`` records from ``userSetup.py`` and ``finished`` records from the
+    watch interleave in one file. With the adapter importable, ``userSetup.py``
+    applies the watch's cap, so shrinking that one cap bounds both writers.
+    """
+    _isolate(monkeypatch, tmp_path)
+    cmds_module, _scheduled, _warnings = _stub_cmds()
+    module = _exec_user_setup(monkeypatch, cmds_module)
+    monkeypatch.setattr(watch, "BOOTSTRAP_ERROR_MAX_BYTES", 4096)
+
+    for seq in range(60):
+        module._report_failure("schedule", RuntimeError("failure %d" % seq))
+        watch.record_bootstrap_finished(None, seq=seq)
+
+    paths = _generations(watch.bootstrap_log_path())
+    assert len(paths) == watch.BOOTSTRAP_ERROR_BACKUP_COUNT + 1, [path.name for path in paths]
+    for path in paths:
+        assert path.stat().st_size <= 4096, path.name
+        raw = path.read_bytes()
+        assert b"\r\n" not in raw and raw.endswith(b"\n"), path.name
+    statuses = {record["status"] for record in watch.read_bootstrap_records(tmp_path)}
+    assert statuses == {"failed", watch.STATUS_FINISHED}
+
+
+def test_user_setup_rotates_with_its_own_copy_when_the_adapter_is_missing(monkeypatch, tmp_path) -> None:
+    _isolate(monkeypatch, tmp_path)
+    cmds_module, _scheduled, _warnings = _stub_cmds()
+    module = _exec_user_setup(monkeypatch, cmds_module)
+    monkeypatch.setitem(sys.modules, "meshy_dcc_maya", None)
+    monkeypatch.setattr(module, "BOOTSTRAP_ERROR_MAX_BYTES", 1024)
+
+    for seq in range(20):
+        module._report_failure("schedule", RuntimeError("failure %d" % seq))
+
+    paths = _generations(watch.bootstrap_log_path())
+    assert len(paths) == module.BOOTSTRAP_ERROR_BACKUP_COUNT + 1, [path.name for path in paths]
+    assert all(path.stat().st_size <= 1024 for path in paths)

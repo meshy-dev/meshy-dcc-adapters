@@ -529,6 +529,15 @@ class TestVersionSortKey:
     def test_empty_version_is_a_stable_key(self):
         assert _version_check._version_sort_key("") == _version_check._version_sort_key(None)
 
+    def test_prereleases_rank_below_their_final_release(self):
+        ordered = sorted(
+            ("0.9.30", "0.9.30rc1", "0.9.30.dev2", "0.9.30.post1", "0.9.29"),
+            key=_version_check._version_sort_key,
+            reverse=True,
+        )
+
+        assert ordered == ["0.9.30.post1", "0.9.30", "0.9.30rc1", "0.9.30.dev2", "0.9.29"]
+
 
 class TestDistributionLocation:
     """Both resolution paths must answer at ``.dist-info`` granularity.
