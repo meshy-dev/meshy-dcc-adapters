@@ -893,6 +893,12 @@ def test_delta_ignores_the_shared_filters_so_in_scene_nodes_are_not_removed(monk
     assert filtered["data"]["removed_count"] == 0
     assert filtered["data"]["added_count"] == 0
 
+    # The filters do not narrow the returned snapshot either: it is the scene that was compared.
+    snapped = _query(mode="delta", baseline=snapshot, name_filter="hero", include_snapshot=True)
+    assert snapped["data"]["snapshot_count"] == len(snapshot)
+    assert snapped["data"]["snapshot_scope"]["whole_scene"] is True
+    assert any("which also covers the whole scene" in item for item in snapped["data"]["warnings"])
+
 
 def test_delta_still_sees_real_removals(monkeypatch):
     """The scope fix must not blunt delta: a genuinely removed node is reported."""

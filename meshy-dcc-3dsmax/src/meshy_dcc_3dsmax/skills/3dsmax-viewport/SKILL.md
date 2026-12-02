@@ -71,3 +71,12 @@ they touch it. `capture_multi_view` refuses to switch views at all when the
 host cannot report the view back, because an unverifiable restore is not a
 restore. `set_viewport` defaults to `target=agent` and fails instead of
 silently falling back to the user's viewport.
+
+How `capture_multi_view` puts the view back depends on what it was:
+
+* a camera view gets the same camera back; the tool refuses to start when it
+  cannot read which camera that is
+* a Perspective view gets its type and its view transform back
+* an orthographic or User view gets its type back; 3ds Max cannot write its
+  pan, zoom or orbit, so a change there is named in `data.warnings`
+* from a light, shape or grid view the tool refuses to switch views

@@ -34,32 +34,25 @@ class _Quat:
         self.x, self.y, self.z, self.w = x, y, z, w
 
 
-class _Axis:
-    """The Lathe axis gizmo; a fresh Lathe starts rotated 90 degrees about X."""
+def _default_axis_rotation():
+    """A fresh Lathe axis gizmo starts rotated 90 degrees about X."""
+    return _Quat(math.sqrt(0.5), 0, 0, math.sqrt(0.5))
 
-    def __init__(self, ignore_rotation=False):
+
+class _Axis:
+    def __init__(self):
         self.position = _Point3(0, 0, 0)
         self.scale = _Point3(1, 1, 1)
-        self._rotation = _Quat(math.sqrt(0.5), 0, 0, math.sqrt(0.5))
-        self.ignore_rotation = ignore_rotation
-
-    @property
-    def rotation(self):
-        return self._rotation
-
-    @rotation.setter
-    def rotation(self, value):
-        if not self.ignore_rotation:
-            self._rotation = value
+        self.rotation = _default_axis_rotation()
 
 
 class _Lathe:
-    def __init__(self, ignore_rotation=False) -> None:
+    def __init__(self) -> None:
         self.degrees = 360.0
         self.segs = 16
         self.weldCore = True
         self.flipNormals = False
-        self._axis = _Axis(ignore_rotation)
+        self._axis = _Axis()
 
     @property
     def axis(self):
@@ -93,7 +86,8 @@ class _FakeRuntime:
         max_ops_missing: bool = False,
         max_ops_access_raises: bool = False,
         same_name_survivor: bool = False,
-        tamper_axis: bool = False,
+        misreport_axis: bool = False,
+        misplace_geometry: bool = False,
     ) -> None:
         self.shape = None
         self.same_name_node = _SplineShape(handle=7) if same_name_survivor else None
@@ -105,7 +99,10 @@ class _FakeRuntime:
         self.max_ops_access_raises = max_ops_access_raises
         self._max_ops = None if max_ops_missing else _FakeMaxOps(self)
         self.deleted = []
-        self.tamper_axis = tamper_axis
+        # Each breaks one readback: the axis reads back rotated while the mesh
+        # is right, or the axis reads back right while the mesh is not.
+        self.misreport_axis = misreport_axis
+        self.misplace_geometry = misplace_geometry
 
     @property
     def maxOps(self):  # noqa: N802 - mirrors the native runtime interface owner.
@@ -139,8 +136,9 @@ class _FakeRuntime:
         assert shape is self.shape
         self.updated = True
 
-    def Lathe(self):  # noqa: N802 - mirrors pymxs runtime naming.
-        return _Lathe(self.tamper_axis)
+    @staticmethod
+    def Lathe():  # noqa: N802 - mirrors pymxs runtime naming.
+        return _Lathe()
 
     Quat = staticmethod(_Quat)
 
@@ -156,20 +154,21 @@ class _FakeRuntime:
         for field in ("position", "rotation", "scale"):
             setattr(modifier._axis, field, getattr(value, field))
 
-    @staticmethod
-    def getProperty(modifier, path):  # noqa: N802 - native property getter.
+    def getProperty(self, modifier, path):  # noqa: N802 - native property getter.
         assert path == "axis"
-        return copy.copy(modifier._axis)
+        axis = copy.copy(modifier._axis)
+        if self.misreport_axis:
+            axis.rotation = _default_axis_rotation()
+        return axis
 
-    @staticmethod
-    def nodeGetBoundingBox(shape, matrix):  # noqa: N802 - native geometry surface.
+    def nodeGetBoundingBox(self, shape, matrix):  # noqa: N802 - native geometry surface.
         modifier = shape.modifiers[0]
         vertices = []
         for point in shape.splines[0]:
             for index in range(modifier.segs + 1):
                 angle = math.radians(modifier.degrees * index / modifier.segs)
                 c, s = math.cos(angle), math.sin(angle)
-                if abs(modifier._axis.rotation.w) == 1:
+                if abs(modifier._axis.rotation.w) == 1 and not self.misplace_geometry:
                     # Revolved about Z: the profile height stays on Z.
                     vertices.append((point.x * c, point.x * s, point.z))
                 else:
@@ -245,28 +244,53 @@ def test_lathe_profile_runs_through_executor_and_reads_back_native_state(monkeyp
     }
 
 
-@pytest.mark.parametrize("tamper_axis", [False, True])
-def test_lathe_profile_revolves_xz_radius_height_about_z(monkeypatch, tamper_axis):
-    """The axis matrix is committed whole and verified, with the height on Z."""
-    runtime = _FakeRuntime(tamper_axis=tamper_axis)
-    monkeypatch.setitem(sys.modules, "pymxs", types.SimpleNamespace(runtime=runtime))
+def _lathe_ring(runtime):
     from meshy_dcc_3dsmax._executor import run_skill_script
 
-    result = run_skill_script(
+    return run_skill_script(
         str(SKILL_DIR / "action_lathe_profile.py"),
         {"profile_points": [[112, 0], [220, 0], [220, 34], [112, 34]], "segments": 128},
     )
 
-    if tamper_axis:
-        assert result["success"] is False
-        assert result["data"]["rolled_back"] is True
-        assert runtime.shape is None
-    else:
-        assert result["success"] is True, result
-        lo, hi = runtime.nodeGetBoundingBox(runtime.shape, 1)
-        assert [hi.x - lo.x, hi.y - lo.y, hi.z - lo.z] == pytest.approx([440, 440, 34])
-        assert result["data"]["axis"] == "z"
-        assert result["data"]["bounds"]["size"] == pytest.approx([440, 440, 34])
+
+def test_lathe_profile_revolves_xz_radius_height_about_z(monkeypatch):
+    """The axis matrix is committed whole and verified, with the height on Z."""
+    runtime = _FakeRuntime()
+    monkeypatch.setitem(sys.modules, "pymxs", types.SimpleNamespace(runtime=runtime))
+
+    result = _lathe_ring(runtime)
+
+    assert result["success"] is True, result
+    lo, hi = runtime.nodeGetBoundingBox(runtime.shape, 1)
+    assert [hi.x - lo.x, hi.y - lo.y, hi.z - lo.z] == pytest.approx([440, 440, 34])
+    assert result["data"]["axis"] == "z"
+    assert result["data"]["bounds"]["size"] == pytest.approx([440, 440, 34])
+
+
+def test_lathe_profile_rolls_back_when_the_axis_reads_back_rotated(monkeypatch):
+    """Right-looking bounds do not excuse an axis gizmo that is not the identity."""
+    runtime = _FakeRuntime(misreport_axis=True)
+    monkeypatch.setitem(sys.modules, "pymxs", types.SimpleNamespace(runtime=runtime))
+
+    result = _lathe_ring(runtime)
+
+    assert result["success"] is False
+    assert result["data"]["failure_stage"] == "readback_native_lathe"
+    assert result["data"]["rolled_back"] is True
+    assert runtime.shape is None
+
+
+def test_lathe_profile_rolls_back_when_the_bounds_are_not_revolved_about_z(monkeypatch):
+    """An identity axis readback does not excuse a mesh whose height left Z."""
+    runtime = _FakeRuntime(misplace_geometry=True)
+    monkeypatch.setitem(sys.modules, "pymxs", types.SimpleNamespace(runtime=runtime))
+
+    result = _lathe_ring(runtime)
+
+    assert result["success"] is False
+    assert result["data"]["failure_stage"] == "readback_native_lathe"
+    assert result["data"]["rolled_back"] is True
+    assert runtime.shape is None
 
 
 @pytest.mark.parametrize(

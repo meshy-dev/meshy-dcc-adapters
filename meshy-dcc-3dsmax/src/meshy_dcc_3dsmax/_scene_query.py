@@ -1265,7 +1265,7 @@ def run_scene_query(
         if name_filter or not include_hidden:
             warnings.append(
                 "delta compares the whole scene, so name_filter and include_hidden were not applied to the "
-                "comparison; they only narrow the snapshot returned with include_snapshot"
+                "comparison or to the snapshot returned with include_snapshot, which also covers the whole scene"
             )
         # The mirror of the warning above: there the filters are on this call and
         # cannot narrow it, here they are on the baseline and already did. A

@@ -413,6 +413,10 @@ def rects_match(requested: Mapping[str, int], actual: Mapping[str, int], toleran
 MULTI_VIEWS = ("front", "back", "left", "right", "top", "bottom", "perspective", "orthographic", "iso", "user")
 # Requested view names that 3ds Max reports under another view type.
 VIEW_ALIASES = {"perspective": "persp_user", "orthographic": "iso_user", "iso": "iso_user", "user": "iso_user"}
+PERSPECTIVE_VIEW = "persp_user"
+CAMERA_VIEW = "camera"
+# View types the capture can put back: the standard views, and a camera view by its camera.
+RESTORABLE_VIEWS = frozenset([VIEW_ALIASES.get(view, view) for view in MULTI_VIEWS] + [CAMERA_VIEW])
 VIEW_SETTERS = ("setView", "setType", "setViewType", "setViewportType")
 VIEW_GETTERS = ("getView", "getType", "getViewType", "getViewportType")
 TM_GETTERS = ("getTM", "getViewTM", "getViewTransform", "GetTM")
@@ -463,6 +467,9 @@ def viewport_state(runtime: Any, viewport: Any) -> Dict[str, Any]:
         state["tm_contract"] = name
         state["readable"] = True
         break
+    # A camera view is restored by its camera, so remember which camera it was.
+    if state["view"] is not None and _view_token(state["view"]) == CAMERA_VIEW:
+        state["camera"] = _read_viewport_camera(viewport)
     return state
 
 
@@ -507,6 +514,14 @@ def capture_multi_view(
             "The current view cannot be read back, so it cannot be restored; refusing to switch views",
             probed={"getters": list(VIEW_GETTERS), "transforms": list(TM_GETTERS)},
         )
+    if original["view"] is not None:
+        original_token = _view_token(original["view"])
+        if original_token == CAMERA_VIEW and original.get("camera") is None:
+            return render_error("The current viewport camera cannot be read back; refusing to switch views")
+        if original_token not in RESTORABLE_VIEWS:
+            return render_error(
+                "The current view type {} cannot be restored; refusing to switch views".format(original_token)
+            )
 
     captures: List[Dict[str, Any]] = []
     warnings: List[str] = []
@@ -635,18 +650,28 @@ def restore_viewport_view(
 ) -> Tuple[bool, List[str], Optional[str]]:
     """Restore a snapshotted view and verify the restore by readback.
 
-    Both halves of the snapshot are written back -- the view token, then the
-    transform -- and the restore only counts when reading the viewport back
-    shows the state the caller started from. A host that restores one half but
-    not the other would otherwise leave the user looking through a changed view.
+    A camera view gets its own camera back through ``setCamera``: switching the
+    type to ``#view_camera`` can open a camera picker or pick another camera.
+    Any other view gets its type back first, because switching the type resets
+    the view transform, and then a perspective view gets its transform back.
+    The host only writes the transform of a perspective view, so an
+    orthographic or User view gets its type back but not its pan, zoom or
+    orbit, which is named in the warnings. The restore only counts when
+    reading the viewport back shows the state the caller started from.
     """
     warnings: List[str] = []
-    # Switching the view type resets the view transform, so the type goes first.
-    if state.get("view") is not None:
-        _switched, error = set_viewport_view(runtime, viewport, _view_token(state["view"]))
+    token = _view_token(state["view"]) if state.get("view") is not None else None
+    if token == CAMERA_VIEW:
+        if state.get("camera") is None:
+            return False, warnings, "The original viewport camera is unknown, so the camera view cannot be restored"
+        row = _apply_viewport_camera(runtime, viewport, state["camera"])
+        if row["status"] != SETTING_APPLIED:
+            warnings.append(row.get("error") or "Could not restore the original viewport camera")
+    elif token is not None:
+        _switched, error = set_viewport_view(runtime, viewport, token)
         if error is not None:
             warnings.append(error)
-    if state.get("tm") is not None:
+    if state.get("tm") is not None and token in (None, PERSPECTIVE_VIEW):
         for name in TM_SETTERS:
             func = _safe_getattr(viewport, name)
             if not callable(func):
@@ -663,6 +688,7 @@ def restore_viewport_view(
     if not after.get("readable"):
         return False, warnings, "The active view could not be read back to verify the restore"
     if _state_matches(state, after):
+        warnings.extend(_unrestored_transform_warnings(state, after))
         return True, warnings, None
     return False, warnings, "The active view still reads {!r} after restoring {!r}".format(
         after.get("view") if after.get("view") is not None else after.get("tm"),
@@ -1065,28 +1091,45 @@ def _verify_user_view(
         if not restored:
             return False, warnings, message + "; it could not be restored"
         return True, warnings + [message + "; the original view was restored"], None
-    return True, [], None
+    return True, _unrestored_transform_warnings(before, after), None
 
 
 def _state_matches(before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
     """Report whether the viewport is back where it started.
 
-    Both halves of the snapshot are compared whenever they are available. A
-    view token alone cannot detect a moved camera: orbiting or panning a
-    perspective view leaves the token untouched and only changes the
-    transform, so comparing the token would report "restored" for a viewport
-    that is looking somewhere else. Nothing comparable means not restored.
+    The view type is compared whenever it is available. A view token alone
+    cannot detect a moved perspective view: orbiting or panning leaves the token
+    untouched and only changes the transform, so a perspective view (or a view
+    whose type cannot be read) also compares the transform. A camera view
+    compares the camera it looks through. An orthographic or User view compares
+    only its type, because its transform cannot be written back. Nothing
+    comparable means not restored.
     """
     compared = False
-    if before.get("view") is not None and after.get("view") is not None:
-        if not _view_matches(after["view"], _view_token(before["view"])):
+    token = _view_token(before["view"]) if before.get("view") is not None else None
+    if token is not None and after.get("view") is not None:
+        if not _view_matches(after["view"], token):
             return False
         compared = True
-    if before.get("tm") is not None and after.get("tm") is not None:
+    if token == CAMERA_VIEW:
+        camera = before.get("camera")
+        return compared and camera is not None and _same_camera(after.get("camera"), camera)
+    if token in (None, PERSPECTIVE_VIEW) and before.get("tm") is not None and after.get("tm") is not None:
         if not _tm_matches(after["tm"], before["tm"]):
             return False
         compared = True
     return compared
+
+
+def _unrestored_transform_warnings(before: Mapping[str, Any], after: Mapping[str, Any]) -> List[str]:
+    """Name what an orthographic or User view of the right type could not get back."""
+    token = _view_token(before["view"]) if before.get("view") is not None else None
+    if token in (None, PERSPECTIVE_VIEW, CAMERA_VIEW) or before.get("tm") is None:
+        return []
+    if _tm_matches(after.get("tm"), before["tm"]):
+        return []
+    lost = "pan, zoom and orbit" if token == VIEW_ALIASES["user"] else "pan and zoom"
+    return ["The {} view type was restored, but its {} changed and cannot be written back".format(token, lost)]
 
 
 def viewport_summary(viewport: Any) -> Dict[str, Any]:
