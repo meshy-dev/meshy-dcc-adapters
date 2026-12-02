@@ -214,6 +214,18 @@ class DialogJxaSafetyTests(unittest.TestCase):
                 output = _jxa(_dialogs._JXA_CLICK, [_window(99, owner="OtherApp", layer=layer), _window()], 100, 100, 7)
                 self.assertEqual(output["result"].get("error"), "DIALOG_NOT_FRONTMOST")
                 self.assertEqual(output["result"]["topmost_window_id"], 99)
+                # The app, layer and the covered part of the target; never the title.
+                self.assertEqual(
+                    output["result"]["covering"],
+                    [
+                        {
+                            "window_id": 99,
+                            "owner": "OtherApp",
+                            "layer": layer,
+                            "overlap": {"x": 0, "y": 0, "width": 800, "height": 600},
+                        }
+                    ],
+                )
                 self.assertEqual(output["posted"], [])
 
     def test_transparent_window_does_not_block_visible_target(self):
@@ -265,8 +277,34 @@ class DialogJxaSafetyTests(unittest.TestCase):
                 click = _jxa(_dialogs._JXA_CLICK, windows, x, 220, 7)
                 self.assertTrue(click["result"]["ok"])
         covered = _jxa(_dialogs._JXA_COVERED, windows, 7, 100, 100, 260, 143)
-        self.assertEqual(covered["result"], {"found": True, "covering": [99]})
+        overlap = {"x": 100, "y": 110, "width": 260, "height": 40}
+        self.assertEqual(
+            covered["result"],
+            {"found": True, "covering": [{"window_id": 99, "owner": "OtherApp", "layer": 3, "overlap": overlap}]},
+        )
         self.assertEqual(covered["posted"], [])
+
+    def test_cover_check_names_an_invisible_full_screen_overlay(self):
+        # A screenshot tool can keep a full-screen window at layer 24 in front of
+        # every app; the refusal must name it so the user can close it.
+        cover = _window(117226, owner="Screenshot", layer=24)
+        cover["kCGWindowName"] = "private title"
+        cover["kCGWindowBounds"] = {"X": 0, "Y": 0, "Width": 1800, "Height": 1169}
+        alert = _window(7)
+        alert["kCGWindowBounds"] = {"X": 770, "Y": 480, "Width": 260, "Height": 143}
+        covered = _jxa(_dialogs._JXA_COVERED, [cover, alert], 7, 770, 480, 260, 143)
+        self.assertEqual(
+            covered["result"]["covering"],
+            [
+                {
+                    "window_id": 117226,
+                    "owner": "Screenshot",
+                    "layer": 24,
+                    "overlap": {"x": 770, "y": 480, "width": 260, "height": 143},
+                }
+            ],
+        )
+        self.assertNotIn("private title", json.dumps(covered["result"]))
 
     def test_cover_check_ignores_clear_windows_behind_or_beside_the_box(self):
         cases = {
@@ -551,13 +589,29 @@ class MacOSBackendGuardTests(unittest.TestCase):
     def test_a_covered_message_box_is_refused_before_capture(self):
         # What OCR would read with the warning hidden: a plain question.
         self.ocr = _alert_ocr("Are you sure you want to continue?", ("OK", "Cancel"))
-        for covered in ({"found": True, "covering": [99]}, {"found": False, "covering": []}):
+        screenshot = {
+            "window_id": 117226,
+            "owner": "Screenshot",
+            "layer": 24,
+            "overlap": {"x": 734, "y": 234, "width": 260, "height": 223},
+        }
+        for covered in ({"found": True, "covering": [screenshot]}, {"found": False, "covering": []}):
             with self.subTest(covered=covered):
                 self.covered = covered
                 self.jxa_calls.clear()
                 with self.assertRaises(_dialogs.DialogError) as raised:
                     self.click("OK")
                 self.assertEqual(raised.exception.code, "DIALOG_NOT_FRONTMOST")
+                self.assertEqual(
+                    raised.exception.context["covering_windows"], covered["covering"] if covered["found"] else []
+                )
+                if covered["found"]:
+                    self.assertIn(
+                        "a window of Screenshot (layer 24) over x=734, y=234, 260x223 pt", raised.exception.message
+                    )
+                    self.assertIn("Close Screenshot", raised.exception.prompt)
+                else:
+                    self.assertIn("not on screen", raised.exception.message)
                 self.assertEqual(self.commands, [])
                 self.assertEqual(self.calls("ocr"), [])
                 self.assertEqual(self.calls("click"), [])
@@ -566,6 +620,33 @@ class MacOSBackendGuardTests(unittest.TestCase):
                     _dialogs.get_active_dialog(_Bridge("blocked"), backend=self.backend, output_dir=self.tmp.name)
                 self.assertEqual(raised.exception.code, "DIALOG_NOT_FRONTMOST")
                 self.assertEqual(self.commands, [])
+
+    def test_a_covered_click_point_names_the_covering_app(self):
+        self.ocr = _alert_ocr("Remesh finished. Keep the new mesh?", ("OK", "Cancel"))
+        self.covered = {"found": True, "covering": []}
+        cover = {
+            "window_id": 55,
+            "owner": "Recorder",
+            "layer": 25,
+            "overlap": {"x": 734, "y": 400, "width": 260, "height": 57},
+        }
+        original = self.backend._jxa.side_effect
+
+        def click_refused(source, *args):
+            result = original(source, *args)
+            if source is _dialogs._JXA_CLICK:
+                return {"ok": False, "error": "DIALOG_NOT_FRONTMOST", "topmost_window_id": 55, "covering": [cover]}
+            return result
+
+        self.backend._jxa.side_effect = click_refused
+        with self.assertRaises(_dialogs.DialogError) as raised:
+            self.click("OK")
+        self.assertEqual(raised.exception.code, "DIALOG_NOT_FRONTMOST")
+        self.assertIn("a window of Recorder (layer 25)", raised.exception.message)
+        self.assertIn("Close Recorder", raised.exception.prompt)
+        self.assertEqual(raised.exception.context["covering_windows"], [cover])
+        self.assertEqual(raised.exception.context["topmost_window_id"], 55)
+        self.assertIs(raised.exception.context["click_sent"], False)
 
     def test_a_second_message_box_after_the_click_is_not_reported_as_recovery(self):
         self.ocr = _alert_ocr("Remesh finished. Keep the new mesh?", ("OK", "Cancel"))

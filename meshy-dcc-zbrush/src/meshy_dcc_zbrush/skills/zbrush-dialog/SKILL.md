@@ -47,6 +47,12 @@ these tools never send work to ZBrush. They run in the sidecar process:
   (`message_ok_cancel` and friends) open in a small separate window; the tool
   reads those too, from screen pixels, so it refuses one that another window
   covers even in part (`DIALOG_NOT_FRONTMOST`).
+- A system or third-party overlay that stays in front of every app, such as a
+  screenshot or screen-recording tool, often with a window the user cannot
+  see, makes reading and clicking a dialog under it fail with
+  `DIALOG_NOT_FRONTMOST`. The error names the app, its window layer and the
+  covered rectangle (`covering_windows`, never the window title). Ask the user
+  to close that app, then retry.
 - If a click closes the dialog but ZBrush still does not answer
   (`dialog_closed: true`, `zbrush_answers: false`), another dialog may have
   opened: call `get_active_dialog` again before anything else.
@@ -115,7 +121,7 @@ The click is refused, and nothing is clicked, when:
   does (`AMBIGUOUS_BUTTON`), or no dialog text is visible
   (`DIALOG_TEXT_NOT_FOUND`);
 - another window covers the button, or any part of a message box
-  (`DIALOG_NOT_FRONTMOST`);
+  (`DIALOG_NOT_FRONTMOST`, with the covering app in `covering_windows`);
 - `process_id` names a ZBrush other than the one this sidecar serves
   (`PROCESS_ID_MISMATCH`);
 - the Mac is locked (`SCREEN_LOCKED`), or the capture does not have the

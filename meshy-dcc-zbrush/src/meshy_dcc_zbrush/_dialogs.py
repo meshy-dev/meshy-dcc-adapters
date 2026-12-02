@@ -839,7 +839,27 @@ function run(argv) {
 }
 """
 
-_JXA_COVERED = """
+# Who covers a dialog: the owning app, the window layer and the overlapped part
+# of the rectangle r, so the user can find the window. Never the window title.
+_JXA_COVER_INFO = """
+function coverInfo(item, r) {
+  var b = item.objectForKey('kCGWindowBounds');
+  var x = ObjC.unwrap(b.objectForKey('X')), y = ObjC.unwrap(b.objectForKey('Y'));
+  var right = Math.min(x + ObjC.unwrap(b.objectForKey('Width')), r.x + r.w);
+  var bottom = Math.min(y + ObjC.unwrap(b.objectForKey('Height')), r.y + r.h);
+  var left = Math.max(x, r.x), top = Math.max(y, r.y);
+  return {
+    window_id: ObjC.unwrap(item.objectForKey('kCGWindowNumber')),
+    owner: ObjC.unwrap(item.objectForKey('kCGWindowOwnerName')) || '',
+    layer: ObjC.unwrap(item.objectForKey('kCGWindowLayer')),
+    overlap: {x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top)}
+  };
+}
+"""
+
+_JXA_COVERED = (
+    _JXA_COVER_INFO
+    + """
 ObjC.import('CoreGraphics');
 function run(argv) {
   var target = parseInt(argv[0], 10);
@@ -855,11 +875,12 @@ function run(argv) {
     var b = item.objectForKey('kCGWindowBounds');
     var x = ObjC.unwrap(b.objectForKey('X')), y = ObjC.unwrap(b.objectForKey('Y'));
     var w = ObjC.unwrap(b.objectForKey('Width')), h = ObjC.unwrap(b.objectForKey('Height'));
-    if (x < r.x + r.w && r.x < x + w && y < r.y + r.h && r.y < y + h) covering.push(id);
+    if (x < r.x + r.w && r.x < x + w && y < r.y + r.h && r.y < y + h) covering.push(coverInfo(item, r));
   }
   return JSON.stringify({found: false, covering: covering});
 }
 """
+)
 
 _JXA_OCR = """
 ObjC.import('Foundation');
@@ -887,11 +908,12 @@ function run(argv) {
 }
 """
 
-_JXA_CLICK = """
+_JXA_CLICK = (
+    _JXA_COVER_INFO
+    + """
 ObjC.import('ApplicationServices');
 ObjC.import('CoreGraphics');
-function topmostAt(point) {
-  var list = ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, $.kCGNullWindowID));
+function topmostAt(list, point) {
   for (var w = 0; w < list.count; w++) {
     var item = list.objectAtIndex(w);
     if (ObjC.unwrap(item.objectForKey('kCGWindowAlpha')) === 0) continue;
@@ -899,17 +921,34 @@ function topmostAt(point) {
     var x = ObjC.unwrap(b.objectForKey('X')), y = ObjC.unwrap(b.objectForKey('Y'));
     if (point.x >= x && point.x <= x + ObjC.unwrap(b.objectForKey('Width')) &&
         point.y >= y && point.y <= y + ObjC.unwrap(b.objectForKey('Height'))) {
-      return ObjC.unwrap(item.objectForKey('kCGWindowNumber'));
+      return item;
     }
   }
-  return 0;
+  return null;
+}
+function rectOf(list, windowId) {
+  for (var w = 0; w < list.count; w++) {
+    var item = list.objectAtIndex(w);
+    if (ObjC.unwrap(item.objectForKey('kCGWindowNumber')) !== windowId) continue;
+    var b = item.objectForKey('kCGWindowBounds');
+    return {x: ObjC.unwrap(b.objectForKey('X')), y: ObjC.unwrap(b.objectForKey('Y')),
+            w: ObjC.unwrap(b.objectForKey('Width')), h: ObjC.unwrap(b.objectForKey('Height'))};
+  }
+  return null;
 }
 function run(argv) {
   if (!$.AXIsProcessTrusted()) return JSON.stringify({ok: false, error: 'ACCESSIBILITY_PERMISSION_REQUIRED'});
   var point = {x: parseFloat(argv[0]), y: parseFloat(argv[1])};
   var expected = parseInt(argv[2], 10);
-  var hit = topmostAt(point);
-  if (hit !== expected) return JSON.stringify({ok: false, error: 'DIALOG_NOT_FRONTMOST', topmost_window_id: hit});
+  var list = ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, $.kCGNullWindowID));
+  var top = topmostAt(list, point);
+  var hit = top ? ObjC.unwrap(top.objectForKey('kCGWindowNumber')) : 0;
+  if (hit !== expected) {
+    // Report the covered part of the target window, or the click point when it is not on screen.
+    var r = rectOf(list, expected) || {x: point.x, y: point.y, w: 0, h: 0};
+    return JSON.stringify({ok: false, error: 'DIALOG_NOT_FRONTMOST', topmost_window_id: hit,
+                           covering: top ? [coverInfo(top, r)] : []});
+  }
   var cursor = $.CGEventGetLocation($.CGEventCreate(null));
   [$.kCGEventMouseMoved, $.kCGEventLeftMouseDown, $.kCGEventLeftMouseUp].forEach(function (type) {
     $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, type, point, $.kCGMouseButtonLeft));
@@ -920,6 +959,43 @@ function run(argv) {
   return JSON.stringify({ok: true});
 }
 """
+)
+
+
+def _covered_error(
+    covering: List[Dict[str, Any]], what: str, absent: str = "is not the top window", **context: Any
+) -> DialogError:
+    """Refuse a covered dialog, naming each covering window's app, layer and overlap (never its title)."""
+    if not covering:
+        return DialogError(
+            "DIALOG_NOT_FRONTMOST",
+            f"{what} {absent}",
+            prompt="Nothing was clicked. Bring ZBrush to the current Space with nothing over the dialog, then retry.",
+            covering_windows=[],
+            **context,
+        )
+    parts = []
+    for item in covering:
+        box = item.get("overlap") or {}
+        try:
+            where = " over x={:g}, y={:g}, {:g}x{:g} pt".format(
+                *(float(box[key]) for key in ("x", "y", "width", "height"))
+            )
+        except (KeyError, TypeError, ValueError):
+            where = ""
+        parts.append(f"a window of {item.get('owner') or 'an unnamed app'} (layer {item.get('layer')}){where}")
+    owners = list(dict.fromkeys(str(item.get("owner") or "the unnamed app") for item in covering))
+    windows = "its window" if len(covering) == 1 else "those windows"
+    return DialogError(
+        "DIALOG_NOT_FRONTMOST",
+        f"{what} is covered by " + "; ".join(parts),
+        prompt=(
+            f"Nothing was clicked. Close {' and '.join(owners)}, or move {windows} off the dialog, then retry. "
+            "Screenshot and screen-recording tools can keep an invisible window in front of every app."
+        ),
+        covering_windows=covering,
+        **context,
+    )
 
 
 def _png_size(path: str) -> Optional[tuple]:
@@ -1073,14 +1149,11 @@ class MacOSDialogBackend:
         """
         bounds = [float(window[key]) for key in ("x", "y", "width", "height")]
         info = self._jxa(_JXA_COVERED, int(window["window_id"]), *bounds)
+        if not info.get("found"):
+            raise _covered_error([], "The ZBrush message box", "is not on screen, so its text cannot be read")
         covering = list(info.get("covering") or [])
-        if covering or not info.get("found"):
-            raise DialogError(
-                "DIALOG_NOT_FRONTMOST",
-                "Another window covers part of the ZBrush message box, so its text cannot be read in full",
-                prompt="Nothing was clicked. Move the covering window away from the message box, then retry.",
-                covering_window_ids=covering,
-            )
+        if covering:
+            raise _covered_error(covering, "The ZBrush message box")
 
     def _screencapture(self, window: Dict[str, Any], output_path: str) -> None:
         if window.get("kind") == _DIALOG_WINDOW:
@@ -1114,9 +1187,15 @@ class MacOSDialogBackend:
             result = self._jxa(_JXA_CLICK, x, y, int(window["window_id"]))
         if not result.get("ok"):
             code = str(result.get("error") or "CLICK_FAILED")
+            if code == "DIALOG_NOT_FRONTMOST":
+                raise _covered_error(
+                    list(result.get("covering") or []),
+                    "The ZBrush dialog",
+                    "is not the top window at the click point",
+                    topmost_window_id=result.get("topmost_window_id"),
+                )
             prompts = {
                 "ACCESSIBILITY_PERMISSION_REQUIRED": "Grant Accessibility to the app that runs the sidecar, then retry.",
-                "DIALOG_NOT_FRONTMOST": "Another window covers the dialog; nothing was clicked. Retry when it is visible.",
             }
             raise DialogError(
                 code,
