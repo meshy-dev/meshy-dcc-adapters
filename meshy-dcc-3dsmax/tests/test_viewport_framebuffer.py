@@ -60,6 +60,16 @@ class _Camera:
         self.handle = handle
 
 
+class _MaxName:
+    """A pymxs Name value, the type 3ds Max takes and reports for view types."""
+
+    def __init__(self, value: str) -> None:
+        self.value = value
+
+    def __str__(self) -> str:
+        return "#" + self.value
+
+
 class _Viewport:
     """Active viewport double: a readable view plus verified option writes."""
 
@@ -79,6 +89,11 @@ class _Viewport:
         return self.view
 
     def setType(self, view):  # noqa: N802 - mirrors pymxs naming.
+        # pymxs takes the view type as a MAXScript Name, never a Python string.
+        assert isinstance(view, _MaxName)
+        assert view.value.startswith("view_")
+        view = view.value[len("view_") :]
+        view = {"persp_user": "perspective", "iso_user": "iso"}.get(view, view)
         self.switches.append(view)
         if view == "iso":
             # Host accepted the call but did not move: must be reported.
@@ -124,6 +139,8 @@ def _renderer(rect: Any = None, *, name: str = "VRayRenderer", ipr_running: Any 
 
 
 class _Runtime:
+    Name = _MaxName
+
     def __init__(self, *, renderer: Any = None, rect: Any = None) -> None:
         self.renderer = renderer if renderer is not None else _renderer(rect)
         self.renderers = types.SimpleNamespace(current=self.renderer)
@@ -180,6 +197,8 @@ class _Runtime:
         return None
 
     def isProperty(self, node, attribute):  # noqa: N802 - mirrors pymxs naming.
+        if isinstance(attribute, _MaxName):
+            attribute = attribute.value
         return hasattr(node, attribute)
 
 
@@ -481,6 +500,29 @@ def test_agent_viewport_reports_a_host_that_moves_the_user_view(monkeypatch):
     assert result["data"]["user_view_intact"] is True
     assert runtime.viewport.view == "perspective"
     assert any("changed the active view" in warning for warning in result["data"]["warnings"])
+
+
+def test_agent_viewport_names_a_panned_orthographic_view_without_claiming_a_restore(monkeypatch):
+    """A host that only pans the user's orthographic view leaves its type alone: nothing is restored."""
+    runtime = _install_fake_pymxs(monkeypatch, _Runtime(rect=(0, 0, 640, 480)))
+    runtime.viewport = viewport = _NativeViewport("top")
+    runtime.enable_agent_viewport_factory()
+    create = runtime.createExtendedViewport
+
+    def panning_factory(name=None):
+        viewport.tm = _Matrix([(1, 0, 0), (0, 1, 0), (0, 0, 1), (5, 5, 0)])
+        return create(name)
+
+    runtime.createExtendedViewport = panning_factory
+
+    result = _load_action("action_agent_viewport.py").main(action="ensure")
+
+    assert result["success"] is True, result
+    assert result["data"]["user_view_intact"] is True
+    assert viewport.switches == []
+    warnings = result["data"]["warnings"]
+    assert any("changed the pan and zoom of the user's top view" in warning for warning in warnings)
+    assert not any("was restored" in warning for warning in warnings)
 
 
 def test_agent_viewport_fails_when_the_moved_view_cannot_be_restored(monkeypatch):
@@ -1071,6 +1113,288 @@ def test_capture_multi_view_restores_both_the_view_and_the_transform(monkeypatch
     assert result["data"]["view_restored"] is True
     assert runtime.viewport.view == "perspective"
     assert runtime.viewport.tm is original_tm
+
+
+NATIVE_VIEW_TYPES = {
+    "front": "front",
+    "back": "back",
+    "left": "left",
+    "right": "right",
+    "top": "top",
+    "bottom": "bottom",
+    "perspective": "persp_user",
+    "orthographic": "iso_user",
+    "iso": "iso_user",
+    "user": "iso_user",
+}
+
+
+class _NativeViewport(_Viewport):
+    """A viewport that, like 3ds Max, only speaks native ``#view_*`` names.
+
+    Switching the view type resets the view transform, as the host does.
+    ``setTM`` only operates on the views in ``tm_views`` (by default a
+    perspective view, as documented), ``getCamera`` reports a camera only for
+    a camera view, and ``setType #view_camera`` is refused:
+    the host would ask the user to pick a camera. Like the host, it has no
+    ``camera`` property: the camera is reached only through those two calls.
+    """
+
+    def __init__(
+        self, original: str = "persp_user", camera: Any = None, tm_views: Any = ("#view_persp_user",)
+    ) -> None:
+        super().__init__(_MaxName("view_" + original))
+        del self.camera
+        self.current_camera = camera
+        self.original_tm = self.tm
+        self.tm_writes: list = []
+        self.tm_views = tm_views
+
+    def setType(self, view):  # noqa: N802 - mirrors pymxs naming.
+        assert isinstance(view, _MaxName), "setType takes a MAXScript Name, not {!r}".format(view)
+        assert view.value in {"view_" + native for native in NATIVE_VIEW_TYPES.values()}
+        self.switches.append(view.value)
+        self.view = view
+        self.current_camera = None
+        self.tm = _Matrix([(1, 0, 0), (0, 1, 0), (0, 0, 1), (10, 20, 30)])
+
+    def setTM(self, matrix):  # noqa: N802 - mirrors pymxs naming.
+        self.tm_writes.append(str(self.view))
+        if str(self.view) not in self.tm_views:
+            return False
+        self.tm = matrix
+        return True
+
+    def getCamera(self):  # noqa: N802 - mirrors pymxs naming.
+        return self.current_camera if str(self.view) == "#view_camera" else None
+
+    def setCamera(self, camera):  # noqa: N802 - mirrors pymxs naming.
+        self.switches.append("camera:" + camera.name)
+        self.view = _MaxName("view_camera")
+        self.current_camera = camera
+        self.tm = self.original_tm
+
+
+@pytest.mark.parametrize("requested,native", sorted(NATIVE_VIEW_TYPES.items()))
+def test_view_aliases_resolve_to_native_view_types(requested, native):
+    assert viewport_utils._view_token(requested) == native
+    assert viewport_utils._view_matches(_MaxName("view_" + native), requested)
+
+
+def test_set_viewport_view_passes_a_maxscript_name_to_set_type():
+    """A Python string is not a view type to pymxs; the switch must send a Name."""
+    received = []
+    viewport = types.SimpleNamespace(setType=received.append, getType=lambda: received[-1] if received else None)
+
+    switched, error = viewport_utils.set_viewport_view(_Runtime(), viewport, "perspective")
+
+    assert (switched, error) == (True, None)
+    assert len(received) == 1
+    assert isinstance(received[0], _MaxName)
+    assert received[0].value == "view_persp_user"
+
+
+@pytest.mark.parametrize("requested,native", sorted(NATIVE_VIEW_TYPES.items()))
+def test_multi_view_switches_with_native_view_types_and_restores(monkeypatch, tmp_path, requested, native):
+    runtime = _install_fake_pymxs(monkeypatch, _Runtime())
+    runtime.viewport = viewport = _NativeViewport()
+
+    result = _load_action("action_capture_multi_view.py").main(str(tmp_path), views=[requested], composite=False)
+
+    assert result["success"] is True, result
+    assert result["data"]["captures"][0]["view"] == requested
+    assert viewport.switches == ["view_" + native, "view_persp_user"]
+    assert result["data"]["view_restored"] is True
+    assert str(viewport.view) == "#view_persp_user"
+    assert viewport.tm is viewport.original_tm
+
+
+def test_view_restore_sets_the_view_type_before_the_transform():
+    """Switching the view type resets the transform, so the transform is written last."""
+    runtime = _Runtime()
+    viewport = _NativeViewport()
+    original = viewport_utils.viewport_state(runtime, viewport)
+    assert viewport_utils.set_viewport_view(runtime, viewport, "top") == (True, None)
+    assert viewport.tm is not viewport.original_tm
+
+    restored, _warnings, error = viewport_utils.restore_viewport_view(runtime, viewport, original)
+
+    assert (restored, error) == (True, None)
+    assert viewport.switches == ["view_top", "view_persp_user"]
+    assert str(viewport.view) == "#view_persp_user"
+    assert viewport.tm is viewport.original_tm
+
+
+def test_multi_view_restores_a_camera_view_with_its_own_camera(monkeypatch, tmp_path):
+    """The user's camera is put back with setCamera, never with setType #view_camera."""
+    runtime = _install_fake_pymxs(monkeypatch, _Runtime())
+    user_camera = _Camera("shot_cam", 77)
+    runtime.cameras.append(user_camera)
+    runtime.viewport = viewport = _NativeViewport("camera", camera=user_camera)
+
+    result = _load_action("action_capture_multi_view.py").main(str(tmp_path), views=["top"], composite=False)
+
+    assert result["success"] is True, result
+    assert result["data"]["view_restored"] is True
+    assert viewport.switches == ["view_top", "camera:shot_cam"]
+    assert "view_camera" not in viewport.switches
+    assert viewport.current_camera is user_camera
+    assert str(viewport.view) == "#view_camera"
+    assert viewport.tm_writes == []
+
+
+def test_multi_view_reports_a_camera_view_restored_through_another_camera(monkeypatch, tmp_path):
+    """A camera view that comes back through a different camera is not the user's view."""
+    runtime = _install_fake_pymxs(monkeypatch, _Runtime())
+    user_camera = _Camera("shot_cam", 77)
+    other_camera = _Camera("other_cam", 78)
+    runtime.viewport = viewport = _NativeViewport("camera", camera=user_camera)
+    viewport.setCamera = lambda camera: _NativeViewport.setCamera(viewport, other_camera)
+
+    result = _load_action("action_capture_multi_view.py").main(str(tmp_path), views=["top"], composite=False)
+
+    assert result["success"] is False
+    assert result["data"]["view_restored"] is False
+    assert viewport.current_camera is other_camera
+
+
+def test_multi_view_refuses_a_camera_view_whose_camera_cannot_be_read(monkeypatch, tmp_path):
+    runtime = _install_fake_pymxs(monkeypatch, _Runtime())
+    runtime.viewport = viewport = _NativeViewport("camera", camera=None)
+
+    result = _load_action("action_capture_multi_view.py").main(str(tmp_path), views=["top"], composite=False)
+
+    assert result["success"] is False
+    assert "camera" in result["message"]
+    assert viewport.switches == []
+
+
+@pytest.mark.parametrize("original", ["front", "top"])
+def test_multi_view_restores_an_orthographic_view_by_type_only(monkeypatch, tmp_path, original):
+    """An orthographic view has no transform to write, so it gets its type back."""
+    runtime = _install_fake_pymxs(monkeypatch, _Runtime())
+    runtime.viewport = viewport = _NativeViewport(original)
+
+    result = _load_action("action_capture_multi_view.py").main(str(tmp_path), views=["left"], composite=False)
+
+    assert result["success"] is True, result
+    assert result["data"]["view_restored"] is True
+    assert viewport.switches == ["view_left", "view_" + original]
+    assert str(viewport.view) == "#view_" + original
+    assert viewport.tm_writes == []
+    # Pan and zoom of an orthographic view have no restore contract: say so.
+    assert any("pan and zoom changed and could not be written back" in w for w in result["data"]["warnings"])
+
+
+@pytest.mark.parametrize("set_tm", ["takes", "refuses", "raises"])
+def test_multi_view_writes_a_user_view_transform_back_and_checks_the_readback(monkeypatch, tmp_path, set_tm):
+    """The documentation is unclear on setTM for a User view, so it is tried and the readback decides."""
+    runtime = _install_fake_pymxs(monkeypatch, _Runtime())
+    tm_views = ("#view_persp_user", "#view_iso_user") if set_tm == "takes" else ("#view_persp_user",)
+    runtime.viewport = viewport = _NativeViewport("iso_user", tm_views=tm_views)
+    if set_tm == "raises":
+        viewport.setTM = lambda matrix: viewport.tm_writes.append(str(viewport.view)) or _raise_busy()
+
+    result = _load_action("action_capture_multi_view.py").main(str(tmp_path), views=["front"], composite=False)
+
+    assert result["success"] is True, result
+    assert result["data"]["view_restored"] is True
+    assert viewport.switches == ["view_front", "view_iso_user"]
+    assert viewport.tm_writes == ["#view_iso_user"]
+    warnings = result["data"]["warnings"]
+    lost = [warning for warning in warnings if "pan, zoom and orbit changed" in warning]
+    if set_tm == "takes":
+        assert viewport.tm is viewport.original_tm
+        assert lost == []
+    else:
+        assert len(lost) == 1
+    # A refused or failing write is reported once, through the readback, not as a setter error.
+    assert not any("setTM failed" in warning for warning in warnings)
+
+
+@pytest.mark.parametrize("get_type", [lambda: None, _raise_busy], ids=["undefined", "raises"])
+def test_multi_view_refuses_a_viewport_whose_view_type_cannot_be_read(monkeypatch, tmp_path, get_type):
+    """An extended viewport (Track View, Schematic View) reports no view type and could not be put back."""
+    runtime = _install_fake_pymxs(monkeypatch, _Runtime())
+    runtime.viewport = viewport = _NativeViewport("persp_user")
+    viewport.getType = get_type
+
+    result = _load_action("action_capture_multi_view.py").main(str(tmp_path), views=["front"], composite=False)
+
+    assert result["success"] is False
+    assert "view type cannot be read" in result["message"]
+    assert viewport.switches == []
+    assert viewport.tm_writes == []
+
+
+def test_multi_view_restores_a_perspective_view_type_and_transform(monkeypatch, tmp_path):
+    runtime = _install_fake_pymxs(monkeypatch, _Runtime())
+    runtime.viewport = viewport = _NativeViewport("persp_user")
+
+    result = _load_action("action_capture_multi_view.py").main(str(tmp_path), views=["front"], composite=False)
+
+    assert result["success"] is True, result
+    assert result["data"]["view_restored"] is True
+    assert viewport.switches == ["view_front", "view_persp_user"]
+    assert viewport.tm_writes == ["#view_persp_user"]
+    assert viewport.tm is viewport.original_tm
+    assert not any("could not be written back" in warning for warning in result["data"]["warnings"])
+
+
+@pytest.mark.parametrize("original", ["spot", "shape", "grid", "none"])
+def test_multi_view_refuses_an_original_view_it_cannot_restore(monkeypatch, tmp_path, original):
+    runtime = _install_fake_pymxs(monkeypatch, _Runtime())
+    runtime.viewport = viewport = _NativeViewport(original)
+
+    result = _load_action("action_capture_multi_view.py").main(str(tmp_path), views=["top"], composite=False)
+
+    assert result["success"] is False
+    assert viewport.switches == []
+
+
+def test_viewport_state_settles_lazy_camera_state_before_reading():
+    """3ds Max updates the view transform lazily; the snapshot reads it after a redraw."""
+    runtime = _Runtime()
+    settled = _Matrix([(1, 0, 0), (0, 1, 0), (0, 0, 1), (5, 6, 7)])
+    calls = []
+
+    def redraw():
+        calls.append("redraw")
+        runtime.viewport.tm = settled
+
+    runtime.completeRedraw = redraw
+
+    state = viewport_utils.viewport_state(runtime, runtime.viewport)
+
+    assert calls == ["redraw"]
+    assert state["readable"] is True
+    assert state["tm"] is settled
+
+
+def test_capture_multi_view_refuses_to_switch_when_the_redraw_fails(monkeypatch, tmp_path):
+    """An unsettled view is not a snapshot the tool can restore."""
+    runtime = _install_fake_pymxs(monkeypatch, _Runtime(rect=(0, 0, 640, 480)))
+    runtime.completeRedraw = _raise_busy
+
+    result = _load_action("action_capture_multi_view.py").main(str(tmp_path), views=["front"], composite=False)
+
+    assert result["success"] is False
+    assert "redraw failed" in result["message"]
+    assert runtime.viewport.switches == []
+    assert not (tmp_path / "view_front.png").exists()
+
+
+def test_agent_viewport_refuses_a_failed_redraw_before_creating():
+    runtime = _Runtime()
+    runtime.enable_agent_viewport_factory(move_user_view=True)
+    runtime.completeRedraw = _raise_busy
+
+    result = viewport_utils.ensure_agent_viewport(runtime)
+
+    assert result["success"] is False
+    assert "redraw" in result["message"]
+    assert runtime.agent_viewports == {}
+    assert runtime.viewport.view == "perspective"
 
 
 def test_vray_ipr_maps_host_state_tokens(monkeypatch):

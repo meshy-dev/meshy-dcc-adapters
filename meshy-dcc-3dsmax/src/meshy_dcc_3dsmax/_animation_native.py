@@ -34,23 +34,30 @@ def native_curve(
         top_count = int(get_count(top) or 0)
     except Exception:  # noqa: BLE001
         top_count = 0
-    if top_count > 0:
-        controllers.append((None, top))
-    else:
-        get_names = getattr(runtime, "getPropNames", None)
-        if callable(get_names):
+    # A compound controller (Position_XYZ, Euler_XYZ, ScaleXYZ) reports a key count
+    # of its own, but only its X/Y/Z component controllers carry readable values.
+    # Only sub-controllers named after an axis count as components: a keyed Ease
+    # or Multiplier curve is also a sub-controller, and it must not stand in for
+    # the controller's own keys.
+    get_names = getattr(runtime, "getPropNames", None)
+    if callable(get_names):
+        try:
+            sub_names = list(get_names(top))
+        except Exception:  # noqa: BLE001
+            sub_names = []
+        for sub_name in sub_names:
+            axis = _axis_index(sub_name)
+            if axis is None:
+                continue
             try:
-                sub_names = list(get_names(top))
+                controller = get_controller(top, sub_name)
+                count = int(get_count(controller) or 0) if controller is not None else 0
             except Exception:  # noqa: BLE001
-                sub_names = []
-            for index, sub_name in enumerate(sub_names):
-                try:
-                    controller = get_controller(top, sub_name)
-                    count = int(get_count(controller) or 0) if controller is not None else 0
-                except Exception:  # noqa: BLE001
-                    continue
-                if count > 0:
-                    controllers.append((_axis_index(sub_name, fallback=index), controller))
+                continue
+            if count > 0:
+                controllers.append((axis, controller))
+    if not controllers and top_count > 0:
+        controllers.append((None, top))
     if not controllers:
         return None
 
@@ -78,12 +85,16 @@ def native_curve(
             )
             value = getattr(key, "value", None)
             vector = _vector_value(value)
-            if axis is None and vector is not None:
+            # A whole-rotation key holds a native quaternion; keep the Euler readback instead.
+            if axis is None and vector is not None and property_name != "rotation":
                 row["v"] = vector
             elif axis is not None and _finite_number(value):
                 while len(row["v"]) < 3:
                     row["v"].append(0.0)
-                row["v"][axis] = float(value)
+                # A rotation component key is taken as degrees with its sign flipped.
+                # Read from source only: neither the sign nor the unit has been checked
+                # in a live 3ds Max (an unscaled angle key would hold radians).
+                row["v"][axis] = -float(value) if property_name == "rotation" else float(value)
             row["in"] = tangent_name(getattr(key, "inTangentType", getattr(key, "in_tangent", "auto")))
             row["out"] = tangent_name(getattr(key, "outTangentType", getattr(key, "out_tangent", "auto")))
     if not rows:
@@ -169,12 +180,13 @@ def tangent_name(value: Any) -> str:
     return {"smooth": "auto", "custom": "bezier"}.get(text, text if text in TANGENTS else "auto")
 
 
-def _axis_index(value: Any, *, fallback: int) -> int:
+def _axis_index(value: Any) -> Optional[int]:
+    """Map an axis sub-controller name (``X_Position``, ``Y_Rotation``, ``z``) to 0/1/2."""
     text = str(value).lower().replace("#", "").replace("_", " ").strip()
     for index, axis in enumerate(("x", "y", "z")):
         if text == axis or text.startswith(axis + " ") or text.endswith(" " + axis):
             return index
-    return min(fallback, 2)
+    return None
 
 
 def _vector_value(value: Any) -> Optional[List[float]]:

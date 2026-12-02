@@ -160,10 +160,16 @@ def install_menu() -> bool:
     if rt is None:
         return False
 
-    if _uses_new_menu_system():
-        rt.execute(_menu_script_2025())
-    else:
-        rt.execute(_menu_script_legacy())
+    # Rebuild the saved menu so an upgrade also drops retired items. remove_menu
+    # unregisters the shutdown callback, so it is put back even if the rebuild fails.
+    try:
+        remove_menu()
+        if _uses_new_menu_system():
+            rt.execute(_menu_script_2025())
+        else:
+            rt.execute(_menu_script_legacy())
+    finally:
+        install_shutdown_callback()
     return True
 
 
@@ -329,8 +335,15 @@ callbacks.addScript #cuiRegisterMenus meshyDcc3dsmaxRegisterMenus id:#meshy_dcc_
 
 -- Force a menu rebuild so the callback fires immediately when this script is
 -- installed at runtime; at startup the notification is emitted automatically.
--- local cuiMenuMgr = maxops.GetICuiMenuMgr()
--- cuiMenuMgr.LoadConfiguration (cuiMenuMgr.GetCurrentConfiguration())
+(
+    local cuiMenuMgr = maxops.GetICuiMenuMgr()
+    if cuiMenuMgr != undefined do
+    (
+        local currentConfig = cuiMenuMgr.GetCurrentConfiguration()
+        if currentConfig != undefined and currentConfig != "" do
+            cuiMenuMgr.LoadConfiguration currentConfig
+    )
+)
 print "meshy-dcc-3dsmax menu installed"
 """
 
@@ -356,17 +369,19 @@ local userMacrosDir = getDir #userMacros
 
 -- Idempotent: silently skip when menu / macros / context are already absent.
 try (
-    if menuMan.findMenu "Meshy DCC" != undefined do
+    local dccMenu = menuMan.findMenu "Meshy DCC"
+    if dccMenu != undefined do
     (
         local mainMenuBar = menuMan.getMainMenuBar()
         for i = mainMenuBar.numItems() to 1 by -1 do
         (
             local item = mainMenuBar.getItem i
-            if (classOf item) == SubMenuItem and (item.getTitle()) == "Meshy DCC" do
+            if item.getSubMenu() == dccMenu do
             (
-                mainMenuBar.removeItem i
+                mainMenuBar.removeItemByPosition i
             )
         )
+        menuMan.unRegisterMenu dccMenu
     )
 ) catch()
 
@@ -411,7 +426,11 @@ try (callbacks.removeScripts id:#meshy_dcc_3dsmax_menu) catch()
 try (
     local cuiMenuMgr = maxops.GetICuiMenuMgr()
     if cuiMenuMgr != undefined do
-        cuiMenuMgr.LoadConfiguration (cuiMenuMgr.GetCurrentConfiguration())
+    (
+        local currentConfig = cuiMenuMgr.GetCurrentConfiguration()
+        if currentConfig != undefined and currentConfig != "" do
+            cuiMenuMgr.LoadConfiguration currentConfig
+    )
 ) catch()
 
 try (macros.delete "MeshyDcc3dsmax_CopyInstanceId") catch()

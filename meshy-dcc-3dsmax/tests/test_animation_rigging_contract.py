@@ -6,6 +6,8 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 ANIMATION_DIR = Path(__file__).resolve().parents[1] / "src" / "meshy_dcc_3dsmax" / "skills" / "3dsmax-animation"
@@ -445,7 +447,8 @@ def test_get_anim_curves_reads_native_component_values_and_tangents(monkeypatch)
 
     components = {
         "x": types.SimpleNamespace(keys=[_key(1, 0.0, "linear", "linear"), _key(24, 0.0, "linear", "step")]),
-        "y": types.SimpleNamespace(keys=[_key(1, 0.0, "linear", "linear"), _key(24, 360.0, "linear", "step")]),
+        # A rotation component key is read as degrees with its sign flipped.
+        "y": types.SimpleNamespace(keys=[_key(1, 0.0, "linear", "linear"), _key(24, -360.0, "linear", "step")]),
         "z": types.SimpleNamespace(keys=[_key(1, 0.0, "linear", "linear"), _key(24, 0.0, "linear", "step")]),
     }
     node.controller = types.SimpleNamespace(properties={"rotation": types.SimpleNamespace(properties=components)})
@@ -453,7 +456,11 @@ def test_get_anim_curves_reads_native_component_values_and_tangents(monkeypatch)
     runtime.ticksPerFrame = 160
     runtime.getPropertyController = lambda controller, name: controller.properties.get(str(name))
     runtime.getPropNames = lambda controller: list(controller.properties)
-    runtime.numKeys = lambda controller: len(getattr(controller, "keys", []))
+    # A compound Euler_XYZ controller reports a key count of its own, but only
+    # its component controllers carry readable keys.
+    runtime.numKeys = lambda controller: (
+        2 if controller is node.controller.properties["rotation"] else len(getattr(controller, "keys", []))
+    )
     runtime.getKeyTime = lambda controller, index: controller.keys[index - 1].time
     runtime.getKey = lambda controller, index: controller.keys[index - 1]
 
@@ -500,3 +507,211 @@ def test_batch_keyframes_preserves_distinct_in_and_out_tangents(monkeypatch):
     assert result["success"] is True, result
     assert result["data"]["curve_data"]["curves"][0]["keys"][0]["in"] == "linear"
     assert result["data"]["curve_data"]["curves"][0]["keys"][0]["out"] == "step"
+
+
+def test_rotation_readback_converts_native_quaternion_to_degrees(monkeypatch):
+    """node.rotation is a quaternion; Euler readback converts it, quaternion readback keeps it."""
+    runtime = _install_fake_pymxs(monkeypatch)
+    rotation = types.SimpleNamespace(x=0, y=0, z=0.08715574, w=0.9961947)
+    runtime.objects[0].rotation = rotation
+    runtime.quatToEuler = lambda value: types.SimpleNamespace(x=0, y=0, z=-10) if value is rotation else None
+    from meshy_dcc_3dsmax._animation_contract import _read_transform_at
+
+    assert _read_transform_at(runtime, runtime.objects[0], 1, "rotation") == [0, 0, -10]
+    assert _read_transform_at(runtime, runtime.objects[0], 1, "rotation", quaternion=True) == [
+        0,
+        0,
+        0.08715574,
+        0.9961947,
+    ]
+
+
+def test_quaternion_key_uses_all_four_components(monkeypatch):
+    """A four-component rotation key is written as a Quat and read back as one."""
+    runtime = _install_fake_pymxs(monkeypatch)
+    runtime.Quat = lambda x, y, z, w: types.SimpleNamespace(x=x, y=y, z=z, w=w)
+    runtime.quatToEuler = lambda value: types.SimpleNamespace(x=0, y=0, z=0)
+    from meshy_dcc_3dsmax._animation_contract import set_keyframes
+
+    result = set_keyframes(
+        runtime, node_names=["rotor_main"], keys=[{"frame": 1, "property": "rotation", "value": [0, 0, 0, 1]}]
+    )
+
+    assert result["success"] is True, result
+    assert runtime.objects[0].rotation.w == 1
+
+
+def _host_rotation_readback(runtime, stored):
+    """The host keeps node.rotation as a quaternion and decomposes it its own way."""
+    native = types.SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0)
+    runtime.EulerAngles = lambda *values: native
+    runtime.quatToEuler = lambda value: types.SimpleNamespace(x=stored[0], y=stored[1], z=stored[2])
+
+
+@pytest.mark.parametrize(
+    "requested,stored",
+    [
+        ([0, 360, 0], [0, 0, 0]),
+        ([270, 0, -720], [-90, 0, 0]),
+        ([0, 120, 0], [180, 60, 180]),
+        ([10, 100, -20], [-170, 80, 160]),
+        # Gimbal lock: at y = +-90 every (x, z) pair with the same z - x (y = 90)
+        # or z + x (y = -90) is the same rotation.
+        ([-59.9, 90, -118.7], [58.8, 90, 0]),
+        ([10, -90, 30], [40, -90, 0]),
+        # Single-precision quaternion round trips: a small angle next to large ones.
+        ([1, 60, 150], [1.000001072883606, 60.000003814697266, 150.0]),
+        ([0.5, 45, 120], [0.4999983310699463, 45.0, 119.99999237060547]),
+        ([0, 45, 90], [0.0, 45.000003814697266, 90.00000762939453]),
+    ],
+)
+def test_rotation_key_accepts_the_hosts_equivalent_euler_angles(monkeypatch, requested, stored):
+    """quatToEuler returns one decomposition of the same rotation, held in single precision."""
+    runtime = _install_fake_pymxs(monkeypatch)
+    _host_rotation_readback(runtime, stored)
+    from meshy_dcc_3dsmax._animation_contract import set_keyframes
+
+    result = set_keyframes(
+        runtime, node_names=["rotor_main"], keys=[{"frame": 1, "property": "rotation", "value": requested}]
+    )
+
+    assert result["success"] is True, result
+
+
+@pytest.mark.parametrize("stored", [[0, 0, 44], [0, 180, 45], [180, 0, 45]])
+def test_rotation_key_rejects_a_different_rotation(monkeypatch, stored):
+    runtime = _install_fake_pymxs(monkeypatch)
+    _host_rotation_readback(runtime, stored)
+    from meshy_dcc_3dsmax._animation_contract import set_keyframes
+
+    result = set_keyframes(
+        runtime, node_names=["rotor_main"], keys=[{"frame": 1, "property": "rotation", "value": [0, 0, 45]}]
+    )
+
+    assert result["success"] is False
+    assert result["data"]["actual"] == stored
+
+
+@pytest.mark.parametrize(
+    "requested,stored",
+    [
+        ([0, 0, 45], [0, 0, 45.01]),
+        ([0.5, 45, 120], [0.51, 45, 120]),
+        ([-59.9, 90, -118.7], [58.8, 90, 1]),
+        ([10, -90, 30], [10, -90, 0]),
+        ([10, 89.9, 20], [10, 90, 20]),
+    ],
+)
+def test_rotation_key_rejects_a_nearby_but_different_rotation(monkeypatch, requested, stored):
+    """The tolerance covers single-precision storage, not a hundredth of a degree."""
+    runtime = _install_fake_pymxs(monkeypatch)
+    _host_rotation_readback(runtime, stored)
+    from meshy_dcc_3dsmax._animation_contract import set_keyframes
+
+    result = set_keyframes(
+        runtime, node_names=["rotor_main"], keys=[{"frame": 1, "property": "rotation", "value": requested}]
+    )
+
+    assert result["success"] is False
+
+
+@pytest.mark.parametrize(
+    "requested,stored,matches",
+    [
+        ([0, 0, 0.7071068, -0.7071068], [0, 0, -0.7071068, 0.7071068], True),
+        ([0, 0, 0, 2], [0, 0, 0, 1], True),
+        ([0, 0, 0, 1], [0, 0, 0.7071068, 0.7071068], False),
+    ],
+)
+def test_quaternion_key_compares_the_rotation_not_the_components(monkeypatch, requested, stored, matches):
+    """q and -q are one rotation, and the host keeps the quaternion normalized."""
+    runtime = _install_fake_pymxs(monkeypatch)
+    runtime.Quat = lambda *values: types.SimpleNamespace(x=stored[0], y=stored[1], z=stored[2], w=stored[3])
+    from meshy_dcc_3dsmax._animation_contract import set_keyframes
+
+    result = set_keyframes(
+        runtime, node_names=["rotor_main"], keys=[{"frame": 1, "property": "rotation", "value": requested}]
+    )
+
+    assert result["success"] is matches, result
+
+
+@pytest.mark.parametrize("property_name", ["position", "scale", "rotation"])
+def test_extra_vector_values_are_not_passed_to_three_component_constructors(monkeypatch, property_name):
+    runtime = _install_fake_pymxs(monkeypatch)
+    calls = []
+    runtime.Point3 = lambda *values: calls.append(values) or list(values)
+    runtime.EulerAngles = lambda *values: calls.append(values) or list(values)
+    from meshy_dcc_3dsmax._animation_utils import set_transform_key
+
+    result = set_transform_key(
+        runtime, runtime.objects[0], frame=1, property_name=property_name, value=[1, 2, 3, 4, 5]
+    )
+
+    assert result["success"] is True
+    assert calls == [(1.0, 2.0, 3.0)]
+
+
+def _curve_key(frame, value):
+    return types.SimpleNamespace(time=frame * 160, value=value, inTangentType="linear", outTangentType="linear")
+
+
+def _controller_runtime(key_counts=None):
+    """A runtime reading keys from SimpleNamespace controllers (``properties`` / ``keys``)."""
+    key_counts = key_counts or {}
+    return types.SimpleNamespace(
+        Name=str,
+        ticksPerFrame=160,
+        getPropertyController=lambda controller, name: getattr(controller, "properties", {}).get(str(name)),
+        getPropNames=lambda controller: list(getattr(controller, "properties", {})),
+        numKeys=lambda controller: key_counts.get(id(controller), len(getattr(controller, "keys", []))),
+        getKeyTime=lambda controller, index: controller.keys[index - 1].time,
+        getKey=lambda controller, index: controller.keys[index - 1],
+    )
+
+
+def _native_curve(runtime, top, property_name):
+    from meshy_dcc_3dsmax._animation_native import native_curve
+
+    node = types.SimpleNamespace(name="hero", controller=types.SimpleNamespace(properties={property_name: top}))
+    return native_curve(runtime, node, property_name, lambda _rt, _node, _frame, _prop: [0.0, 0.0, 0.0])
+
+
+def test_native_curve_keeps_top_keys_when_only_an_ease_curve_is_keyed():
+    """An Ease or Multiplier curve is a sub-property, not an axis: the controller's own keys stay."""
+    top = types.SimpleNamespace(
+        properties={"Ease_Curve": types.SimpleNamespace(keys=[_curve_key(1, 0.5)])},
+        keys=[_curve_key(1, types.SimpleNamespace(x=10, y=20, z=30))],
+    )
+
+    curve = _native_curve(_controller_runtime(), top, "position")
+
+    assert curve["keys"] == [{"t": 1.0, "v": [10.0, 20.0, 30.0], "in": "linear", "out": "linear"}]
+
+
+def test_native_curve_ignores_an_unrecognized_keyed_sub_property_without_top_keys():
+    top = types.SimpleNamespace(properties={"Multiplier_Curve": types.SimpleNamespace(keys=[_curve_key(1, 2.0)])})
+
+    assert _native_curve(_controller_runtime(), top, "position") is None
+
+
+@pytest.mark.parametrize(
+    "property_name,names,sign",
+    [
+        ("position", ("X_Position", "Y_Position", "Z_Position"), 1.0),
+        ("rotation", ("X_Rotation", "Y_Rotation", "Z_Rotation"), -1.0),
+        ("scale", ("X_Scale", "Y_Scale", "Z_Scale"), 1.0),
+    ],
+)
+def test_native_curve_reads_component_keys_of_a_compound_controller(property_name, names, sign):
+    """Position_XYZ / Euler_XYZ report a key count of their own; the component keys carry the values."""
+    components = {
+        name: types.SimpleNamespace(keys=[_curve_key(4, float(index + 1) * 10.0)]) for index, name in enumerate(names)
+    }
+    components["Ease_Curve"] = types.SimpleNamespace(keys=[_curve_key(4, 0.5)])
+    top = types.SimpleNamespace(properties=components)
+    runtime = _controller_runtime({id(top): 3})
+
+    curve = _native_curve(runtime, top, property_name)
+
+    assert curve["keys"] == [{"t": 4.0, "v": [sign * 10.0, sign * 20.0, sign * 30.0], "in": "linear", "out": "linear"}]

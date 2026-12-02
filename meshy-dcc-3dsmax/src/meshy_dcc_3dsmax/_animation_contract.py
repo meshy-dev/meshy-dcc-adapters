@@ -23,6 +23,8 @@ TANGENTS = {"auto", "bezier", "linear", "step"}
 MAX_TARGETS = 128
 MAX_KEYS = 10_000
 MAX_MUTATIONS = 50_000
+# Two rotation readbacks closer than this are the same rotation (single precision holds ~1e-5 degrees).
+ROTATION_TOLERANCE_DEGREES = 1e-3
 
 
 def set_keyframes(
@@ -79,8 +81,8 @@ def set_keyframes(
                     interpolation=key["in_tangent"],
                     frames=[key["frame"]],
                 )
-            actual = _read_transform_at(runtime, node, key["frame"], key["property"])
-            if not _vectors_match(actual, key["value"]):
+            actual = _read_transform_at(runtime, node, key["frame"], key["property"], quaternion=len(key["value"]) == 4)
+            if not _key_value_matches(key["property"], actual, key["value"]):
                 return anim_error(
                     "Keyframe host readback did not match the requested value",
                     changed_key_count=changed,
@@ -322,23 +324,104 @@ def _record_tangents(node: Any, key: Dict[str, Any]) -> None:
             return
 
 
-def _read_transform_at(runtime: Any, node: Any, frame: float, property_name: str) -> List[float]:
+def _read_transform_at(
+    runtime: Any, node: Any, frame: float, property_name: str, *, quaternion: bool = False
+) -> List[float]:
+    def read():
+        # A four-component rotation key is compared as a quaternion, not as Euler degrees.
+        if quaternion:
+            value = getattr(node, property_name)
+            return [float(getattr(value, axis)) for axis in ("x", "y", "z", "w")]
+        return _transform_vector(node, property_name, runtime)
+
     try:
         import pymxs  # noqa: PLC0415
 
         attime = getattr(pymxs, "attime", None)
         if callable(attime):
             with attime(frame):
-                return _transform_vector(node, property_name)
+                return read()
     except (ImportError, RuntimeError, TypeError, ValueError):
         pass
-    return _transform_vector(node, property_name)
+    return read()
 
 
 def _vectors_match(actual: Sequence[float], expected: Sequence[float]) -> bool:
     return len(actual) >= len(expected) and all(
         math.isclose(float(left), float(right), rel_tol=1e-6, abs_tol=1e-6) for left, right in zip(actual, expected)
     )
+
+
+def _key_value_matches(property_name: str, actual: Sequence[float], expected: Sequence[float]) -> bool:
+    """Compare a keyed value with its readback; rotations compare as rotations."""
+    if property_name != "rotation":
+        return _vectors_match(actual, expected)
+    if len(expected) == 4:
+        return _quaternions_match(actual, expected)
+    return _euler_angles_match(actual, expected)
+
+
+def _quaternions_match(actual: Sequence[float], expected: Sequence[float]) -> bool:
+    """The host stores the quaternion normalized, and q and -q are the same rotation."""
+    if len(actual) < 4:
+        return False
+    left = [float(value) for value in actual[:4]]
+    right = [float(value) for value in expected[:4]]
+    left_norm = math.sqrt(sum(value * value for value in left))
+    right_norm = math.sqrt(sum(value * value for value in right))
+    if not left_norm or not right_norm:
+        return False
+    left = [value / left_norm for value in left]
+    right = [value / right_norm for value in right]
+    if sum(a * b for a, b in zip(left, right)) < 0.0:
+        left = [-value for value in left]
+    return _vectors_match(left, right)
+
+
+def _euler_angles_match(actual: Sequence[float], expected: Sequence[float]) -> bool:
+    """Compare two XYZ Euler triples as rotations, not angle by angle.
+
+    quatToEuler returns one decomposition of the stored rotation, and a rotation
+    has many: each angle modulo 360, the twin (x + 180, 180 - y, z + 180), and at
+    gimbal lock every (x, z) pair with the same z - x (y = 90) or z + x
+    (y = -90). Both triples become quaternions and the angle between the two
+    rotations is compared. The host
+    keeps rotations in single precision, which holds a rotation to about 1e-5
+    degrees whatever the size of the individual angles, so the tolerance is
+    ``ROTATION_TOLERANCE_DEGREES``.
+    """
+    if len(actual) < 3 or len(expected) < 3:
+        return False
+    values = [float(value) for value in list(actual[:3]) + list(expected[:3])]
+    if not all(math.isfinite(value) for value in values):
+        return False
+    angle = _rotation_angle(_euler_xyz_quaternion(values[:3]), _euler_xyz_quaternion(values[3:]))
+    return angle <= ROTATION_TOLERANCE_DEGREES
+
+
+def _euler_xyz_quaternion(angles: Sequence[float]) -> List[float]:
+    """(x, y, z, w) of 3ds Max's XYZ order: X degrees, then Y, then Z, about the parent axes."""
+    half_x, half_y, half_z = (math.radians(angle) / 2.0 for angle in angles)
+    cx, sx = math.cos(half_x), math.sin(half_x)
+    cy, sy = math.cos(half_y), math.sin(half_y)
+    cz, sz = math.cos(half_z), math.sin(half_z)
+    # q = qz * qy * qx
+    return [
+        cz * cy * sx - sz * sy * cx,
+        cz * sy * cx + sz * cy * sx,
+        sz * cy * cx - cz * sy * sx,
+        cz * cy * cx + sz * sy * sx,
+    ]
+
+
+def _rotation_angle(left: Sequence[float], right: Sequence[float]) -> float:
+    """Degrees between the rotations of two unit quaternions (q and -q are one rotation)."""
+    if sum(a * b for a, b in zip(left, right)) < 0.0:
+        right = [-value for value in right]
+    apart = math.sqrt(sum((a - b) ** 2 for a, b in zip(left, right)))
+    together = math.sqrt(sum((a + b) ** 2 for a, b in zip(left, right)))
+    # atan2 keeps its precision for tiny angles, where acos of a dot product near 1 does not.
+    return math.degrees(4.0 * math.atan2(apart, together))
 
 
 def _curve_key(key: Dict[str, Any]) -> Dict[str, Any]:
