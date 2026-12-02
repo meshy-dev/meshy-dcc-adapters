@@ -1,4 +1,4 @@
-"""TouchDesigner host and target-interpreter preflight boundaries."""
+"""Where TouchDesigner and the adapter payload are, checked before anything is written."""
 
 from __future__ import annotations
 
@@ -16,18 +16,28 @@ from .__version__ import __version__
 from ._core_compat import MIN_CORE_VERSION, _release_tuple
 from .install_contract import EXIT_PREFLIGHT, InstallFailure
 
-_HOST_VERSION = re.compile(r"TouchDesigner[. _-]*(20\d{2}\.\d+)", re.IGNORECASE)
+ENV_PATH = "MESHY_DCC_TOUCHDESIGNER_PATH"
+ENV_VERSION = "MESHY_DCC_TOUCHDESIGNER_VERSION"
+ENV_DEV_PYTHON = "MESHY_DCC_INSTALL_PYTHON"
+MACOS_DEFAULT = Path("/Applications/TouchDesigner.app")
+MINIMUM_YEAR = 2025
+# Install folders such as "TouchDesigner.2025.30060"; the app bundle reports "2025.30060" or "2025.30060.0".
+_PATH_VERSION = re.compile(r"TouchDesigner[. _-]*(20\d{2}\.\d+)", re.IGNORECASE)
+_BUNDLE_VERSION = re.compile(r"^(20\d{2}\.\d+(?:\.\d+)?)$")
 
 
 def resolve_touchdesigner(value: Optional[Path]) -> Path:
     configured = value
-    if configured is None and os.environ.get("MESHY_DCC_TOUCHDESIGNER_PATH"):
-        configured = Path(os.environ["MESHY_DCC_TOUCHDESIGNER_PATH"])
+    if configured is None and os.environ.get(ENV_PATH):
+        configured = Path(os.environ[ENV_PATH])
     if configured is None:
         discovered = shutil.which("TouchDesigner.exe") or shutil.which("TouchDesigner")
-        configured = Path(discovered) if discovered else None
+        if discovered:
+            configured = Path(discovered)
+        elif sys.platform == "darwin" and MACOS_DEFAULT.is_dir():
+            configured = MACOS_DEFAULT
     if configured is None:
-        raise InstallFailure(EXIT_PREFLIGHT, "host", "TouchDesigner installation was not found")
+        raise InstallFailure(EXIT_PREFLIGHT, "host", "TouchDesigner was not found; pass --dcc-path")
     resolved = configured.expanduser().resolve()
     if resolved.is_dir():
         candidates = (
@@ -40,49 +50,93 @@ def resolve_touchdesigner(value: Optional[Path]) -> Path:
     return resolved
 
 
-def touchdesigner_version(executable: Path) -> str:
-    configured = os.environ.get("MESHY_DCC_TOUCHDESIGNER_VERSION", "").strip()
-    candidate = configured or str(executable)
-    if not configured:
-        application = next((parent for parent in executable.parents if parent.suffix.lower() == ".app"), None)
-        plist_path = application / "Contents" / "Info.plist" if application is not None else None
-        if plist_path is not None and plist_path.is_file():
-            try:
-                with plist_path.open("rb") as stream:
-                    metadata = plistlib.load(stream)
-                candidate = str(
-                    metadata.get("CFBundleShortVersionString") or metadata.get("CFBundleVersion") or candidate
-                )
-            except (OSError, plistlib.InvalidFileException):
-                pass
-    match = _HOST_VERSION.search(candidate)
-    if match is None:
-        match = re.search(r"^(20\d{2}\.\d+)$", candidate)
-    if match is None:
+def _bundle_version(executable: Path) -> Optional[str]:
+    application = next((parent for parent in executable.parents if parent.suffix.lower() == ".app"), None)
+    plist_path = application / "Contents" / "Info.plist" if application is not None else None
+    if plist_path is None or not plist_path.is_file():
+        return None
+    try:
+        with plist_path.open("rb") as stream:
+            metadata = plistlib.load(stream)
+    except (OSError, plistlib.InvalidFileException, ValueError):
+        return None
+    for key in ("CFBundleShortVersionString", "CFBundleVersion"):
+        match = _BUNDLE_VERSION.match(str(metadata.get(key) or "").strip())
+        if match:
+            return match.group(1)
+    return None
+
+
+def touchdesigner_version(executable: Path) -> Optional[str]:
+    """The ``year.build`` release, or None when neither the bundle nor the path names one.
+
+    TouchDesigner older than 2025 is refused. An unknown version is allowed (a
+    Windows install in the default folder carries none in its path); the
+    installer says so in its report.
+    """
+    configured = os.environ.get(ENV_VERSION, "").strip()
+    version_value = None
+    if configured:
+        match = _BUNDLE_VERSION.match(configured) or _PATH_VERSION.search(configured)
+        if match is None:
+            raise InstallFailure(EXIT_PREFLIGHT, "host_version", f"{ENV_VERSION} is not a TouchDesigner release")
+        version_value = match.group(1)
+    else:
+        version_value = _bundle_version(executable)
+        if version_value is None:
+            match = _PATH_VERSION.search(str(executable))
+            version_value = match.group(1) if match else None
+    if version_value is not None and int(version_value.split(".", 1)[0]) < MINIMUM_YEAR:
         raise InstallFailure(
-            EXIT_PREFLIGHT,
-            "host_version",
-            "TouchDesigner version was not present in the install path; set MESHY_DCC_TOUCHDESIGNER_VERSION",
+            EXIT_PREFLIGHT, "host_version", f"TouchDesigner {MINIMUM_YEAR} or newer is required, found {version_value}"
         )
-    version_value = match.group(1)
-    if int(version_value.split(".", 1)[0]) < 2025:
-        raise InstallFailure(EXIT_PREFLIGHT, "host_version", "TouchDesigner 2025 or newer is required")
     return version_value
 
 
-def resolve_python(value: Optional[Path], executable: Path) -> Path:
-    configured = value
-    if configured is None and os.environ.get("MESHY_DCC_INSTALL_PYTHON"):
-        configured = Path(os.environ["MESHY_DCC_INSTALL_PYTHON"])
-    if configured is None:
-        candidates = (
-            executable.with_name("python.exe"),
-            executable.parent.parent / "Frameworks" / "Python.framework" / "bin" / "python3.11",
-            Path(sys.executable),
+# ── the adapter payload ───────────────────────────────────────────────────────
+
+
+def payload_dir() -> Path:
+    """The folder holding this package; in a release package also ``meshy_dcc_core`` (links not followed)."""
+    return Path(os.path.abspath(__file__)).parents[1]
+
+
+def payload_problem(path: Path) -> Optional[str]:
+    missing = [name for name in ("meshy_dcc_core", "meshy_dcc_touchdesigner") if not (path / name).is_dir()]
+    if missing:
+        return f"{path} does not hold {' and '.join(missing)}"
+    return None
+
+
+def bundled_payload() -> Path:
+    payload = payload_dir()
+    problem = payload_problem(payload)
+    if problem is not None:
+        raise InstallFailure(
+            EXIT_PREFLIGHT,
+            "payload",
+            f"{problem}. Run the installer from the Meshy DCC package (bin/meshy-dcc-touchdesigner), "
+            "or pass --python for a development install.",
         )
-        configured = next((candidate for candidate in candidates if candidate.is_file()), None)
+    return payload
+
+
+def payload_import_check(adapter_path: str) -> dict[str, object]:
+    problem = payload_problem(Path(adapter_path))
+    if problem is not None:
+        return {"success": False, "reason": problem}
+    return {"success": True, "adapter_path": adapter_path}
+
+
+# ── development installs into another Python ─────────────────────────────────
+
+
+def resolve_dev_python(value: Optional[Path]) -> Optional[Path]:
+    configured = value
+    if configured is None and os.environ.get(ENV_DEV_PYTHON):
+        configured = Path(os.environ[ENV_DEV_PYTHON])
     if configured is None:
-        raise InstallFailure(EXIT_PREFLIGHT, "python", "TouchDesigner-compatible Python was not found")
+        return None
     resolved = configured.expanduser().resolve()
     if not resolved.is_file():
         raise InstallFailure(EXIT_PREFLIGHT, "python", f"Python interpreter not found: {resolved}")

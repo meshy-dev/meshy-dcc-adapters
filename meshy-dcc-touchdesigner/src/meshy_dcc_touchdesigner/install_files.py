@@ -8,7 +8,7 @@ import os
 import secrets
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from .__version__ import __version__
 from .install_contract import (
@@ -126,6 +126,8 @@ def install_artifacts(report: dict[str, Any], artifacts: dict[str, str]) -> dict
         "core_version": report["core_version"],
         "touchdesigner_version": report["touchdesigner_version"],
         "dcc_path": report["dcc_path"],
+        "mode": report["mode"],
+        "adapter_path": report["adapter_path"],
         "python": report["python"],
         "site_packages": report["site_packages"],
         "integration_root": str(root),
@@ -165,7 +167,8 @@ def install_artifacts(report: dict[str, Any], artifacts: dict[str, str]) -> dict
     }
 
 
-def uninstall_artifacts(root: Path, receipt_file: Path) -> dict[str, object]:
+def uninstall_artifacts(root: Path, receipt_file: Path, extra_files: Sequence[Path] = ()) -> dict[str, object]:
+    """Remove the receipt-owned artifacts and the receipt, then ``extra_files`` (files only this adapter writes)."""
     receipt = load_receipt(receipt_file)
     targets = [root / "bootstrap.py", root / "execute_dat.py"]
     if receipt is None and not any(path.exists() for path in targets):
@@ -178,8 +181,8 @@ def uninstall_artifacts(root: Path, receipt_file: Path) -> dict[str, object]:
         )
     staged: list[tuple[Path, Path]] = []
     try:
-        for path in (*targets, receipt_file):
-            if not path.exists():
+        for path in (*targets, receipt_file, *extra_files):
+            if not path.is_file() or path.is_symlink():
                 continue
             backup = path.with_name(f".{path.name}.{secrets.token_hex(8)}.uninstall")
             os.replace(path, backup)
@@ -194,3 +197,12 @@ def uninstall_artifacts(root: Path, receipt_file: Path) -> dict[str, object]:
     for _original, backup in staged:
         backup.unlink(missing_ok=True)
     return {"id": "remove-bootstrap", "status": "uninstalled", "changed": bool(staged)}
+
+
+def prune_empty(folders: Sequence[Path]) -> None:
+    """Remove each folder that is now empty, in order; anything still holding files stays."""
+    for folder in folders:
+        try:
+            folder.rmdir()
+        except OSError:
+            pass

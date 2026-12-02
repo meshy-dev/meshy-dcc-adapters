@@ -1,72 +1,135 @@
-"""Install SOP orchestration for TouchDesigner-owned integration artifacts."""
+"""Install, status, verify and uninstall for the TouchDesigner integration.
+
+TouchDesigner has no user-level startup folder: startup code lives in an
+Execute DAT inside each project. The installer therefore writes two files,
+``bootstrap.py`` (puts the package's ``plugin/python`` on ``sys.path`` and
+starts the adapter) and ``execute_dat.py`` (the callbacks to paste into one
+Execute DAT), plus a receipt. Nothing else on the machine is touched, and
+uninstall removes exactly those files, the bootstrap log and any folder they
+leave empty.
+
+    ~/.meshy-dcc/touchdesigner/bootstrap.py      (MESHY_DCC_TOUCHDESIGNER_INTEGRATION_ROOT moves this folder)
+    ~/.meshy-dcc/touchdesigner/execute_dat.py
+    ~/.meshy-dcc/receipts/touchdesigner.json
+    ~/.meshy-dcc/logs/touchdesigner-bootstrap.jsonl   (written by the bootstrap inside TouchDesigner)
+"""
 
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 from typing import Any, Optional
 
 from meshy_dcc_core.install_lifecycle import wait_for_sidecar_ready
 
 from .__version__ import __version__
-from .bootstrap import bootstrap_error_summary, render_bootstrap, render_execute_dat
+from .bootstrap import (
+    bootstrap_error_summary,
+    default_bootstrap_error_path,
+    render_bootstrap,
+    render_execute_dat,
+)
 from .install_contract import SCHEMA_VERSION, empty_verify, runtime_core_version
-from .install_files import inspect_install, install_artifacts, uninstall_artifacts
+from .install_files import inspect_install, install_artifacts, prune_empty, uninstall_artifacts
 from .install_host import (
+    bundled_payload,
+    payload_import_check,
     python_import_check,
-    resolve_python,
+    resolve_dev_python,
     resolve_touchdesigner,
     target_info,
     touchdesigner_version,
 )
 
+COMMAND = "meshy-dcc-touchdesigner"
+ENV_INTEGRATION_ROOT = "MESHY_DCC_TOUCHDESIGNER_INTEGRATION_ROOT"
+EXECUTE_DAT_URI = "touchdesigner://current-project/execute-dat/meshy_dcc_startup"
+PROBE_TOOL = "touchdesigner_scripting__get_project_info"
+
+
+def meshy_dcc_home() -> Path:
+    return Path.home() / ".meshy-dcc"
+
 
 def integration_root() -> Path:
-    return Path.home() / ".meshy-dcc" / "touchdesigner"
+    configured = os.environ.get(ENV_INTEGRATION_ROOT, "").strip()
+    if configured:
+        return Path(os.path.abspath(os.path.expanduser(configured)))
+    return meshy_dcc_home() / "touchdesigner"
 
 
 def receipt_path() -> Path:
-    return Path.home() / ".meshy-dcc" / "receipts" / "touchdesigner.json"
+    return meshy_dcc_home() / "receipts" / "touchdesigner.json"
+
+
+def execute_dat_step(execute_dat: str, bootstrap_path: Path) -> dict[str, Any]:
+    return {
+        "id": "create-execute-dat",
+        "description": (
+            "In the TouchDesigner project, add one Execute DAT, replace its text with this content, turn on "
+            "its Start and Exit parameters, then save the project and open it again (or make it the Startup "
+            "File in Preferences). To connect the project that is open now, run this once in the Textport: "
+            f"import runpy; runpy.run_path({str(bootstrap_path)!r})"
+        ),
+        "file_edit": {"path": EXECUTE_DAT_URI, "action": "create", "content": execute_dat},
+        "why": "TouchDesigner keeps startup callbacks inside the project; there is no user startup folder",
+    }
+
+
+def _bootstrap_ran(summary: dict[str, Any]) -> bool:
+    last = summary.get("last")
+    return isinstance(last, dict) and last.get("success") is True
 
 
 def plan(verb: str, dcc_path: Optional[Path], python_value: Optional[Path]) -> dict[str, Any]:
     executable = resolve_touchdesigner(dcc_path)
     host_version = touchdesigner_version(executable)
-    python = resolve_python(python_value, executable)
-    info = target_info(python)
+    python = resolve_dev_python(python_value)
+    if python is None:
+        mode = "package"
+        adapter_path = str(bundled_payload())
+        core_version = runtime_core_version()
+        python_version = None
+        site_packages = None
+    else:
+        mode = "python"
+        info = target_info(python)
+        adapter_path = info["site_packages"]
+        core_version = info["meshy-dcc-core"]
+        python_version = info["python_version"]
+        site_packages = info["site_packages"]
     root = integration_root()
     bootstrap_path = root / "bootstrap.py"
     execute_dat_path = root / "execute_dat.py"
-    bootstrap = render_bootstrap(repr(info["site_packages"]))
+    bootstrap = render_bootstrap(repr(adapter_path))
     execute_dat = render_execute_dat(bootstrap_path)
     inspection = inspect_install(root, receipt_path())
-    next_step = {
-        "id": "create-execute-dat",
-        "description": "Create one Execute DAT with Start and Exit callbacks enabled",
-        "file_edit": {
-            "path": "touchdesigner://current-project/execute-dat/meshy_dcc_startup",
-            "action": "create",
-            "content": execute_dat,
-        },
-        "why": "TouchDesigner stores startup callbacks inside the project and requires a restart",
-    }
+    preflight: dict[str, Any] = {"id": "preflight", "status": "ok", "touchdesigner_version": host_version}
+    if host_version is None:
+        preflight["message"] = (
+            f"The TouchDesigner version could not be read from {executable}; set "
+            "MESHY_DCC_TOUCHDESIGNER_VERSION to check it. TouchDesigner 2025 or newer is supported."
+        )
     return {
         "schema_version": SCHEMA_VERSION,
         "status": "planned",
         "dcc_type": "touchdesigner",
         "verb": verb,
         "adapter_version": __version__,
-        "core_version": info["meshy-dcc-core"],
-        "touchdesigner_version": host_version,
+        "core_version": core_version,
+        "touchdesigner_version": host_version or "unknown",
         "dcc_path": str(executable),
-        "python": str(python),
-        "python_version": info["python_version"],
-        "site_packages": info["site_packages"],
+        "mode": mode,
+        "adapter_path": adapter_path,
+        "python": str(python) if python is not None else None,
+        "python_version": python_version,
+        "site_packages": site_packages,
         "integration_root": str(root),
         "installation_state": inspection["installation_state"],
         "steps": [
-            {"id": "preflight", "status": "ok", "touchdesigner_version": host_version},
-            {"id": "resolve-python", "status": "ok", "path": str(python)},
+            preflight,
+            {"id": "resolve-adapter", "status": "ok", "mode": mode, "path": adapter_path},
             {
                 "id": "stage-bootstrap",
                 "status": "planned",
@@ -77,7 +140,7 @@ def plan(verb: str, dcc_path: Optional[Path], python_value: Optional[Path]) -> d
             },
             {"id": verb, "status": "planned"},
         ],
-        "next_steps": [next_step],
+        "next_steps": [execute_dat_step(execute_dat, bootstrap_path)],
         "receipt_path": str(receipt_path()),
         "verify": empty_verify(),
         "_artifacts": {"bootstrap.py": bootstrap, "execute_dat.py": execute_dat},
@@ -87,20 +150,43 @@ def plan(verb: str, dcc_path: Optional[Path], python_value: Optional[Path]) -> d
 def apply_install(report: dict[str, Any]) -> dict[str, Any]:
     artifacts = report.pop("_artifacts")
     stage = install_artifacts(report, artifacts)
-    report["status"] = "requires_restart"
+    report["status"] = "ok"
     report["installation_state"] = "current"
     report["steps"] = [stage if item["id"] == "stage-bootstrap" else item for item in report["steps"]]
     report["steps"][-1]["status"] = "installed"
     return report
 
 
+def _status_next_steps(state: str, root: Path) -> list[dict[str, Any]]:
+    if state != "current":
+        action = "upgrade" if state == "upgrade" else "install"
+        return [
+            {
+                "id": action,
+                "description": f"Run {action} for the TouchDesigner integration",
+                "command": [COMMAND, action, "--dcc-path", "<TouchDesigner executable>", "--yes", "--json"],
+                "why": f"The detected installation state is {state}",
+            }
+        ]
+    steps = []
+    if not _bootstrap_ran(bootstrap_error_summary()):
+        execute_dat = (root / "execute_dat.py").read_text(encoding="utf-8")
+        steps.append(execute_dat_step(execute_dat, root / "bootstrap.py"))
+    steps.append(
+        {
+            "id": "verify",
+            "description": "Verify that a running TouchDesigner answers through Meshy DCC",
+            "command": [COMMAND, "verify", "--json"],
+            "why": "The integration files are installed",
+        }
+    )
+    return steps
+
+
 def status_report() -> dict[str, Any]:
     root = integration_root()
     inspection = inspect_install(root, receipt_path())
     state = inspection["installation_state"]
-    action = "verify" if state == "current" else "install"
-    if state == "upgrade":
-        action = "upgrade"
     return {
         "schema_version": SCHEMA_VERSION,
         "status": "ok",
@@ -111,19 +197,7 @@ def status_report() -> dict[str, Any]:
         "installation_state": state,
         "checks": inspection["checks"],
         "steps": [{"id": "inspect-install", "status": "ok"}],
-        "next_steps": [
-            {
-                "id": action,
-                "description": f"Run {action} for the TouchDesigner integration",
-                "command": [
-                    "meshy-dcc-touchdesigner",
-                    action,
-                    "--json",
-                    *([] if action == "verify" else ["--yes"]),
-                ],
-                "why": f"The detected installation state is {state}",
-            }
-        ],
+        "next_steps": _status_next_steps(state, root),
         "receipt_path": str(receipt_path()),
         "verify": empty_verify(),
     }
@@ -131,7 +205,8 @@ def status_report() -> dict[str, Any]:
 
 def uninstall_report(dry_run: bool) -> dict[str, Any]:
     root = integration_root()
-    inspection = inspect_install(root, receipt_path())
+    receipt = receipt_path()
+    inspection = inspect_install(root, receipt)
     if dry_run:
         step = {
             "id": "remove-bootstrap",
@@ -141,9 +216,24 @@ def uninstall_report(dry_run: bool) -> dict[str, Any]:
         status = "planned"
         state = inspection["installation_state"]
     else:
-        step = uninstall_artifacts(root, receipt_path())
+        log = default_bootstrap_error_path()
+        step = uninstall_artifacts(root, receipt, extra_files=[log])
+        if step["changed"]:
+            home = meshy_dcc_home()
+            prune_empty([root, receipt.parent, log.parent, home])
         status = "ok"
         state = "fresh"
+    next_steps = []
+    if step["changed"]:
+        next_steps.append(
+            {
+                "id": "remove-execute-dat",
+                "description": "Delete the Meshy DCC Execute DAT from each TouchDesigner project that has it, "
+                "then save the project",
+                "file_edit": {"path": EXECUTE_DAT_URI, "action": "remove"},
+                "why": "The Execute DAT is stored inside the project, which the uninstaller does not edit",
+            }
+        )
     return {
         "schema_version": SCHEMA_VERSION,
         "status": status,
@@ -153,8 +243,8 @@ def uninstall_report(dry_run: bool) -> dict[str, Any]:
         "core_version": runtime_core_version(),
         "installation_state": state,
         "steps": [step],
-        "next_steps": [],
-        "receipt_path": str(receipt_path()),
+        "next_steps": next_steps,
+        "receipt_path": str(receipt),
         "verify": empty_verify(),
     }
 
@@ -180,8 +270,11 @@ def verify_report(python_value: Optional[Path], timeout: float) -> dict[str, Any
     else:
         result["artifact"] = {"success": True, **inspection["checks"]}
         receipt = inspection["receipt"]
-        configured_python = python_value or Path(str(receipt.get("python", "")))
-        result["import"] = python_import_check(configured_python.expanduser().resolve())
+        if python_value is not None or receipt.get("mode") == "python":
+            configured_python = python_value or Path(str(receipt.get("python", "")))
+            result["import"] = python_import_check(configured_python.expanduser().resolve())
+        else:
+            result["import"] = payload_import_check(str(receipt.get("adapter_path", "")))
         if not result["import"].get("success"):
             result.update(
                 failure_stage="import",
@@ -196,7 +289,7 @@ def verify_report(python_value: Optional[Path], timeout: float) -> dict[str, Any
             readiness = wait_for_sidecar_ready(
                 dcc_type="touchdesigner",
                 timeout_secs=max(0.0, timeout),
-                probe_tool="touchdesigner_scripting__get_project_info",
+                probe_tool=PROBE_TOOL,
             )
             result["readiness"] = readiness
             if not readiness.get("success"):

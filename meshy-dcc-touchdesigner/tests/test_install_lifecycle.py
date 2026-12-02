@@ -58,7 +58,7 @@ def test_lifecycle_reports_satisfy_the_published_schema(tmp_path, monkeypatch, c
         pytest.skip("resolved meshy-dcc-core has no Install SOP validator ABI")
 
     host = _configure_preflight(tmp_path, monkeypatch)
-    dcc_path = ["--dcc-path", str(host)]
+    dcc_path = ["--dcc-path", str(host), "--python", sys.executable]
 
     # Every verb, on both a planned and an applied path: a schema violation on
     # any of them is a defect, not a style issue.
@@ -155,9 +155,9 @@ def test_install_stages_bootstrap_and_receipt_idempotently(tmp_path, monkeypatch
         sys.executable,
     ]
 
-    assert cli.main(arguments) == 50
+    assert cli.main(arguments) == 0
     first = json.loads(capsys.readouterr().out)
-    assert cli.main(arguments) == 50
+    assert cli.main(arguments) == 0
     second = json.loads(capsys.readouterr().out)
 
     stage = next(step for step in first["steps"] if step["id"] == "stage-bootstrap")
@@ -165,8 +165,8 @@ def test_install_stages_bootstrap_and_receipt_idempotently(tmp_path, monkeypatch
     execute_dat = Path(stage["execute_dat_file"])
     receipt = Path(first["receipt_path"])
     receipt_payload = json.loads(receipt.read_text(encoding="utf-8"))
-    assert first["status"] == "requires_restart"
-    assert second["status"] == "requires_restart"
+    assert first["status"] == "ok"
+    assert second["status"] == "ok"
     assert bootstrap.is_file()
     assert execute_dat.is_file()
     assert "start_server" in bootstrap.read_text(encoding="utf-8")
@@ -190,7 +190,7 @@ def test_status_distinguishes_repair_from_stale_version(tmp_path, monkeypatch, c
         "--python",
         sys.executable,
     ]
-    assert cli.main(arguments) == 50
+    assert cli.main(arguments) == 0
     installed = json.loads(capsys.readouterr().out)
     stage = next(step for step in installed["steps"] if step["id"] == "stage-bootstrap")
     bootstrap = Path(stage["bootstrap_file"])
@@ -202,7 +202,7 @@ def test_status_distinguishes_repair_from_stale_version(tmp_path, monkeypatch, c
     assert repair["installation_state"] == "repair"
     assert repair["checks"]["artifact_hashes_match"] is False
 
-    assert cli.main(arguments) == 50
+    assert cli.main(arguments) == 0
     capsys.readouterr()
     payload = json.loads(receipt.read_text(encoding="utf-8"))
     payload["adapter_version"] = "0.0.9"
@@ -227,7 +227,7 @@ def test_status_and_uninstall_are_receipt_driven(tmp_path, monkeypatch, capsys):
         "--python",
         sys.executable,
     ]
-    assert cli.main(install_arguments) == 50
+    assert cli.main(install_arguments) == 0
     installed = json.loads(capsys.readouterr().out)
     receipt = Path(installed["receipt_path"])
     stage = next(step for step in installed["steps"] if step["id"] == "stage-bootstrap")
@@ -270,7 +270,7 @@ def test_verify_reaches_target_import_and_typed_readiness(tmp_path, monkeypatch,
                 sys.executable,
             ]
         )
-        == 50
+        == 0
     )
     capsys.readouterr()
     readiness_calls = []
@@ -338,6 +338,8 @@ def test_target_preflight_reports_malformed_python_version(monkeypatch):
         "meshy-dcc-core": "0.2.4",
         "meshy-dcc-touchdesigner": ADAPTER_VERSION,
         "site_packages": "site-packages",
+        "mode": "python",
+        "adapter_path": "site-packages",
     }
     monkeypatch.setattr(
         subprocess,
@@ -361,6 +363,8 @@ def test_target_preflight_reports_malformed_core_version(monkeypatch):
         "meshy-dcc-core": "unknown",
         "meshy-dcc-touchdesigner": ADAPTER_VERSION,
         "site_packages": "site-packages",
+        "mode": "python",
+        "adapter_path": "site-packages",
     }
     monkeypatch.setattr(
         subprocess,
@@ -433,6 +437,8 @@ def test_receipt_write_side_is_decoupled_from_the_report_field(tmp_path):
         "dcc_path": "TouchDesigner.exe",
         "python": "python.exe",
         "site_packages": "site-packages",
+        "mode": "python",
+        "adapter_path": "site-packages",
     }
 
     install_artifacts(report, {"bootstrap.py": "managed", "execute_dat.py": "managed"})
@@ -471,6 +477,8 @@ def test_install_refuses_unowned_artifacts(tmp_path):
         "dcc_path": "TouchDesigner.exe",
         "python": "python.exe",
         "site_packages": "site-packages",
+        "mode": "python",
+        "adapter_path": "site-packages",
     }
 
     with pytest.raises(InstallFailure, match="unowned") as caught:
@@ -496,6 +504,8 @@ def test_failed_upgrade_restores_previous_artifacts_and_receipt(tmp_path, monkey
         "dcc_path": "TouchDesigner.exe",
         "python": "python.exe",
         "site_packages": "site-packages",
+        "mode": "python",
+        "adapter_path": "site-packages",
     }
     previous = {"bootstrap.py": "old bootstrap", "execute_dat.py": "old execute"}
     install_files.install_artifacts(report, previous)
@@ -561,7 +571,7 @@ def test_rendered_bootstrap_records_startup_failure(tmp_path, monkeypatch):
     monkeypatch.setenv("MESHY_DCC_TOUCHDESIGNER_BOOTSTRAP_ERROR_LOG", str(log))
     bootstrap = render_bootstrap(repr(str(tmp_path / "missing-adapter")))
 
-    with pytest.raises(RuntimeError, match="adapter path not found"):
+    with pytest.raises(RuntimeError, match="no longer installed"):
         exec(compile(bootstrap, "bootstrap.py", "exec"), {})
 
     summary = bootstrap_error_summary()

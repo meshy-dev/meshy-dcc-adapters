@@ -6,41 +6,42 @@ The adapter embeds the Meshy DCC HTTP runtime in TouchDesigner, registers the in
 
 ## Install
 
-TouchDesigner 2025 uses Python 3.11. Install this package into the interpreter
-that TouchDesigner will import, inspect the machine-readable plan, and apply the
-receipt-owned integration:
-
 ```text
-python -m pip install --upgrade meshy-dcc-touchdesigner
-meshy-dcc-touchdesigner install --dry-run --json
-meshy-dcc-touchdesigner install --yes --json
-meshy-dcc-touchdesigner verify --json
+meshy-dcc install --dcc-type touchdesigner
 ```
 
-TouchDesigner physically stores startup callbacks in a project Execute DAT, so
-the installer returns one structured `file_edit` and exit code 50 until that
-edit and a restart are complete. See [install.md](install.md) for supported
-platforms, exact flags and exit codes, the `TDPyEnvManager`/Preferences manual
-route, upgrade, uninstall, verification, and recovery.
+installs the package (the adapter, `meshy_dcc_core` and a Python for the
+installer) and runs `bin/meshy-dcc-touchdesigner install --dcc-path
+<TouchDesigner> --yes --json`. That writes two files and a receipt under
+`~/.meshy-dcc/` and nothing else:
 
-## Start in TouchDesigner
+- `~/.meshy-dcc/touchdesigner/bootstrap.py` puts the package's `plugin/python`
+  on TouchDesigner's `sys.path` and starts the adapter;
+- `~/.meshy-dcc/touchdesigner/execute_dat.py` holds the `onStart()` /
+  `onExit()` callbacks that run it.
 
-Run this from the Textport or an Execute DAT `onStart()` callback:
+TouchDesigner keeps startup code inside each project, so connecting a project
+is a one-time step: add an Execute DAT, paste `execute_dat.py` into it, turn
+on its **Start** and **Exit** parameters and save the project. Every time that
+project opens, the adapter starts and registers with the Meshy DCC gateway.
+[install.md](install.md) walks through it, along with verify, upgrade,
+uninstall and troubleshooting.
 
-```python
-import meshy_dcc_touchdesigner
+## Import a Meshy model
 
-server = meshy_dcc_touchdesigner.start_server()
-print(server.mcp_url)
-```
+The `meshy-touchdesigner` skill brings a downloaded Meshy model into the open
+project:
 
-`start_server()` is idempotent inside one TouchDesigner process. It loads the bundled skill by default, selects an OS-assigned loopback port, starts the main-thread pump, and advertises the instance to a running Meshy DCC gateway. Stop it explicitly during project teardown when needed:
+| Tool | What it does |
+| --- | --- |
+| `meshy_touchdesigner__import_model` | Imports one local `.glb`/`.gltf`, `.fbx` or `.usdz`/`.usd`/`.usda`/`.usdc` with TouchDesigner's glTF In, FBX or USD COMP (under `/project1` by default) and pulses Import |
+| `meshy_touchdesigner__inspect_model` | Reads back the Geometry COMPs and their SOP/POP meshes, each MAT's texture maps (`basecolormap`, `normalmap`, `roughnessmap`, `metallicmap`, ...) with the TOP and resolution they resolve to, and whether the material wiring is complete |
 
-```python
-meshy_dcc_touchdesigner.stop_server()
-```
+Only local files are imported and nothing in a model runs. A glTF/GLB whose
+buffers or images point outside its own folder is refused, as is a USDZ with
+entries outside the package. GLB from Meshy is the recommended format.
 
-## Typed tools
+## Operator graph tools (`touchdesigner-scripting`)
 
 | Tool | Contract | Risk |
 | --- | --- | --- |
@@ -77,17 +78,19 @@ The public contract is typed-only: it has no arbitrary Python escape hatch. Recu
 
 ## Development
 
-```powershell
-py -3.11 -m pip install -e ".[dev]"
-pytest
-ruff check .
-ruff format --check .
-meshy-dcc lint src/meshy_dcc_touchdesigner/skills/touchdesigner-scripting --warnings-as-errors
-python -m build
-python -m twine check dist/*
+```sh
+uv venv --python 3.11 .venv
+uv pip install --python .venv/bin/python --no-deps <meshy_dcc_core wheel> -e .
+uv pip install --python .venv/bin/python pytest pyyaml jsonschema
+PYTHONPATH=src:. .venv/bin/python -m pytest tests
+.venv/bin/python tools/lint_skills.py
+python packaging/build_package.py --core-wheel <meshy_dcc_core wheel> --platform macos-arm64
 ```
 
-Unit and contract tests use a deterministic TouchDesigner API double. A release additionally requires a real TouchDesigner process, six readiness checks, discovery of all 19 typed tools, and a create/connect/layout/set/pulse/DAT/timeline/capture/save/delete chain through `meshy-dcc`; simulation alone is not release evidence.
+Unit and contract tests use a deterministic TouchDesigner API double. A
+release is also checked against a real TouchDesigner: install from the built
+package, connect a project, import a GLB with PBR textures, read the material
+maps back, capture a texture, save, stop and uninstall.
 
 ## License
 

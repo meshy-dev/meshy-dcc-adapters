@@ -35,6 +35,7 @@ from meshy_dcc_core.server_base import DccServerBase
 from meshy_dcc_touchdesigner import _env
 from meshy_dcc_touchdesigner.__version__ import __version__
 from meshy_dcc_touchdesigner._host_info import touchdesigner_release
+from meshy_dcc_touchdesigner._safe_stop import attach_safe_stop
 from meshy_dcc_touchdesigner.host import TouchDesignerInlineCallableDispatcher
 
 logger = logging.getLogger(__name__)
@@ -244,6 +245,7 @@ class TouchDesignerMcpServer(DccServerBase):
         # The bridge stores a callable wrapper; the adapter owns the source
         # dispatcher that installs TouchDesigner's native timer pump.
         self._td_dispatcher: Any = options.dispatcher if options.execution_bridge is None else None
+        self._safe_stop_url: Optional[str] = None
 
     # ── TouchDesigner version detection ───────────────────────────────────
 
@@ -299,6 +301,11 @@ class TouchDesignerMcpServer(DccServerBase):
         except Exception:
             super().stop()
             raise
+        try:
+            if self._safe_stop_url is None:
+                self._safe_stop_url = attach_safe_stop(self, self._td_dispatcher)
+        except Exception as exc:
+            logger.warning("[%s] safe stop unavailable: %s", _DCC_NAME, exc)
         return self
 
     def stop(self) -> None:

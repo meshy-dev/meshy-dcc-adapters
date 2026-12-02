@@ -1,4 +1,10 @@
-"""Agent-first installation lifecycle CLI for TouchDesigner."""
+"""Installer CLI for the TouchDesigner integration: install, upgrade, status, verify, uninstall.
+
+``meshy-dcc install --dcc-type touchdesigner`` runs
+``bin/meshy-dcc-touchdesigner install --dcc-path <TouchDesigner> --yes --json`` from the package.
+Exit codes: 0 done, 10 preflight refused, 30 not applied, 40 not verified,
+50 TouchDesigner holds a file open (close it and retry).
+"""
 
 from __future__ import annotations
 
@@ -19,6 +25,7 @@ from .install_contract import (
     runtime_core_version,
 )
 from .install_lifecycle import (
+    COMMAND,
     apply_install,
     plan,
     receipt_path,
@@ -29,13 +36,15 @@ from .install_lifecycle import (
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="meshy-dcc-touchdesigner")
+    parser = argparse.ArgumentParser(prog=COMMAND, description=__doc__.splitlines()[0])
     parser.add_argument("--version", action="version", version=__version__)
     subparsers = parser.add_subparsers(dest="command", required=True)
     for verb in sorted(LIFECYCLE_VERBS):
         lifecycle = subparsers.add_parser(verb)
         lifecycle.add_argument("--dcc-path", type=Path)
-        lifecycle.add_argument("--python", type=Path, dest="python_value")
+        lifecycle.add_argument(
+            "--python", type=Path, dest="python_value", help="development install into this Python 3.11"
+        )
         lifecycle.add_argument("--json", action="store_true", dest="as_json")
         lifecycle.add_argument("--yes", action="store_true")
         lifecycle.add_argument("--dry-run", action="store_true")
@@ -79,7 +88,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except InstallFailure as exc:
         next_steps = []
         if exc.exit_code == EXIT_REQUIRES_RESTART:
-            command = ["meshy-dcc-touchdesigner", args.command, "--yes", "--json"]
+            command = [COMMAND, args.command, "--yes", "--json"]
             if args.dcc_path is not None:
                 command.extend(["--dcc-path", str(args.dcc_path)])
             if args.python_value is not None:

@@ -10,10 +10,25 @@ upstream and shares no names with one. Keep `LICENSE` and `NOTICE` intact.
 - The adapter runs inside TouchDesigner 2025 on its embedded Python 3.11. Every
   TouchDesigner object is touched on the main thread through `td.run()`; the
   tool catalog is typed only, with no arbitrary Python or expression tool.
+- Install: the package's `bin/meshy-dcc-touchdesigner install --dcc-path <TD>`
+  writes only `~/.meshy-dcc/touchdesigner/{bootstrap.py,execute_dat.py}` and
+  `~/.meshy-dcc/receipts/touchdesigner.json`, and exits 0. The user pastes
+  `execute_dat.py` into one Execute DAT per project (Start and Exit on); the
+  adapter starts when that project opens. `uninstall` removes the files, the
+  bootstrap log and empty folders, and never deletes a file the receipt does
+  not prove it wrote.
+- `meshy-touchdesigner` imports local model files only (glTF In / FBX / USD
+  COMP) and reads back geometry, MAT texture maps and TOP resolutions. Keep
+  the glTF external-reference check and the USDZ entry check.
+- The safe stop refuses with `unsaved_state_unknown` unless
+  `discard_unsaved` is set; TouchDesigner has no dirty flag to read.
 - Runs on the `meshy_dcc_core` wheel from meshy-dcc-core; the core range is in
   `pyproject.toml` and `_core_compat.py` (`MIN_CORE_VERSION`). Keep them in
   step.
 - Host-specific behavior belongs here, not in meshy-dcc-core.
+- Real-host checks use an isolated `HOME` for the installer, an isolated
+  `MESHY_DCC_REGISTRY_DIR`, data directory and gateway port, and
+  `MESHY_DCC_TOUCHDESIGNER_BOOTSTRAP_ERROR_LOG` pointed at a test directory.
 
 Tests: install the `meshy_dcc_core` wheel (`--no-deps`), this package
 (`--no-deps -e .`) and `pytest pyyaml jsonschema` into a venv, then
