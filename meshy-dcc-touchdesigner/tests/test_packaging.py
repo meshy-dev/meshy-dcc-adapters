@@ -18,7 +18,7 @@ def _packaging_module():
 
 def test_release_zip_bootstraps_the_embedded_wheel(tmp_path):
     module = _packaging_module()
-    wheel = tmp_path / "dcc_mcp_touchdesigner-0.1.0-py3-none-any.whl"
+    wheel = tmp_path / "meshy_dcc_touchdesigner-0.1.0-py3-none-any.whl"
     wheel.write_bytes(b"wheel")
     archive = tmp_path / "release.zip"
 
@@ -27,8 +27,8 @@ def test_release_zip_bootstraps_the_embedded_wheel(tmp_path):
     with ZipFile(archive) as bundle:
         assert bundle.namelist() == [
             "bootstrap.py",
-            "payload/dcc_mcp_touchdesigner-0.1.0-py3-none-any.whl",
+            "payload/meshy_dcc_touchdesigner-0.1.0-py3-none-any.whl",
         ]
         bootstrap = bundle.read("bootstrap.py").decode("utf-8")
-    assert "\"payload\", 'dcc_mcp_touchdesigner-0.1.0-py3-none-any.whl'" in bootstrap
+    assert "\"payload\", 'meshy_dcc_touchdesigner-0.1.0-py3-none-any.whl'" in bootstrap
     assert "sys.path.insert(0, _WHEEL)" in bootstrap

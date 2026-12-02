@@ -28,7 +28,7 @@ class _FakeTd:
 
 
 def test_timer_pump_uses_cancellable_td_run(monkeypatch):
-    from dcc_mcp_touchdesigner.host import TouchDesignerTimerPump
+    from meshy_dcc_touchdesigner.host import TouchDesignerTimerPump
 
     td = _FakeTd()
     monkeypatch.setitem(sys.modules, "td", td)
@@ -40,7 +40,7 @@ def test_timer_pump_uses_cancellable_td_run(monkeypatch):
     assert len(td.runs) == 1
     assert td.runs[0].kwargs == {
         "endFrame": True,
-        "group": "dcc-mcp-touchdesigner-pump",
+        "group": "meshy-dcc-touchdesigner-pump",
     }
 
     td.runs[0].callback()
@@ -59,7 +59,7 @@ def test_timer_pump_uses_cancellable_td_run(monkeypatch):
 
 
 def test_timer_pump_install_is_idempotent(monkeypatch):
-    from dcc_mcp_touchdesigner.host import TouchDesignerTimerPump
+    from meshy_dcc_touchdesigner.host import TouchDesignerTimerPump
 
     td = _FakeTd()
     monkeypatch.setitem(sys.modules, "td", td)

@@ -6,9 +6,9 @@ from importlib.metadata import version
 from pathlib import Path
 
 import yaml
-from dcc_mcp_core import validate_skill
+from meshy_dcc_core import validate_skill
 
-SKILL_ROOT = Path(__file__).parent.parent / "src" / "dcc_mcp_touchdesigner" / "skills" / "touchdesigner-scripting"
+SKILL_ROOT = Path(__file__).parent.parent / "src" / "meshy_dcc_touchdesigner" / "skills" / "touchdesigner-scripting"
 
 
 def test_tools_yaml_exposes_typed_authoring_and_artifact_chain():
@@ -46,7 +46,7 @@ def test_tools_yaml_exposes_typed_authoring_and_artifact_chain():
     assert len(tools) == 19
 
     frontmatter = yaml.safe_load((SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8").split("---", 2)[1])
-    assert frontmatter["metadata"]["dcc-mcp"]["version"] == version("dcc-mcp-touchdesigner")
+    assert frontmatter["metadata"]["meshy-dcc"]["version"] == version("meshy-dcc-touchdesigner")
 
     report = validate_skill(str(SKILL_ROOT))
     assert not report.issues, report.issues
@@ -57,7 +57,7 @@ def test_arbitrary_python_script_is_not_packaged():
 
 
 def test_capability_manifest_declares_typed_only_public_surface():
-    from dcc_mcp_touchdesigner.capabilities import touchdesigner_capabilities_dict
+    from meshy_dcc_touchdesigner.capabilities import touchdesigner_capabilities_dict
 
     extensions = touchdesigner_capabilities_dict()["extensions"]
     assert extensions["typed_dat_content"] is True

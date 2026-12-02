@@ -1,36 +1,8 @@
-# dcc-mcp-touchdesigner
+# meshy-dcc-touchdesigner
 
-<p align="center">
-  <img src="docs/assets/dcc-mcp-touchdesigner.svg" alt="DCC-MCP · TouchDesigner" width="600">
-</p>
+Typed, main-thread-safe TouchDesigner control for [Meshy DCC](https://github.com/meshy-dev/meshy-dcc-core).
 
-Typed, main-thread-safe TouchDesigner control for the [DCC Model Context Protocol](https://github.com/dcc-mcp/dcc-mcp-core).
-
-The adapter embeds the DCC-MCP HTTP runtime in TouchDesigner, registers the instance with the local gateway, and executes TouchDesigner API work through the documented `td.run()` scheduler. Agents can inspect and edit operator networks, parameters, Unicode DAT content, and root timeline state, then save projects and export TOP images without sending TouchDesigner objects to background threads.
-
-![Typed request flows through a main-thread operator graph into a verified visual, project, and PNG artifact](docs/images/touchdesigner-scripting-showcase.webp)
-
-_Illustrative workflow visualization generated with OpenAI ImageGen from the retained source in `docs/images/sources`. It is not a TouchDesigner screenshot or host-validation artifact. The header uses an approved operator-network reference motif rather than an official host mark._
-
-<!-- dcc-mcp-coverage-pointer:start -->
-<!-- Generated from dcc-mcp-catalog.yml by scripts/generate_adapter_pointer.py in dcc-mcp/dcc-mcp-core. Do not edit by hand. -->
-## Part of the DCC-MCP host matrix
-
-**dcc-mcp-touchdesigner** — TouchDesigner adapter with 19 typed operator graph,
-parameter, DAT, timeline, capture, and project tools dispatched on the main thread.
-
-It is one of **47 host adapters** in the DCC-MCP catalog. Every adapter speaks the same
-MCP protocol and builds on the same core runtime contract; each one exposes the tools
-its own host needs on top of that.
-
-- [All host adapters and install metadata](https://dcc-mcp.github.io/ecosystem)
-- [Host matrix on the core README](https://github.com/dcc-mcp/dcc-mcp-core#readme)
-- [Showcase](https://dcc-mcp.github.io/showcase)
-
-This block is generated from the catalog entry in
-[`dcc-mcp-catalog.yml`](https://github.com/dcc-mcp/dcc-mcp-core/blob/main/dcc-mcp-catalog.yml).
-Re-run the generator after changing the catalog.
-<!-- dcc-mcp-coverage-pointer:end -->
+The adapter embeds the Meshy DCC HTTP runtime in TouchDesigner, registers the instance with the local gateway, and executes TouchDesigner API work through the documented `td.run()` scheduler. Agents can inspect and edit operator networks, parameters, Unicode DAT content, and root timeline state, then save projects and export TOP images without sending TouchDesigner objects to background threads.
 
 ## Install
 
@@ -39,10 +11,10 @@ that TouchDesigner will import, inspect the machine-readable plan, and apply the
 receipt-owned integration:
 
 ```text
-python -m pip install --upgrade dcc-mcp-touchdesigner
-dcc-mcp-touchdesigner install --dry-run --json
-dcc-mcp-touchdesigner install --yes --json
-dcc-mcp-touchdesigner verify --json
+python -m pip install --upgrade meshy-dcc-touchdesigner
+meshy-dcc-touchdesigner install --dry-run --json
+meshy-dcc-touchdesigner install --yes --json
+meshy-dcc-touchdesigner verify --json
 ```
 
 TouchDesigner physically stores startup callbacks in a project Execute DAT, so
@@ -56,16 +28,16 @@ route, upgrade, uninstall, verification, and recovery.
 Run this from the Textport or an Execute DAT `onStart()` callback:
 
 ```python
-import dcc_mcp_touchdesigner
+import meshy_dcc_touchdesigner
 
-server = dcc_mcp_touchdesigner.start_server()
+server = meshy_dcc_touchdesigner.start_server()
 print(server.mcp_url)
 ```
 
-`start_server()` is idempotent inside one TouchDesigner process. It loads the bundled skill by default, selects an OS-assigned loopback port, starts the main-thread pump, and advertises the instance to a running DCC-MCP gateway. Stop it explicitly during project teardown when needed:
+`start_server()` is idempotent inside one TouchDesigner process. It loads the bundled skill by default, selects an OS-assigned loopback port, starts the main-thread pump, and advertises the instance to a running Meshy DCC gateway. Stop it explicitly during project teardown when needed:
 
 ```python
-dcc_mcp_touchdesigner.stop_server()
+meshy_dcc_touchdesigner.stop_server()
 ```
 
 ## Typed tools
@@ -93,15 +65,15 @@ All 19 tools have JSON input/output contracts and are dispatched on TouchDesigne
 
 ## Security controls
 
-The public contract is typed-only: it has no arbitrary Python escape hatch. Recursive graph, parameter, connector, JSON, and DAT operations are bounded; DAT writes use optional SHA-256 optimistic concurrency and only target Text/Table DATs. DAT text is treated as arbitrary Unicode data rather than a finite language list: RTL text, combining marks, ZWJ sequences, and non-BMP characters are preserved without language detection or normalization. Operator and parameter identifiers still follow TouchDesigner's own naming rules. The adapter binds to loopback by default. Do not expose the per-instance port directly to an untrusted network. Use the DCC-MCP gateway when multiple instances or attributable agent sessions are required.
+The public contract is typed-only: it has no arbitrary Python escape hatch. Recursive graph, parameter, connector, JSON, and DAT operations are bounded; DAT writes use optional SHA-256 optimistic concurrency and only target Text/Table DATs. DAT text is treated as arbitrary Unicode data rather than a finite language list: RTL text, combining marks, ZWJ sequences, and non-BMP characters are preserved without language detection or normalization. Operator and parameter identifiers still follow TouchDesigner's own naming rules. The adapter binds to loopback by default. Do not expose the per-instance port directly to an untrusted network. Use the Meshy DCC gateway when multiple instances or attributable agent sessions are required.
 
 ## Runtime configuration
 
 | Variable | Purpose |
 | --- | --- |
-| `DCC_MCP_TOUCHDESIGNER_SKILL_PATHS` | Additional skill directories |
-| `DCC_MCP_TOUCHDESIGNER_METRICS` | Enable Prometheus `/metrics` |
-| `DCC_MCP_TOUCHDESIGNER_ENABLE_GATEWAY_FAILOVER` | Enable gateway failover; on by default |
+| `MESHY_DCC_TOUCHDESIGNER_SKILL_PATHS` | Additional skill directories |
+| `MESHY_DCC_TOUCHDESIGNER_METRICS` | Enable Prometheus `/metrics` |
+| `MESHY_DCC_TOUCHDESIGNER_ENABLE_GATEWAY_FAILOVER` | Enable gateway failover; on by default |
 
 ## Development
 
@@ -110,12 +82,12 @@ py -3.11 -m pip install -e ".[dev]"
 pytest
 ruff check .
 ruff format --check .
-dcc-mcp-cli lint src/dcc_mcp_touchdesigner/skills/touchdesigner-scripting --warnings-as-errors
+meshy-dcc lint src/meshy_dcc_touchdesigner/skills/touchdesigner-scripting --warnings-as-errors
 python -m build
 python -m twine check dist/*
 ```
 
-Unit and contract tests use a deterministic TouchDesigner API double. A release additionally requires a real TouchDesigner process, six readiness checks, discovery of all 19 typed tools, and a create/connect/layout/set/pulse/DAT/timeline/capture/save/delete chain through `dcc-mcp-cli`; simulation alone is not release evidence.
+Unit and contract tests use a deterministic TouchDesigner API double. A release additionally requires a real TouchDesigner process, six readiness checks, discovery of all 19 typed tools, and a create/connect/layout/set/pulse/DAT/timeline/capture/save/delete chain through `meshy-dcc`; simulation alone is not release evidence.
 
 ## License
 

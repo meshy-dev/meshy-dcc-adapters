@@ -11,7 +11,7 @@ from unittest.mock import patch
 def _builtin_skills_dir() -> str:
     from pathlib import Path
 
-    return str(Path(__file__).parent.parent / "src" / "dcc_mcp_touchdesigner" / "skills")
+    return str(Path(__file__).parent.parent / "src" / "meshy_dcc_touchdesigner" / "skills")
 
 
 # ── TouchDesignerMcpServer unit tests ─────────────────────────────────────────
@@ -19,27 +19,27 @@ def _builtin_skills_dir() -> str:
 
 class TestTouchDesignerMcpServerBasic:
     def test_instantiation(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(port=0)
         assert server is not None
 
     def test_default_port(self):
-        from dcc_mcp_touchdesigner.server import DEFAULT_PORT, TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import DEFAULT_PORT, TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer()
         assert server.port == DEFAULT_PORT
 
     def test_explicit_zero_port_overrides_environment(self, monkeypatch):
-        from dcc_mcp_touchdesigner.server import TouchDesignerServerOptions
+        from meshy_dcc_touchdesigner.server import TouchDesignerServerOptions
 
-        monkeypatch.setenv("DCC_MCP_TOUCHDESIGNER_PORT", "18765")
+        monkeypatch.setenv("MESHY_DCC_TOUCHDESIGNER_PORT", "18765")
         assert TouchDesignerServerOptions(port=0).to_core_options().port == 0
 
     def test_core_options_identify_gui_adapter_and_current_process(self):
         import os
 
-        from dcc_mcp_touchdesigner.server import SERVER_VERSION, TouchDesignerServerOptions
+        from meshy_dcc_touchdesigner.server import SERVER_VERSION, TouchDesignerServerOptions
 
         options = TouchDesignerServerOptions(port=0).to_core_options()
 
@@ -49,35 +49,35 @@ class TestTouchDesignerMcpServerBasic:
         assert options.observability.enable_job_persistence is True
 
     def test_custom_port(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(port=19999)
         assert server.port == 19999
 
     def test_extra_skill_paths_stored(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(extra_skill_paths=["/tmp/extra"])
         assert "/tmp/extra" in server._extra_skill_paths
 
     def test_not_running_initially(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer()
         assert not server.is_running
 
     def test_mcp_url_none_when_not_running(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer()
         assert server.mcp_url is None
 
     def test_dispatcher_is_wrapped_as_execution_bridge(self):
-        from dcc_mcp_touchdesigner.host import (
+        from meshy_dcc_touchdesigner.host import (
             TouchDesignerCallableDispatcher,
             TouchDesignerInlineCallableDispatcher,
         )
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         dispatcher = TouchDesignerCallableDispatcher()
         server = TouchDesignerMcpServer(port=0, dispatcher=dispatcher)
@@ -89,11 +89,11 @@ class TestTouchDesignerMcpServerBasic:
         assert mode.bridge.dispatch_callable(lambda: "ok") == "ok"
 
     def test_core_backed_ui_dispatcher_is_used_as_execution_bridge(self):
-        from dcc_mcp_touchdesigner.host import (
+        from meshy_dcc_touchdesigner.host import (
             TouchDesignerInlineCallableDispatcher,
             TouchDesignerUiDispatcher,
         )
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         dispatcher = TouchDesignerUiDispatcher()
         server = TouchDesignerMcpServer(port=0, dispatcher=dispatcher)
@@ -105,10 +105,10 @@ class TestTouchDesignerMcpServerBasic:
         assert mode.bridge.dispatch_callable(lambda: "ok", thread_affinity="main") == "ok"
 
     def test_explicit_execution_bridge_takes_precedence(self):
-        from dcc_mcp_core import HostExecutionBridge
+        from meshy_dcc_core import HostExecutionBridge
 
-        from dcc_mcp_touchdesigner.host import TouchDesignerCallableDispatcher
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.host import TouchDesignerCallableDispatcher
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         dispatcher = TouchDesignerCallableDispatcher()
         bridge = HostExecutionBridge(dispatcher=dispatcher)
@@ -127,14 +127,14 @@ class TestSkillPathCollection:
     """_collect_skill_paths respects all path sources."""
 
     def test_builtin_always_included(self):
-        from dcc_mcp_touchdesigner.server import _BUILTIN_SKILLS_DIR, TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import _BUILTIN_SKILLS_DIR, TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer()
         paths = server._collect_skill_paths()
         assert str(_BUILTIN_SKILLS_DIR) in paths
 
     def test_extra_paths_take_priority(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         with tempfile.TemporaryDirectory() as tmp:
             server = TouchDesignerMcpServer(extra_skill_paths=[tmp])
@@ -142,7 +142,7 @@ class TestSkillPathCollection:
             assert paths[0] == tmp
 
     def test_env_var_touchdesigner_skill_paths(self):
-        from dcc_mcp_touchdesigner.server import _ENV_EXTRA_SKILL_PATHS, TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import _ENV_EXTRA_SKILL_PATHS, TouchDesignerMcpServer
 
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict("os.environ", {_ENV_EXTRA_SKILL_PATHS: tmp}):
@@ -151,7 +151,7 @@ class TestSkillPathCollection:
                 assert tmp in paths
 
     def test_env_var_generic_skill_paths(self):
-        from dcc_mcp_touchdesigner.server import _ENV_GENERIC_SKILL_PATHS, TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import _ENV_GENERIC_SKILL_PATHS, TouchDesignerMcpServer
 
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict("os.environ", {_ENV_GENERIC_SKILL_PATHS: tmp}):
@@ -160,14 +160,14 @@ class TestSkillPathCollection:
                 assert tmp in paths
 
     def test_nonexistent_paths_excluded(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(extra_skill_paths=["/nonexistent/path/xyz"])
         paths = server._collect_skill_paths()
         assert "/nonexistent/path/xyz" not in paths
 
     def test_no_duplicates(self):
-        from dcc_mcp_touchdesigner.server import _BUILTIN_SKILLS_DIR, TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import _BUILTIN_SKILLS_DIR, TouchDesignerMcpServer
 
         builtin = str(_BUILTIN_SKILLS_DIR)
         server = TouchDesignerMcpServer(extra_skill_paths=[builtin])
@@ -179,8 +179,8 @@ class TestServerLifecycle:
     """Start/stop lifecycle tests using a real McpHttpServer."""
 
     def test_start_and_stop_drive_source_ui_dispatcher(self):
-        from dcc_mcp_touchdesigner.host import TouchDesignerUiDispatcher
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.host import TouchDesignerUiDispatcher
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         class FakePump:
             def __init__(self):
@@ -205,7 +205,7 @@ class TestServerLifecycle:
         assert not pump.is_installed
 
     def test_start_and_stop(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(port=0)
         server.start()
@@ -217,7 +217,7 @@ class TestServerLifecycle:
         assert not server.is_running
 
     def test_start_idempotent(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(port=0)
         server.start()
@@ -227,13 +227,13 @@ class TestServerLifecycle:
         server.stop()
 
     def test_stop_noop_when_not_running(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(port=0)
         server.stop()  # should not raise
 
     def test_port_updated_after_start(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(port=0)
         server.start()
@@ -244,7 +244,7 @@ class TestServerLifecycle:
             server.stop()
 
     def test_mcp_url_contains_port(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(port=0)
         server.start()
@@ -259,49 +259,49 @@ class TestProgressiveLoading:
     """Progressive skill loading API: discover_skills / load_skill / unload_skill."""
 
     def test_list_skills_returns_list_before_start(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(port=0)
         assert server.list_skills() == []
 
     def test_find_skills_returns_list_before_start(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(port=0)
         assert server.find_skills() == []
 
     def test_discover_skills_returns_zero_before_start(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(port=0)
         assert server.discover_skills() == 0
 
     def test_loaded_skill_count_before_start(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(port=0)
         assert server.loaded_skill_count() == 0
 
     def test_is_skill_loaded_before_start(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(port=0)
         assert not server.is_skill_loaded("touchdesigner-scripting")
 
     def test_load_skill_returns_false_when_not_discovered(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(port=0)
         assert server.load_skill("touchdesigner-scripting") is False
 
     def test_unload_skill_returns_false_when_not_discovered(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(port=0)
         assert server.unload_skill("touchdesigner-scripting") is False
 
     def test_list_skills_after_start(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(port=0)
         server.start()
@@ -312,7 +312,7 @@ class TestProgressiveLoading:
             server.stop()
 
     def test_find_skills_after_start(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(port=0)
         server.start()
@@ -326,7 +326,7 @@ class TestProgressiveLoading:
 
     def _make_server_with_mock(self, mock_inner):
         """Return a running TouchDesignerMcpServer whose inner _server is mock_inner."""
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(port=0)
         server.start()
@@ -453,18 +453,18 @@ class TestModuleSingleton:
     """Module-level start_server / stop_server singleton pattern."""
 
     def setup_method(self):
-        from dcc_mcp_touchdesigner import server as srv_mod
+        from meshy_dcc_touchdesigner import server as srv_mod
 
         srv_mod._server_instance = None
 
     def teardown_method(self):
-        from dcc_mcp_touchdesigner import server as srv_mod
+        from meshy_dcc_touchdesigner import server as srv_mod
 
         if srv_mod._server_instance is not None:
             srv_mod.stop_server()
 
     def test_start_stop(self):
-        from dcc_mcp_touchdesigner.server import get_server, start_server, stop_server
+        from meshy_dcc_touchdesigner.server import get_server, start_server, stop_server
 
         server = start_server(port=0)
         assert server is not None
@@ -473,7 +473,7 @@ class TestModuleSingleton:
         assert get_server() is None
 
     def test_start_idempotent(self):
-        from dcc_mcp_touchdesigner.server import start_server, stop_server
+        from meshy_dcc_touchdesigner.server import start_server, stop_server
 
         s1 = start_server(port=0)
         s2 = start_server(port=0)
@@ -481,12 +481,12 @@ class TestModuleSingleton:
         stop_server()
 
     def test_get_server_none_when_not_running(self):
-        from dcc_mcp_touchdesigner.server import get_server
+        from meshy_dcc_touchdesigner.server import get_server
 
         assert get_server() is None
 
     def test_stop_noop_when_not_running(self):
-        from dcc_mcp_touchdesigner.server import stop_server
+        from meshy_dcc_touchdesigner.server import stop_server
 
         stop_server()
         stop_server()
@@ -499,7 +499,7 @@ class TestVersionDetection:
         import sys
         from types import SimpleNamespace
 
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         monkeypatch.setitem(
             sys.modules,
@@ -513,7 +513,7 @@ class TestVersionDetection:
         import sys
         from types import SimpleNamespace
 
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         monkeypatch.setitem(
             sys.modules,
@@ -524,7 +524,7 @@ class TestVersionDetection:
         assert server._version_string() == "099.12345"
 
     def test_version_unknown_outside_td(self):
-        from dcc_mcp_touchdesigner.server import TouchDesignerMcpServer
+        from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer
 
         server = TouchDesignerMcpServer(port=0)
         assert server._version_string() == "unknown"

@@ -3,16 +3,16 @@ requires = ["hatchling>=1.26"]
 build-backend = "hatchling.build"
 
 [project]
-name = "dcc-mcp-touchdesigner"
-version = "0.1.4"
-description = "TouchDesigner integration for the DCC Model Context Protocol (MCP) ecosystem — embeds a Streamable HTTP MCP server directly inside TouchDesigner"
-authors = [{ name = "Long Hao", email = "hal.long@outlook.com" }]
+name = "meshy-dcc-touchdesigner"
+version = "0.1.0"
+description = "TouchDesigner adapter for Meshy DCC: typed, main-thread-safe operator graph tools inside TouchDesigner"
+authors = [{ name = "Meshy", email = "support@meshy.ai" }]
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
-keywords = ["touchdesigner", "mcp", "dcc", "ai", "llm", "model-context-protocol"]
+keywords = ["touchdesigner", "mcp", "dcc", "meshy"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
@@ -24,46 +24,41 @@ classifiers = [
     "Topic :: Multimedia :: Graphics",
 ]
 
-dependencies = ["dcc-mcp-core>=0.19.91,<1.0.0"]
+dependencies = ["meshy-dcc-core>=0.2.0,<0.3.0"]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
-    "pytest-cov>=4.0",
-    "pytest-mock>=3.0",
     "ruff>=0.8.0",
     "pyyaml>=5.0",
-    "build>=1.2",
-    "twine>=7.0; python_version >= '3.10'",
-    "twine>=6.2,<7.0; python_version < '3.10'",
+    "jsonschema>=4.18",
 ]
 
 [project.urls]
-Homepage = "https://github.com/dcc-mcp/dcc-mcp-touchdesigner"
-Repository = "https://github.com/dcc-mcp/dcc-mcp-touchdesigner"
-Issues = "https://github.com/dcc-mcp/dcc-mcp-touchdesigner/issues"
+Homepage = "https://github.com/meshy-dev/meshy-dcc-adapters/tree/main/meshy-dcc-touchdesigner"
+Repository = "https://github.com/meshy-dev/meshy-dcc-adapters"
+Issues = "https://github.com/meshy-dev/meshy-dcc-adapters/issues"
 
-[project.entry-points."dcc_mcp.adapters"]
-touchdesigner = "dcc_mcp_touchdesigner:TouchDesignerMcpServer"
+[project.entry-points."meshy_dcc.adapters"]
+touchdesigner = "meshy_dcc_touchdesigner:TouchDesignerMcpServer"
 
 [project.scripts]
-dcc-mcp-touchdesigner = "dcc_mcp_touchdesigner.cli:main"
+meshy-dcc-touchdesigner = "meshy_dcc_touchdesigner.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/dcc_mcp_touchdesigner"]
-artifacts = ["src/dcc_mcp_touchdesigner/skills/**"]
+packages = ["src/meshy_dcc_touchdesigner"]
+artifacts = ["src/meshy_dcc_touchdesigner/skills/**"]
 
 [tool.hatch.build.targets.sdist]
-exclude = [
-    "docs/**/*.png",
-    "docs/**/*.svg",
-    "docs/**/*.webp",
-    "/.venv",
-    "/build",
-    "/dist",
-    "/venv",
-    "/work",
-    "/work-*",
+include = [
+    "src/meshy_dcc_touchdesigner",
+    "tests",
+    "tools",
+    "README.md",
+    "install.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE",
 ]
 
 [tool.pytest.ini_options]
@@ -78,18 +73,6 @@ markers = [
     "packaging: tests for packaging that require network access to PyPI",
 ]
 
-[tool.coverage.run]
-source = ["dcc_mcp_touchdesigner"]
-branch = true
-omit = ["tests/*"]
-
-[tool.coverage.report]
-exclude_lines = [
-    "pragma: no cover",
-    "if TYPE_CHECKING:",
-    "raise NotImplementedError",
-]
-
 [tool.ruff]
 line-length = 120
 target-version = "py39"
@@ -99,4 +82,4 @@ select = ["E", "F", "I", "W"]
 ignore = ["E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["dcc_mcp_touchdesigner"]
+known-first-party = ["meshy_dcc_touchdesigner"]

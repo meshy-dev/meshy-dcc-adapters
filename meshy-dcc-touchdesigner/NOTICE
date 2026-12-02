@@ -1,0 +1,9 @@
+Meshy DCC for TouchDesigner
+Copyright (c) 2026 Meshy
+
+This product contains code derived from dcc-mcp-touchdesigner
+(https://github.com/dcc-mcp/dcc-mcp-touchdesigner, tag v0.1.4, commit
+a6affd188aba9b82349113ae20dd589833b87784), declared under the MIT License in
+its pyproject.toml (license and classifier) and README.md. The upstream
+repository had no standalone LICENSE file at that commit. The MIT License text,
+with the upstream author's copyright notice, is included in LICENSE.

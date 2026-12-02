@@ -172,7 +172,7 @@ def fake_td(monkeypatch):
 
 
 def test_project_and_operator_inspection(fake_td):
-    from dcc_mcp_touchdesigner.operations import (
+    from meshy_dcc_touchdesigner.operations import (
         get_operator_parameters,
         get_project_info,
         inspect_operator,
@@ -199,7 +199,7 @@ def test_project_and_operator_inspection(fake_td):
 
 
 def test_create_connect_update_and_delete(fake_td):
-    from dcc_mcp_touchdesigner.operations import (
+    from meshy_dcc_touchdesigner.operations import (
         connect_operators,
         create_operator,
         delete_operator,
@@ -236,7 +236,7 @@ def test_create_connect_update_and_delete(fake_td):
 
 
 def test_connect_accepts_equivalent_host_connector_proxy(fake_td):
-    from dcc_mcp_touchdesigner.operations import connect_operators
+    from meshy_dcc_touchdesigner.operations import connect_operators
 
     source = fake_td._operators["/project1/noise1"]
     target = fake_td._operators["/project1"]
@@ -249,7 +249,7 @@ def test_connect_accepts_equivalent_host_connector_proxy(fake_td):
 
 
 def test_operator_layout_is_bounded_atomic_and_verified(fake_td):
-    from dcc_mcp_touchdesigner.operations import TouchDesignerOperationError, set_operator_layout
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, set_operator_layout
 
     operator = fake_td._operators["/project1/noise1"]
 
@@ -264,7 +264,7 @@ def test_operator_layout_is_bounded_atomic_and_verified(fake_td):
 
 
 def test_create_requires_host_registration_and_cleans_up_unverified_operator(fake_td):
-    from dcc_mcp_touchdesigner.operations import TouchDesignerOperationError, create_operator
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, create_operator
 
     parent = fake_td._operators["/project1"]
     orphan = _Operator("orphan1", "/project1/orphan1", "nullTOP", "TOP")
@@ -277,7 +277,7 @@ def test_create_requires_host_registration_and_cleans_up_unverified_operator(fak
 
 
 def test_failed_connection_readback_restores_the_previous_input(fake_td):
-    from dcc_mcp_touchdesigner.operations import TouchDesignerOperationError, connect_operators
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, connect_operators
 
     target = _Operator("grade1", "/project1/grade1", "levelTOP", "TOP")
     previous = _Operator("constant1", "/project1/constant1", "constantTOP", "TOP")
@@ -301,7 +301,7 @@ def test_failed_connection_readback_restores_the_previous_input(fake_td):
 
 
 def test_failed_disconnection_readback_restores_the_previous_input(fake_td):
-    from dcc_mcp_touchdesigner.operations import TouchDesignerOperationError, disconnect_operator_input
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, disconnect_operator_input
 
     target = _Operator("grade1", "/project1/grade1", "levelTOP", "TOP")
     source = fake_td._operators["/project1/noise1"]
@@ -329,7 +329,7 @@ def test_failed_disconnection_readback_restores_the_previous_input(fake_td):
 
 
 def test_failed_parameter_readback_restores_expression_mode(fake_td):
-    from dcc_mcp_touchdesigner.operations import TouchDesignerOperationError, set_operator_parameter
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, set_operator_parameter
 
     class _ExpressionParameter:
         name = "gain"
@@ -369,7 +369,7 @@ def test_failed_parameter_readback_restores_expression_mode(fake_td):
 
 
 def test_root_delete_and_existing_artifacts_are_rejected(fake_td, tmp_path):
-    from dcc_mcp_touchdesigner.operations import (
+    from meshy_dcc_touchdesigner.operations import (
         TouchDesignerOperationError,
         capture_top,
         delete_operator,
@@ -395,14 +395,14 @@ def test_root_delete_and_existing_artifacts_are_rejected(fake_td, tmp_path):
 
 
 def test_missing_operator_is_explicit(fake_td):
-    from dcc_mcp_touchdesigner.operations import TouchDesignerOperationError, list_operators
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, list_operators
 
     with pytest.raises(TouchDesignerOperationError, match="operator not found"):
         list_operators("/missing")
 
 
 def test_operator_and_parameter_inspection_are_bounded(fake_td):
-    from dcc_mcp_touchdesigner.operations import (
+    from meshy_dcc_touchdesigner.operations import (
         TouchDesignerOperationError,
         get_operator_parameters,
         list_operators,
@@ -420,7 +420,7 @@ def test_operator_and_parameter_inspection_are_bounded(fake_td):
 
 
 def test_unicode_dat_content_uses_optimistic_concurrency(fake_td):
-    from dcc_mcp_touchdesigner.operations import (
+    from meshy_dcc_touchdesigner.operations import (
         TouchDesignerOperationError,
         get_dat_content,
         set_dat_content,
@@ -444,7 +444,7 @@ def test_unicode_dat_content_uses_optimistic_concurrency(fake_td):
 
 
 def test_failed_dat_readback_restores_the_previous_content(fake_td):
-    from dcc_mcp_touchdesigner.operations import TouchDesignerOperationError, set_dat_content
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, set_dat_content
 
     class _NormalizingDat(_Dat):
         def __init__(self, name: str, path: str):
@@ -469,7 +469,7 @@ def test_failed_dat_readback_restores_the_previous_content(fake_td):
 
 
 def test_pulse_value_is_bounded_json(fake_td):
-    from dcc_mcp_touchdesigner.operations import TouchDesignerOperationError, pulse_operator_parameter
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, pulse_operator_parameter
 
     with pytest.raises(TouchDesignerOperationError, match="bounded JSON"):
         pulse_operator_parameter("/project1/noise1", "gain", value=object())
@@ -479,7 +479,7 @@ def test_pulse_value_is_bounded_json(fake_td):
 
 
 def test_dat_write_rejects_executable_dat_types(fake_td):
-    from dcc_mcp_touchdesigner.operations import TouchDesignerOperationError, set_dat_content
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, set_dat_content
 
     execute_dat = _Dat("execute1", "/project1/execute1", "executeDAT")
     fake_td._operators[execute_dat.path] = execute_dat
@@ -489,7 +489,7 @@ def test_dat_write_rejects_executable_dat_types(fake_td):
 
 
 def test_timeline_read_and_atomic_update(fake_td):
-    from dcc_mcp_touchdesigner.operations import get_timeline_state, set_timeline_state
+    from meshy_dcc_touchdesigner.operations import get_timeline_state, set_timeline_state
 
     before = get_timeline_state()
     update = set_timeline_state(frame=42.0, play=False, cook_rate=30.0, real_time=False)
@@ -505,7 +505,7 @@ def test_timeline_read_and_atomic_update(fake_td):
 
 
 def test_timeline_pauses_before_frame_mutation_and_resumes_last(fake_td):
-    from dcc_mcp_touchdesigner.operations import set_timeline_state
+    from meshy_dcc_touchdesigner.operations import set_timeline_state
 
     class _AdvancingTimeline:
         seconds = 0.0
@@ -547,7 +547,7 @@ def test_timeline_pauses_before_frame_mutation_and_resumes_last(fake_td):
 
 
 def test_timeline_readback_mismatch_rolls_back(fake_td):
-    from dcc_mcp_touchdesigner.operations import TouchDesignerOperationError, set_timeline_state
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, set_timeline_state
 
     class _RejectingProject(_Project):
         def __init__(self):
@@ -573,7 +573,7 @@ def test_timeline_readback_mismatch_rolls_back(fake_td):
 
 
 def test_delete_requires_host_readback(fake_td):
-    from dcc_mcp_touchdesigner.operations import TouchDesignerOperationError, delete_operator
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, delete_operator
 
     operator = _Operator("stuck1", "/project1/stuck1", "nullTOP", "TOP")
     operator.destroy = lambda: None
@@ -584,7 +584,7 @@ def test_delete_requires_host_readback(fake_td):
 
 
 def test_direct_calls_do_not_coerce_schema_types(fake_td, tmp_path):
-    from dcc_mcp_touchdesigner.operations import (
+    from meshy_dcc_touchdesigner.operations import (
         TouchDesignerOperationError,
         capture_top,
         list_operators,
@@ -613,7 +613,7 @@ def test_direct_calls_do_not_coerce_schema_types(fake_td, tmp_path):
 
 
 def test_project_save_reports_verified_incremented_active_path(fake_td, tmp_path):
-    from dcc_mcp_touchdesigner.operations import save_project
+    from meshy_dcc_touchdesigner.operations import save_project
 
     class _IncrementingProject(_Project):
         def save(self, path: str) -> bool:
@@ -635,7 +635,7 @@ def test_project_save_reports_verified_incremented_active_path(fake_td, tmp_path
 
 
 def test_capture_top_requires_a_real_top_family(fake_td, tmp_path):
-    from dcc_mcp_touchdesigner.operations import TouchDesignerOperationError, capture_top
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, capture_top
 
     save_capable_dat = _Top("not_a_top", "/project1/not_a_top", "textDAT", "DAT")
     fake_td._operators[save_capable_dat.path] = save_capable_dat

@@ -1,4 +1,4 @@
-"""Assemble dcc-mcp-touchdesigner release payload.
+"""Assemble meshy-dcc-touchdesigner release payload.
 
 Usage: python packaging/assemble_release.py
 
@@ -16,7 +16,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-BOOTSTRAP_TEMPLATE = (ROOT / "src" / "dcc_mcp_touchdesigner" / "resources" / "bootstrap.py.tmpl").read_text(
+BOOTSTRAP_TEMPLATE = (ROOT / "src" / "meshy_dcc_touchdesigner" / "resources" / "bootstrap.py.tmpl").read_text(
     encoding="utf-8"
 )
 
@@ -27,7 +27,7 @@ def build_wheel() -> Path:
         [sys.executable, "-m", "pip", "wheel", "--no-deps", "-w", str(DIST), str(ROOT)],
         check=True,
     )
-    wheels = sorted(DIST.glob("dcc_mcp_touchdesigner-*.whl"))
+    wheels = sorted(DIST.glob("meshy_dcc_touchdesigner-*.whl"))
     if not wheels:
         raise SystemExit("wheel build failed: no .whl found")
     return wheels[-1]
@@ -43,13 +43,13 @@ def assemble_zip(out_path: Path, wheel: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Assemble dcc-mcp-touchdesigner release")
+    parser = argparse.ArgumentParser(description="Assemble meshy-dcc-touchdesigner release")
     parser.add_argument("-o", "--output", default=None, help="Output zip path")
     args = parser.parse_args()
 
     DIST.mkdir(exist_ok=True)
     wheel = build_wheel()
-    out = args.output or str(DIST / "dcc-mcp-touchdesigner-release.zip")
+    out = args.output or str(DIST / "meshy-dcc-touchdesigner-release.zip")
     assemble_zip(Path(out), wheel)
     print("Done.")
 
