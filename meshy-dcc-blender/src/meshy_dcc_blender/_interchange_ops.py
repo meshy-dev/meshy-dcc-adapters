@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import re
+from itertools import chain
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from meshy_dcc_core.skill import skill_error, skill_exception, skill_success
 
+from ._animation_ops import action_fcurves
 from ._modeling_common import operator_finished
 
 _USD_MATERIAL_OPTIONS = ("export_materials", "generate_preview_surface")
@@ -238,19 +240,38 @@ def _render_enabled_objects(view_layer: Any, export_collection: Any = None) -> s
         return None
 
 
-def _render_exported(obj: Any, enabled: set[str] | None) -> bool | None:
+def _has_animated_render_visibility(obj: Any) -> bool:
+    try:
+        animation = getattr(obj, "animation_data", None)
+        if animation is None:
+            return False
+        paths = {"hide_render", "show_instancer_for_render", "instance_type"}
+        curves = chain(getattr(animation, "drivers", ()), (curve for _, curve in action_fcurves(obj)))
+        if any(curve.data_path in paths and not getattr(curve, "mute", False) for curve in curves):
+            return True
+        # shortcut: active NLA strips can blend and remap visibility, inspect strip curves if exact NLA checks are needed.
+        return getattr(animation, "use_nla", True) and any(
+            not track.mute and track.strips for track in getattr(animation, "nla_tracks", ())
+        )
+    except (AttributeError, ReferenceError, RuntimeError, TypeError):
+        return True
+
+
+def _render_exported(obj: Any, enabled: set[str] | None, animate: bool) -> bool | None:
     """Whether a render-mode USD export writes ``obj`` itself; None when unknown."""
+    if enabled is not None and _object_key(obj) not in enabled:
+        return False
+    if animate and _has_animated_render_visibility(obj):
+        return None
     if getattr(obj, "hide_render", False) is True:
         return False
     if getattr(obj, "instance_type", None) in {"VERTS", "FACES"} and getattr(obj, "show_instancer_for_render", True) is False:
         return False
-    if enabled is None:
-        return None
-    return _object_key(obj) in enabled
+    return True if enabled is not None else None
 
 
 def _bound_usd_materials(
-    bpy: Any, options: dict, selected: bool, selected_names: list[str], evaluation_mode: str
+    bpy: Any, options: dict, selected: bool, evaluation_mode: str
 ) -> tuple[list[str], list[str]]:
     """Return material names Blender is certain to export, plus why other expectations are unknown."""
     collection_name = options.get("collection")
@@ -261,15 +282,13 @@ def _bound_usd_materials(
     else:
         objects = getattr(bpy.context.view_layer, "objects", bpy.data.objects)
     if options.get("selected_objects_only", selected):
-        # Use the native selection for callers who supplied the operator flag.
-        objects = [bpy.data.objects.get(name) for name in selected_names] if selected_names else bpy.context.selected_objects
-        if collection_name:
-            objects = [obj for obj in objects if collection is not None and obj.name in collection.all_objects]
+        objects = [obj for obj in objects if obj.select_get()]
 
     names = set()
     unknown = set()
     depsgraph = None
     render = evaluation_mode == "RENDER"
+    animate = bool(options.get("export_animation"))
     evaluation_flag = "show_render" if render else "show_viewport"
     enabled = _render_enabled_objects(bpy.context.view_layer, collection) if render else None
     for obj in objects:
@@ -280,7 +299,7 @@ def _bound_usd_materials(
         if obj.type in {"CURVE", "CURVES"} and options.get("export_curves") is False:
             continue
         if render:
-            exported = _render_exported(obj, enabled)
+            exported = _render_exported(obj, enabled, animate)
             if exported is None:
                 unknown.add("visibility")
                 continue
@@ -439,7 +458,7 @@ def _export_by_format(
                 evaluation_default = getattr(supported.get("evaluation_mode"), "default", "RENDER")
                 evaluation_mode = usd_options.get("evaluation_mode", evaluation_default)
                 expected_materials, unknown_materials = _bound_usd_materials(
-                    bpy, usd_options, selected, selected_names, evaluation_mode
+                    bpy, usd_options, selected, evaluation_mode
                 )
             _call_with_options(
                 operator, {"filepath": str(target), "selected_objects_only": selected}, usd_options, warnings

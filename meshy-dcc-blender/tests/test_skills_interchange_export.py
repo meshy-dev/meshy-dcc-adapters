@@ -37,6 +37,9 @@ class FakeObjects(list):
     def get(self, name):
         return next((obj for obj in self if obj.name == name), None)
 
+    def __contains__(self, item):
+        return self.get(item) is not None if isinstance(item, str) else super().__contains__(item)
+
 
 class FakeScene(dict):
     def __init__(self):
@@ -85,6 +88,9 @@ class FakeObject:
     def select_set(self, state):
         self._selected = bool(state)
 
+    def select_get(self):
+        return self._selected
+
 
 def _collection(name, objects=(), hide_render=False, children=()):
     return SimpleNamespace(name=name, objects=objects, hide_render=hide_render, children=children)
@@ -98,6 +104,7 @@ def _bpy_with_scene(objects):
     bpy = make_mock_bpy()
     bpy.data.objects = FakeObjects(objects)
     bpy.context.scene = FakeScene()
+    bpy.context.view_layer.objects = FakeObjects(objects)
     bpy.context.view_layer.objects.active = None
     # Every object sits in the render-enabled scene collection by default.
     bpy.context.view_layer.layer_collection = _layer(_collection("Scene Collection", bpy.data.objects))
@@ -815,3 +822,71 @@ def test_usd_named_collection_requires_render_paths_in_collection_and_view_layer
     assert result["context"].get("material_names", []) == materials
     assert result["context"].get("expected_material_count", 0) == len(materials)
     assert not result["context"]["warnings"]
+
+
+def test_usd_selected_export_uses_the_actual_selection_for_materials(tmp_path):
+    stand = FakeObject("Stand")
+    clay = FakeObject("ClayCube")
+    clay.material_slots = [SimpleNamespace(material=SimpleNamespace(name="Clay"))]
+    clay.data.polygons = [SimpleNamespace(material_index=0)]
+    clay.hide_viewport = True
+    clay.select_set = MagicMock()
+    bpy = _bpy_with_scene([stand, clay])
+    props = _collection("Props", [stand, clay])
+    props.all_objects = FakeObjects(props.objects)
+    bpy.data.collections = {props.name: props}
+    bpy.context.view_layer.layer_collection = _layer(_collection("Scene Collection"), [_layer(props)])
+    operator = bpy.ops.wm.usd_export
+    operator.get_rna_type.return_value.properties = [
+        SimpleNamespace(identifier=name) for name in ("export_materials", "collection", "evaluation_mode")
+    ]
+    operator.side_effect = _write_file_operator('#usda 1.0\ndef Mesh "Stand" {}\n')
+
+    result = load_and_call(
+        "blender-interchange/scripts/export_usd.py", bpy, path=str(tmp_path / "selected.usda"),
+        object_names=[stand.name, clay.name], options={"collection": props.name, "evaluation_mode": "RENDER"},
+    )
+
+    clay.select_set.assert_called_once_with(True)
+    assert stand.select_get() and not clay.select_get()
+    assert result["success"], result
+    assert result["context"].get("expected_material_count", 0) == 0
+    assert not result["context"]["warnings"]
+
+
+@pytest.mark.parametrize("source", ["keyframe", "driver", "nla", "transform"])
+def test_usd_animated_export_marks_time_dependent_render_visibility_unknown(tmp_path, source):
+    clay = FakeObject("ClayCube")
+    clay.material_slots = [SimpleNamespace(material=SimpleNamespace(name="Clay"))]
+    clay.data.polygons = [SimpleNamespace(material_index=0)]
+    clay.hide_viewport = True
+    clay.hide_render = False
+    curve = SimpleNamespace(data_path="location" if source == "transform" else "hide_render")
+    if source == "driver":
+        clay.animation_data = SimpleNamespace(drivers=[curve])
+    elif source == "nla":
+        strip = SimpleNamespace(action=SimpleNamespace(fcurves=[curve]))
+        clay.animation_data = SimpleNamespace(nla_tracks=[SimpleNamespace(mute=False, strips=[strip])])
+    else:
+        clay.animation_data = SimpleNamespace(action=SimpleNamespace(fcurves=[curve]))
+    bpy = _bpy_with_scene([clay])
+    props = _collection("Props", [clay])
+    props.all_objects = props.objects
+    bpy.data.collections = {props.name: props}
+    bpy.context.view_layer.layer_collection = _layer(_collection("Scene Collection"), [_layer(props)])
+    operator = bpy.ops.wm.usd_export
+    operator.get_rna_type.return_value.properties = [
+        SimpleNamespace(identifier=name)
+        for name in ("export_materials", "collection", "evaluation_mode", "export_animation")
+    ]
+    prims = 'def Material "Clay" {}\n' if source == "transform" else ""
+    operator.side_effect = _write_file_operator("#usda 1.0\n" + prims)
+
+    result = load_and_call(
+        "blender-interchange/scripts/export_usd.py", bpy, path=str(tmp_path / "animation.usda"),
+        options={"collection": props.name, "evaluation_mode": "RENDER", "export_animation": True},
+    )
+
+    assert result["success"], result
+    assert result["context"]["material_expectations_complete"] is (source == "transform")
+    assert result["context"]["material_names"] == (["Clay"] if source == "transform" else [])
