@@ -19,7 +19,7 @@ CATEGORIES = {
         ("project_path_to_uid", "Convert a res:// resource path to a Godot UID."),
     ],
     "scene-management": [
-        ("get_scene_tree", "Return the edited scene hierarchy."),
+        ("get_scene_tree", "Return the edited scene or a saved scene hierarchy."),
         ("get_scene_file_content", "Read a bounded .tscn file as text."),
         ("create_scene", "Create and optionally open a new scene."),
         ("open_scene", "Open a scene in the editor."),
@@ -682,7 +682,15 @@ TOOL_INPUT_SCHEMAS = {
     ),
     "project_path_to_uid": _object({"path": PATH}, "path"),
     # scene-management
-    "get_scene_tree": _object({}),
+    "get_scene_tree": _object(
+        {
+            "scene_path": dict(
+                PATH,
+                pattern=r"^res://.+\.(?:tscn|scn)$",
+                description="Saved scene file. Omit to inspect the current edited scene.",
+            )
+        }
+    ),
     "get_scene_file_content": _object(
         {"path": dict(PATH, description="An existing .tscn file.")}, "path"
     ),
@@ -1781,6 +1789,12 @@ def generate() -> None:
                 "Polling reads accept `budget_ms` (1-50, default 40). A response with "
                 "`budget_exceeded: true` is an incomplete page and must be resumed with its "
                 "opaque `next_cursor`; never treat it as a complete snapshot."
+            )
+        if category == "scene-management":
+            runtime_guidance = (
+                "\n\nOmit `scene_path` to inspect the edited scene, including unsaved changes. "
+                "Pass a project `.tscn` or `.scn` path to inspect its saved contents without "
+                "opening it. Node paths in a saved scene snapshot are relative to its root."
             )
         if category == "editor":
             runtime_guidance = (

@@ -151,19 +151,16 @@ func _create_node(params: Dictionary) -> Dictionary:
 	var root := EditorInterface.get_edited_scene_root()
 	if root == null:
 		return _error("Open or create a scene before adding nodes")
-	var type_name := str(params.get("type", "Node2D"))
-	var node = ClassDB.instantiate(type_name)
-	if not node is Node:
-		if node != null:
-			node.free()
-		return _error("Type is not a Godot Node: %s" % type_name)
 	var parent: Node = root
 	var parent_path := str(params.get("parent_path", ""))
 	if not parent_path.is_empty():
 		parent = root.get_node_or_null(NodePath(parent_path))
 		if parent == null:
-			node.free()
 			return _error("Parent node not found: %s" % parent_path)
+	var type_name := str(params.get("type", "Node2D"))
+	var node := Capabilities.instantiate_node_type(type_name)
+	if node == null:
+		return _error("Type is not a Godot Node: %s" % type_name)
 	node.name = str(params.get("name", type_name))
 	var undo := _plugin.get_undo_redo()
 	undo.create_action("Meshy DCC: Create %s" % node.name)

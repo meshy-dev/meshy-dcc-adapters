@@ -1,7 +1,7 @@
 tools:
   - name: get_scene_tree
-    description: Return the edited scene hierarchy. Parameters are validated again by the Godot host.
-    input_schema: {"type":"object","properties":{},"additionalProperties":false}
+    description: Return the edited scene or a saved scene hierarchy. Parameters are validated again by the Godot host.
+    input_schema: {"type":"object","properties":{"scene_path":{"type":"string","pattern":"^res://.+\\.(?:tscn|scn)$","maxLength":500,"description":"Saved scene file. Omit to inspect the current edited scene."}},"additionalProperties":false}
     output_schema: {type: object}
     read_only: true
     destructive: false

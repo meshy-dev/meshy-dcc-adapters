@@ -38,7 +38,7 @@ func execute(action: String, params: Dictionary) -> Dictionary:
 		"set_project_setting": return _set_project_setting(params)
 		"uid_to_project_path": return _uid_to_path(params)
 		"project_path_to_uid": return _path_to_uid(params)
-		"get_scene_tree": return _get_scene_tree()
+		"get_scene_tree": return _get_scene_tree(params)
 		"get_scene_file_content": return _read_text(params, ["tscn"])
 		"create_scene": return _create_scene(params)
 		"open_scene": return _open_scene(params)
@@ -187,11 +187,85 @@ func _path_to_uid(params: Dictionary) -> Dictionary:
 	return {"path": path_error.path, "uid": ResourceUID.id_to_text(uid), "id": uid}
 
 
-func _get_scene_tree() -> Dictionary:
+func _get_scene_tree(params: Dictionary) -> Dictionary:
+	if params.has("scene_path"):
+		if not params.scene_path is String:
+			return _error("scene_path must be a project scene path")
+		var checked := _existing_path(params.scene_path, ["tscn", "scn"])
+		if checked.has("error"):
+			return _error(checked.error)
+		var packed := ResourceLoader.load(
+			checked.path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP
+		) as PackedScene
+		if packed == null:
+			return _error("Unable to load a PackedScene from %s" % checked.path)
+		var nodes := {}
+		_collect_saved_scene_nodes(packed, ".", nodes, [])
+		if not nodes.has("."):
+			return _error("Saved scene contains no root node: %s" % checked.path)
+		for path in nodes:
+			if path == ".":
+				continue
+			var node: Dictionary = nodes[path]
+			var index: int = node.get("index", -1)
+			node.erase("index")
+			var parent_path: String = path.get_base_dir()
+			var parent: Dictionary = nodes.get("." if parent_path.is_empty() else parent_path, {})
+			if parent.is_empty():
+				return _error("Saved scene is missing a parent for %s" % path)
+			var children: Array = parent.children
+			if index >= 0 and index < children.size():
+				children.insert(index, node)
+			else:
+				children.append(node)
+		return {"scene_path": checked.path, "root": nodes["."]}
+
 	var root := EditorInterface.get_edited_scene_root()
 	if root == null:
 		return _error("No scene is open")
 	return {"scene_path": root.scene_file_path, "root": _node_snapshot(root, 0, 16)}
+
+
+# Inspect the serialized nodes so @tool constructors do not run during a read.
+func _collect_saved_scene_nodes(
+	packed: PackedScene, prefix: String, nodes: Dictionary, ancestors: Array[PackedScene]
+) -> void:
+	if packed in ancestors:
+		return
+	ancestors.append(packed)
+	var state := packed.get_state()
+	for i in range(state.get_node_count()):
+		var relative := str(state.get_node_path(i)).trim_prefix("./")
+		var path := prefix if relative == "." else prefix.path_join(relative).trim_prefix("./")
+		if path != "." and path.count("/") >= 16:
+			continue
+		# The root of an inherited scene also reports its base as an instance.
+		var instance := state.get_node_instance(i)
+		if instance != null:
+			_collect_saved_scene_nodes(instance, path, nodes, ancestors)
+		var type := str(state.get_node_type(i))
+		if state.is_node_instance_placeholder(i):
+			type = "InstancePlaceholder"
+		if not nodes.has(path):
+			if type.is_empty():
+				continue
+			nodes[path] = {"path": path, "script": "", "groups": [], "children": []}
+		var node: Dictionary = nodes[path]
+		node.name = state.get_node_name(i)
+		if not type.is_empty():
+			node.type = type
+		var index := state.get_node_index(i)
+		if path != "." and index >= 0:
+			node.index = index
+		for group in state.get_node_groups(i):
+			if not group in node.groups:
+				node.groups.append(group)
+		for j in range(state.get_node_property_count(i)):
+			if state.get_node_property_name(i, j) == "script":
+				var script := state.get_node_property_value(i, j) as Script
+				node.script = script.resource_path if script != null else ""
+				break
+	ancestors.pop_back()
 
 
 func _create_scene(params: Dictionary) -> Dictionary:
@@ -287,11 +361,38 @@ func _save_scene(params: Dictionary) -> Dictionary:
 	return {"saved": true, "scene_path": root.scene_file_path}
 
 
+static func instantiate_node_type(type_name: String) -> Node:
+	var native_type := type_name
+	var script: GDScript
+	if not ClassDB.class_exists(type_name):
+		for entry in ProjectSettings.get_global_class_list():
+			if entry.get("class") == type_name:
+				script = load(entry.path) as GDScript
+				break
+		if script == null:
+			return null
+		native_type = script.get_instance_base_type()
+
+	if not ClassDB.can_instantiate(native_type) or not ClassDB.is_parent_class(native_type, "Node"):
+		return null
+	var node := ClassDB.instantiate(native_type) as Node
+	if node != null and script != null:
+		# The editor leaves non-tool scripts as placeholders until the scene runs.
+		node.set_script(script)
+	return node
+
+
 func _add_node(params: Dictionary) -> Dictionary:
+	var root := EditorInterface.get_edited_scene_root()
+	if root == null:
+		return _error("Open or create a scene before adding nodes")
+	var parent_path := str(params.get("parent_path", "."))
+	var parent := _scene_node(parent_path)
+	if parent == null:
+		return _error("Parent node not found: %s" % parent_path)
 	var type_name := str(params.get("type", "Node2D"))
-	var node = ClassDB.instantiate(type_name)
-	if not node is Node:
-		if node != null: node.free()
+	var node := instantiate_node_type(type_name)
+	if node == null:
 		return _error("Type is not a Godot Node: %s" % type_name)
 	node.name = str(params.get("name", type_name))
 	for property_name in (params.get("properties", {}) as Dictionary):
@@ -299,7 +400,7 @@ func _add_node(params: Dictionary) -> Dictionary:
 			node.free()
 			return _error("Property not found on %s: %s" % [type_name, property_name])
 		node.set(str(property_name), _coerce_value(node.get(str(property_name)), params.properties[property_name]))
-	return _add_existing_node(node, str(params.get("parent_path", ".")))
+	return _commit_added_node(node, root, parent)
 
 
 func _add_existing_node(node: Node, parent_path: String) -> Dictionary:
@@ -311,6 +412,10 @@ func _add_existing_node(node: Node, parent_path: String) -> Dictionary:
 	if parent == null:
 		node.free()
 		return _error("Parent node not found: %s" % parent_path)
+	return _commit_added_node(node, root, parent)
+
+
+func _commit_added_node(node: Node, root: Node, parent: Node) -> Dictionary:
 	var undo := _plugin.get_undo_redo()
 	undo.create_action("Meshy DCC: Add %s" % node.name)
 	undo.add_do_method(parent, "add_child", node)
