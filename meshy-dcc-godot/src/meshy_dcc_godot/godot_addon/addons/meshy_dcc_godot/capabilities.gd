@@ -38,7 +38,7 @@ func execute(action: String, params: Dictionary) -> Dictionary:
 		"set_project_setting": return _set_project_setting(params)
 		"uid_to_project_path": return _uid_to_path(params)
 		"project_path_to_uid": return _path_to_uid(params)
-		"get_scene_tree": return _get_scene_tree()
+		"get_scene_tree": return _get_scene_tree(params)
 		"get_scene_file_content": return _read_text(params, ["tscn"])
 		"create_scene": return _create_scene(params)
 		"open_scene": return _open_scene(params)
@@ -187,11 +187,123 @@ func _path_to_uid(params: Dictionary) -> Dictionary:
 	return {"path": path_error.path, "uid": ResourceUID.id_to_text(uid), "id": uid}
 
 
-func _get_scene_tree() -> Dictionary:
+func _get_scene_tree(params: Dictionary) -> Dictionary:
+	if params.has("scene_path"):
+		if not params.scene_path is String:
+			return _error("scene_path must be a project scene path")
+		var checked := _existing_path(params.scene_path, ["tscn", "scn"])
+		if checked.has("error"):
+			return _error(checked.error)
+		var cycle_path := _saved_scene_dependency_cycle(checked.path)
+		if not cycle_path.is_empty():
+			return _error("Unable to read saved scene tree %s: Cyclic scene dependency at '%s'." % [
+				checked.path, cycle_path,
+			])
+		var packed := ResourceLoader.load(
+			checked.path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP
+		) as PackedScene
+		if packed == null:
+			return _error("Unable to load a PackedScene from %s" % checked.path)
+		var nodes := {}
+		var error := _collect_saved_scene_nodes(packed, ".", nodes, [])
+		if not error.is_empty():
+			return _error("Unable to read saved scene tree %s: %s" % [checked.path, error])
+		if not nodes.has("."):
+			return _error("Unable to read saved scene tree: %s" % checked.path)
+		return {"scene_path": checked.path, "source": "file", "root": nodes["."]}
+
 	var root := EditorInterface.get_edited_scene_root()
 	if root == null:
 		return _error("No scene is open")
 	return {"scene_path": root.scene_file_path, "root": _node_snapshot(root, 0, 16)}
+
+
+func _saved_scene_dependency_cycle(scene_path: String) -> String:
+	var pending: Array[String] = [scene_path.simplify_path()]
+	var ancestors := {}
+	var visited := {}
+	while not pending.is_empty():
+		var path: String = pending.back()
+		if ancestors.has(path):
+			ancestors.erase(path)
+			visited[path] = true
+		elif not visited.has(path):
+			# Leave the path on the stack while visiting its serialized dependencies.
+			ancestors[path] = true
+			for dependency in ResourceLoader.get_dependencies(path):
+				var target := dependency.get_slice("::", 0)
+				if target.begins_with("uid://"):
+					var uid := ResourceUID.text_to_id(target)
+					target = ResourceUID.get_id_path(uid) if ResourceUID.has_id(uid) else dependency.get_slice("::", 2)
+				if target.get_extension().to_lower() not in ["tscn", "scn", "tres", "res"]:
+					continue
+				if not target.contains("://") and target.is_relative_path():
+					target = path.get_base_dir().path_join(target)
+				target = ProjectSettings.localize_path(target).simplify_path()
+				if ancestors.has(target):
+					return target
+				pending.push_back(target)
+			continue
+		pending.pop_back()
+	return ""
+
+
+# Inspect serialized nodes without invoking scene node constructors.
+func _collect_saved_scene_nodes(
+	packed: PackedScene, prefix: String, nodes: Dictionary, ancestors: Array[PackedScene],
+	root_index := -1
+) -> String:
+	if packed in ancestors:
+		return "Cyclic scene dependency"
+	ancestors.append(packed)
+	var state := packed.get_state()
+	for i in range(state.get_node_count()):
+		var relative := str(state.get_node_path(i)).trim_prefix("./")
+		var path := prefix if relative == "." else prefix.path_join(relative).trim_prefix("./")
+		if path != "." and path.count("/") >= 16:
+			continue
+		var index := root_index if relative == "." else state.get_node_index(i)
+		# The root of an inherited scene also reports its base as an instance.
+		var instance := state.get_node_instance(i)
+		var type := str(state.get_node_type(i))
+		if state.is_node_instance_placeholder(i):
+			type = "InstancePlaceholder"
+		if relative != "." and nodes.has(path) and (instance != null or not type.is_empty()):
+			return "Node name collision at '%s'. Open the scene in Godot, then fix and re-save it." % path
+		if instance != null:
+			var error := _collect_saved_scene_nodes(instance, path, nodes, ancestors, index)
+			if not error.is_empty():
+				return error
+		var node: Dictionary = nodes.get(path, {})
+		if node.is_empty():
+			if type.is_empty():
+				continue
+			node = {"path": path, "script": "", "groups": [], "children": []}
+			nodes[path] = node
+			if path != ".":
+				var parent_path := path.get_base_dir()
+				var parent: Dictionary = nodes.get("." if parent_path.is_empty() else parent_path, {})
+				if parent.is_empty():
+					return "Missing parent for node '%s'" % path
+				var children: Array = parent.children
+				# Apply each layer's insertion order before applying later overrides.
+				if index >= 0 and index < children.size():
+					children.insert(index, node)
+				else:
+					children.append(node)
+		node.name = state.get_node_name(i)
+		if not type.is_empty():
+			node.type = type
+		for group in state.get_node_groups(i):
+			if not group in node.groups:
+				node.groups.append(group)
+		for j in range(state.get_node_property_count(i)):
+			if state.get_node_property_name(i, j) == "script":
+				var script := state.get_node_property_value(i, j) as Script
+				node.script = script.resource_path if script != null else ""
+				break
+	ancestors.pop_back()
+	return ""
 
 
 func _create_scene(params: Dictionary) -> Dictionary:
@@ -201,10 +313,10 @@ func _create_scene(params: Dictionary) -> Dictionary:
 	if FileAccess.file_exists(checked.path) and not bool(params.get("overwrite", false)):
 		return _error("Scene already exists; set overwrite=true to replace it")
 	var type_name := str(params.get("root_type", "Node2D"))
-	var root = ClassDB.instantiate(type_name)
-	if not root is Node:
-		if root != null: root.free()
-		return _error("Root type is not a Node: %s" % type_name)
+	var result := instantiate_node_type(type_name)
+	if result.has("error"):
+		return _error(result.error)
+	var root: Node = result.node
 	root.name = str(params.get("root_name", "Root"))
 	var packed := PackedScene.new()
 	var pack_error := packed.pack(root)
@@ -287,19 +399,65 @@ func _save_scene(params: Dictionary) -> Dictionary:
 	return {"saved": true, "scene_path": root.scene_file_path}
 
 
+static func instantiate_node_type(type_name: String) -> Dictionary:
+	var native_type := type_name
+	var script: GDScript
+	var unavailable := {"error": "Unable to create a Godot Node of type: %s" % type_name}
+	if not ClassDB.class_exists(type_name):
+		for entry in ProjectSettings.get_global_class_list():
+			if entry.get("class") == type_name:
+				script = load(entry.path) as GDScript
+				if script == null:
+					return unavailable
+				break
+	if script != null:
+		for method in script.get_script_method_list():
+			if method.name == "_init":
+				if method.args.size() > method.default_args.size():
+					return {"error": "Cannot create %s: _init() must accept zero arguments." % type_name}
+				break
+		native_type = script.get_instance_base_type()
+
+	if native_type.is_empty():
+		return unavailable
+	if ClassDB.class_exists(native_type) and not ClassDB.is_parent_class(native_type, "Node"):
+		return unavailable
+	# Godot resolves native compatibility aliases when instantiating them.
+	var instance := ClassDB.instantiate(native_type)
+	if not instance is Node:
+		if instance != null and not instance is RefCounted:
+			instance.free()
+		return unavailable
+	var node := instance as Node
+	if script != null:
+		# The editor leaves non-tool scripts as placeholders until the scene runs.
+		node.set_script(script)
+		if node.get_script() != script or (script.is_tool() and not script.instance_has(node)):
+			node.free()
+			return unavailable
+	return {"node": node}
+
+
 func _add_node(params: Dictionary) -> Dictionary:
+	var root := EditorInterface.get_edited_scene_root()
+	if root == null:
+		return _error("Open or create a scene before adding nodes")
+	var parent_path := str(params.get("parent_path", "."))
+	var parent := _scene_node(parent_path)
+	if parent == null:
+		return _error("Parent node not found: %s" % parent_path)
 	var type_name := str(params.get("type", "Node2D"))
-	var node = ClassDB.instantiate(type_name)
-	if not node is Node:
-		if node != null: node.free()
-		return _error("Type is not a Godot Node: %s" % type_name)
+	var result := instantiate_node_type(type_name)
+	if result.has("error"):
+		return _error(result.error)
+	var node: Node = result.node
 	node.name = str(params.get("name", type_name))
 	for property_name in (params.get("properties", {}) as Dictionary):
 		if not _has_property(node, str(property_name)):
 			node.free()
 			return _error("Property not found on %s: %s" % [type_name, property_name])
 		node.set(str(property_name), _coerce_value(node.get(str(property_name)), params.properties[property_name]))
-	return _add_existing_node(node, str(params.get("parent_path", ".")))
+	return _commit_added_node(node, root, parent)
 
 
 func _add_existing_node(node: Node, parent_path: String) -> Dictionary:
@@ -311,6 +469,10 @@ func _add_existing_node(node: Node, parent_path: String) -> Dictionary:
 	if parent == null:
 		node.free()
 		return _error("Parent node not found: %s" % parent_path)
+	return _commit_added_node(node, root, parent)
+
+
+func _commit_added_node(node: Node, root: Node, parent: Node) -> Dictionary:
 	var undo := _plugin.get_undo_redo()
 	undo.create_action("Meshy DCC: Add %s" % node.name)
 	undo.add_do_method(parent, "add_child", node)

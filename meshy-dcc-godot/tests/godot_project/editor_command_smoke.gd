@@ -3,6 +3,7 @@ extends EditorPlugin
 
 const Commands = preload("res://addons/meshy_dcc_godot/commands.gd")
 const RuntimePeer = preload("res://addons/meshy_dcc_godot/runtime_peer.gd")
+const NATIVE_ALIASES := {"Sprite": "Sprite2D", "Viewport": "SubViewport", "Light2D": "PointLight2D"}
 
 var _failures: Array[String] = []
 
@@ -15,16 +16,187 @@ func _run() -> void:
 	EditorInterface.open_scene_from_path("res://main.tscn")
 	await get_tree().process_frame
 	var commands = Commands.new(self)
+	_global_script_nodes(commands)
+	_scripted_scene_root(commands)
+	_scene_tree(commands)
+	_inherited_scene_order(commands)
+	_inherited_scene_collisions(commands)
 	_packed_arrays(commands)
+	await _toolbar_lifecycle()
 	_input_actions(commands)
 	_validate_script(commands)
 	_keyframes(commands)
 	_selector_script_path()
 	await _resource_preview(commands)
 	_export_path(commands)
+	_cyclic_scene_dependencies(commands)
 	if _failures.is_empty():
 		print("EDITOR_COMMAND_SMOKE_OK")
 	get_tree().quit(0 if _failures.is_empty() else 1)
+
+
+func _global_script_nodes(commands) -> void:
+	var root := EditorInterface.get_edited_scene_root()
+	for method in ["scene.create_node", "capability.add_node"]:
+		var builtin: Dictionary = commands.execute(method, {"type": "Node3D"})
+		_expect(not builtin.has("__error__"), "%s failed for a built-in Node" % method)
+		for type_name in NATIVE_ALIASES:
+			var alias: Dictionary = commands.execute(method, {"type": type_name})
+			_expect(alias.get("type") == NATIVE_ALIASES[type_name],
+				"%s did not resolve %s: %s" % [method, type_name, alias])
+		var name := "CustomCreate" if method == "scene.create_node" else "CustomAdd"
+		var custom: Dictionary = commands.execute(method, {"type": "ExampleNode", "name": name})
+		var node := root.get_node_or_null(name)
+		_expect(not custom.has("__error__") and node is Node3D and node.get_script() != null \
+			and node.get_script().resource_path == "res://custom_node.gd",
+			"%s did not attach the global script: %s" % [method, custom])
+		_expect(not Engine.has_meta("gameplay_node_initialized"),
+			"%s ran the gameplay script's constructor in the editor" % method)
+		if Engine.has_meta("gameplay_node_initialized"):
+			Engine.remove_meta("gameplay_node_initialized")
+		var invalid_parent: Dictionary = commands.execute(method, {
+			"type": "ExampleToolNode", "parent_path": "MissingParent",
+		})
+		_expect(invalid_parent.has("__error__") and not Engine.has_meta("tool_node_initialized"),
+			"%s ran a tool constructor for a missing parent" % method)
+		if Engine.has_meta("tool_node_initialized"):
+			Engine.remove_meta("tool_node_initialized")
+		for type_name in ["CanvasItem", "ExampleObject", "UnregisteredClass", "RequiredToolNode", "SyntaxErrorNode"]:
+			var before := root.get_child_count()
+			var rejected: Dictionary = commands.execute(method, {"type": type_name})
+			_expect(rejected.has("__error__") and root.get_child_count() == before,
+				"%s accepted an unsupported or uninitializable class: %s" % [method, type_name])
+		var before := root.get_child_count()
+		var required: Dictionary = commands.execute(method, {"type": "RequiredGameplayNode"})
+		_expect("_init()" in str(required.get("__error__", "")) and root.get_child_count() == before,
+			"%s did not reject a required inherited gameplay constructor: %s" % [method, required])
+
+		var tool: Dictionary = commands.execute(method, {"type": "ExampleToolNode"})
+		_expect(not tool.has("__error__") and Engine.has_meta("tool_node_initialized"),
+			"%s failed for a tool script with an optional constructor argument" % method)
+		if Engine.has_meta("tool_node_initialized"):
+			Engine.remove_meta("tool_node_initialized")
+
+
+func _scripted_scene_root(commands) -> void:
+	var path := "res://scripted_root.tscn"
+	var result: Dictionary = commands.execute("capability.create_scene", {
+		"path": path, "root_type": "ExampleNode", "root_name": "ScriptedRoot", "open": false,
+	})
+	_expect(result.get("created") == true and result.get("root_type") == "ExampleNode",
+		"create_scene failed for a global class root: %s" % [result])
+	var snapshot: Dictionary = commands.execute("capability.get_scene_tree", {"scene_path": path})
+	var root: Dictionary = snapshot.get("root", {})
+	_expect(root.get("type") == "Node3D" and root.get("name") == "ScriptedRoot"
+		and root.get("script") == "res://custom_node.gd",
+		"saved scene did not preserve the scripted root: %s" % [snapshot])
+	_expect(not Engine.has_meta("gameplay_node_initialized"),
+		"create_scene ran the gameplay script's constructor in the editor")
+	var required_path := "res://required_root.tscn"
+	var rejected: Dictionary = commands.execute("capability.create_scene", {
+		"path": required_path, "root_type": "RequiredGameplayNode", "open": false,
+	})
+	_expect("_init()" in str(rejected.get("__error__", "")) and not FileAccess.file_exists(required_path),
+		"create_scene did not reject a required inherited gameplay constructor: %s" % [rejected])
+	var abstract_path := "res://abstract_root.tscn"
+	var abstract_root: Dictionary = commands.execute("capability.create_scene", {
+		"path": abstract_path, "root_type": "CanvasItem", "open": false,
+	})
+	_expect(abstract_root.has("__error__") and not FileAccess.file_exists(abstract_path),
+		"create_scene accepted CanvasItem: %s" % [abstract_root])
+	for type_name in NATIVE_ALIASES:
+		var alias_path := "res://%s_root.tscn" % type_name
+		var alias: Dictionary = commands.execute("capability.create_scene", {
+			"path": alias_path, "root_type": type_name, "open": false,
+		})
+		var alias_snapshot: Dictionary = commands.execute("capability.get_scene_tree", {"scene_path": alias_path})
+		_expect(alias.get("created") == true and alias_snapshot.get("root", {}).get("type") == NATIVE_ALIASES[type_name],
+			"create_scene did not resolve %s: %s" % [type_name, alias])
+
+
+func _scene_tree(commands) -> void:
+	var current: Dictionary = commands.execute("capability.get_scene_tree", {})
+	_expect(current.get("root", {}).get("name") == "Main", "get_scene_tree lost the edited scene")
+	var path := "res://other.tscn"
+	var cached := ResourceLoader.load(path)
+	var from_file: Dictionary = commands.execute("capability.get_scene_tree", {"scene_path": path})
+	var root: Dictionary = from_file.get("root", {})
+	_expect(from_file.get("scene_path") == path and root.get("name") == "Other",
+		"scene_path did not select the saved scene: %s" % [from_file])
+	_expect(not Engine.has_meta("tool_node_initialized"), "get_scene_tree ran a tool constructor")
+	_expect(root.get("script") == "res://tool_node.gd" and root.get("type") == "Node3D",
+		"saved scene lacks its saved script or inherited root type: %s" % [from_file])
+	var children: Array = root.get("children", [])
+	_expect(children.size() == 2 and children[0].get("path") == "Child"
+		and "saved" in children[0].get("groups", [])
+		and children[1].get("children", []).size() == 1
+		and children[1].get("children")[0].get("path") == "Nested/Child",
+		"saved scene lacks an inherited or nested node: %s" % [from_file])
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_string('[gd_scene format=3]\n[node name="Updated" type="Node3D"]\n')
+	file.close()
+	_expect(cached == ResourceLoader.load(path), "scene cache was not present for this test")
+	var updated: Dictionary = commands.execute("capability.get_scene_tree", {"scene_path": path})
+	_expect(updated.get("root", {}).get("name") == "Updated", "get_scene_tree reused cached scene data")
+	_expect(EditorInterface.get_edited_scene_root().name == "Main", "get_scene_tree opened the saved scene")
+	for invalid in ["res://missing.tscn", "user://outside.tscn", "res://ok.gd", "", 42]:
+		var result: Dictionary = commands.execute("capability.get_scene_tree", {"scene_path": invalid})
+		_expect(result.has("__error__"), "get_scene_tree accepted invalid scene_path %s" % [invalid])
+
+
+func _inherited_scene_order(commands) -> void:
+	var path := "res://order_final.tscn"
+	var packed := load(path) as PackedScene
+	var native := packed.instantiate()
+	var expected := native.get_children().map(func(node): return str(node.name))
+	native.free()
+	_expect(expected == ["Y", "X", "A", "B"], "invalid sibling-order fixture: %s" % [expected])
+	var snapshot: Dictionary = commands.execute("capability.get_scene_tree", {"scene_path": path})
+	var children: Array = snapshot.get("root", {}).get("children", [])
+	var names := children.map(func(node): return str(node.name))
+	_expect(names == expected, "saved scene sibling order differs from Godot: %s" % [names])
+
+
+func _inherited_scene_collisions(commands) -> void:
+	for path in ["res://collision_derived.tscn", "res://collision_instance.tscn"]:
+		var result: Dictionary = commands.execute("capability.get_scene_tree", {"scene_path": path})
+		var message := str(result.get("__error__", ""))
+		_expect("name collision" in message and "Marker" in message and path in message,
+			"saved scene did not report the inherited name collision: %s" % [result])
+
+
+func _cyclic_scene_dependencies(commands) -> void:
+	var path := "res://cycle_a.tscn"
+	print("Inspecting saved scene with cyclic dependencies")
+	var result: Dictionary = commands.execute("capability.get_scene_tree", {"scene_path": path})
+	var message := str(result.get("__error__", ""))
+	_expect("Cyclic scene dependency" in message and path in message,
+		"saved scene did not report the dependency cycle: %s" % [result])
+	var uid := ResourceUID.text_to_id("uid://cbrpsnypxm0aa")
+	ResourceUID.add_id(uid, "res://branch.tscn")
+	var resolved: Dictionary = commands.execute("capability.get_scene_tree", {"scene_path": path})
+	ResourceUID.remove_id(uid)
+	_expect(resolved.get("root", {}).get("name") == "cycle_a",
+		"saved scene used the stale fallback path for a registered UID: %s" % [resolved])
+	var current: Dictionary = commands.execute("capability.get_scene_tree", {})
+	_expect(current.get("root", {}).get("name") == "Main", "saved scene cycle displaced the edited scene")
+
+
+func _toolbar_lifecycle() -> void:
+	var editor := EditorInterface.get_base_control()
+	EditorInterface.set_plugin_enabled("meshy_dcc_godot", true)
+	await get_tree().process_frame
+	var nodes := editor.find_children("MeshyDccMenu", "MenuButton", true, false)
+	_expect(nodes.size() == 1 and nodes[0].text == "Meshy DCC", "Meshy DCC toolbar menu is missing")
+	if not nodes.is_empty():
+		var popup: PopupMenu = nodes[0].get_popup()
+		popup.about_to_popup.emit()
+		_expect(popup.get_item_text(0).begins_with("Plugin version: ") and popup.get_item_text(1).begins_with("Bridge: "),
+			"Meshy DCC menu doesn't show version and bridge status")
+	var button = weakref(nodes[0]) if not nodes.is_empty() else null
+	EditorInterface.set_plugin_enabled("meshy_dcc_godot", false)
+	await get_tree().process_frame
+	_expect(button != null and button.get_ref() == null, "Meshy DCC toolbar menu was left allocated")
 
 
 func _packed_arrays(commands) -> void:

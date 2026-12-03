@@ -7,10 +7,11 @@ import threading
 from contextvars import ContextVar, copy_context
 from typing import Any
 
-from meshy_dcc_core.skill import skill_success
+from meshy_dcc_core.bridge import BridgeRpcError
+from meshy_dcc_core.skill import skill_error, skill_success
 from meshy_dcc_core.skills_helper import check_dcc_cancelled, current_job_id
 
-from meshy_dcc_godot.bridge import call_host
+from meshy_dcc_godot.bridge import BRIDGE_MESSAGE_TOO_LARGE, call_host
 from meshy_dcc_godot.screenshot import finalize_screenshot, finalize_screenshot_batch
 
 current_action_name: ContextVar[str] = ContextVar("godot_capability_action", default="")
@@ -54,10 +55,36 @@ def dispatch(action_name: str, params: dict[str, Any]) -> Any:
     if not action_name:
         raise ValueError("Godot capability action name is missing")
     action_name = action_name.rsplit("__", 1)[-1]
-    if action_name == "execute_typed_action":
-        result = _dispatch_typed_action(params)
-    else:
-        result = call_host(f"capability.{action_name}", params)
+    try:
+        if action_name == "execute_typed_action":
+            result = _dispatch_typed_action(params)
+        else:
+            result = call_host(f"capability.{action_name}", params)
+    except BridgeRpcError as exc:
+        if exc.code != BRIDGE_MESSAGE_TOO_LARGE:
+            raise
+        data = exc.data if isinstance(exc.data, dict) else {}
+        return skill_error(
+            exc.message,
+            "bridge_message_too_large",
+            prompt="Reduce the payload size. If a response was too large, check the operation's "
+            "state before retrying a change.",
+            code=exc.code,
+            direction=data.get("direction"),
+            actual_bytes=data.get("actual_bytes"),
+            max_bytes=data.get("max_bytes"),
+            outcome=data.get("outcome", "unknown"),
+        )
+    if (
+        action_name == "get_scene_tree"
+        and "scene_path" in params
+        and result.get("source") != "file"
+    ):
+        return skill_error(
+            "This Godot plugin does not support saved-scene queries.",
+            "unsupported_scene_path",
+            prompt="Update the Meshy DCC Godot plugin to use scene_path.",
+        )
     if action_name in {"get_editor_screenshot", "get_game_screenshot"}:
         result = finalize_screenshot(
             result,

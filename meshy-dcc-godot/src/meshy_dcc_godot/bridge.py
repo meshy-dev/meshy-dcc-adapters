@@ -13,9 +13,18 @@ from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import Any, Protocol
 
-from meshy_dcc_core.bridge import BridgeConnectionError, BridgeTimeoutError, DccBridge
+from meshy_dcc_core.bridge import (
+    BridgeConnectionError,
+    BridgeRpcError,
+    BridgeTimeoutError,
+    DccBridge,
+)
 
 logger = logging.getLogger(__name__)
+
+MAX_BRIDGE_MESSAGE_BYTES = 1024 * 1024
+LEGACY_BRIDGE_MESSAGE_BYTES = 65_535  # Default Godot WebSocketPeer receive buffer.
+BRIDGE_MESSAGE_TOO_LARGE = -32005
 
 # Upper bound for the bridge event loop to confirm a cancellation that a
 # calling thread requested with ``call_soon_threadsafe``.  The confirmation is
@@ -162,6 +171,7 @@ class GodotDccBridge(DccBridge):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        self._peer_message_limits: dict[Any, int] = {}
         self._commit_guards: dict[str, _GuardedSendState | HostCommitGuard] = {}
         self._commit_guards_lock = threading.Lock()
 
@@ -237,7 +247,14 @@ class GodotDccBridge(DccBridge):
 
     async def _send(self, text: str, ws: Any = None) -> None:
         if ws is not None:
-            await super()._send(text, ws)
+            # Add the local limit to core's hello_ack without replacing its handshake.
+            if '"hello_ack"' in text:
+                message = json.loads(text)
+                if message.get("type") == "hello_ack":
+                    message["transport"] = {"max_message_bytes": MAX_BRIDGE_MESSAGE_BYTES}
+                    await super()._send(json.dumps(message, separators=(",", ":")), ws)
+                    return
+            await self._send_bounded(text, ws)
             return
         try:
             message = json.loads(text)
@@ -247,7 +264,7 @@ class GodotDccBridge(DccBridge):
         params = message.get("params")
         guard_id = params.pop(self._COMMIT_GUARD_PARAM, None) if isinstance(params, dict) else None
         if not isinstance(guard_id, str):
-            await super()._send(text, ws)
+            await self._send_bounded(text, ws)
             return
         with self._commit_guards_lock:
             stored = self._commit_guards.get(guard_id)
@@ -288,13 +305,49 @@ class GodotDccBridge(DccBridge):
             self._fail_guarded_request(message, exc)
             return
         try:
-            await target.send(json.dumps(message, separators=(",", ":")))
+            await self._send_bounded(json.dumps(message, separators=(",", ":")), target)
         except Exception as exc:
             self._fail_guarded_request(
                 message,
                 BridgeConnectionError("Godot host disconnected during guarded commit"),
             )
             logger.debug("Failed to send guarded Godot commit: %s", exc)
+
+    async def _handle_hello(self, message: dict[str, Any], ws: Any) -> None:
+        transport = message.get("transport")
+        limit = transport.get("max_message_bytes") if isinstance(transport, dict) else None
+        self._peer_message_limits[ws] = (
+            min(limit, MAX_BRIDGE_MESSAGE_BYTES)
+            if type(limit) is int and limit > 0
+            else LEGACY_BRIDGE_MESSAGE_BYTES
+        )
+        await super()._handle_hello(message, ws)
+
+    async def _send_bounded(self, text: str, ws: Any) -> None:
+        target = self._ws if ws is None else ws
+        limit = self._peer_message_limits.get(target, LEGACY_BRIDGE_MESSAGE_BYTES)
+        actual_bytes = len(text.encode("utf-8"))
+        if actual_bytes > limit:
+            message = json.loads(text)
+            if message.get("type") == "request":
+                error = BridgeRpcError(
+                    BRIDGE_MESSAGE_TOO_LARGE,
+                    "Godot bridge request exceeds the negotiated message byte limit.",
+                    {
+                        "direction": "request",
+                        "actual_bytes": actual_bytes,
+                        "max_bytes": limit,
+                        "outcome": "not_dispatched",
+                    },
+                )
+                error.outcome = "not_dispatched"
+                self._fail_guarded_request(message, error)
+                return
+            raise BridgeConnectionError(
+                "Godot bridge control message exceeds the negotiated message byte limit.",
+                outcome="not_dispatched",
+            )
+        await super()._send(text, target)
 
     @staticmethod
     def _guarded_request_digest(message: dict[str, Any]) -> str:
@@ -370,7 +423,7 @@ class GodotDccBridge(DccBridge):
             with self._commit_guards_lock:
                 if self._commit_guards.get(guard_id) is state:
                     self._commit_guards.pop(guard_id, None)
-        await super()._send(
+        await self._send_bounded(
             json.dumps(authorization, separators=(",", ":")),
             ws,
         )
@@ -379,6 +432,7 @@ class GodotDccBridge(DccBridge):
         try:
             await super()._handle_dcc(ws)
         finally:
+            self._peer_message_limits.pop(ws, None)
             disconnected: list[tuple[str, _GuardedSendState]] = []
             with self._commit_guards_lock:
                 for guard_id, stored in list(self._commit_guards.items()):
@@ -429,6 +483,7 @@ class GodotDccBridge(DccBridge):
                 self._host,
                 self._port,
                 ping_interval=None,
+                max_size=MAX_BRIDGE_MESSAGE_BYTES,
             ) as server:
                 self._ws_server = server
                 self._server_ready.set()

@@ -9,6 +9,12 @@ const BOOTSTRAP_STATUS_PATH := "res://.godot/meshy_dcc_godot_bootstrap.json"
 const SIDECAR_CONFIG_PATH := "res://.meshy-dcc/godot.json"
 const SIDECAR_STATE_ENV := "MESHY_DCC_GODOT_SIDECAR"
 
+const MAX_BRIDGE_MESSAGE_BYTES := 1048576
+const LEGACY_BRIDGE_MESSAGE_BYTES := 65535
+# Leave room for WebSocket framing and queued packets.
+const BRIDGE_BUFFER_BYTES := 2097152
+const BRIDGE_MESSAGE_TOO_LARGE := -32005
+
 
 class RuntimeDebugger extends EditorDebuggerPlugin:
 	var owner
@@ -40,6 +46,9 @@ class RuntimeDebugger extends EditorDebuggerPlugin:
 var _socket := WebSocketPeer.new()
 var _commands
 var _hello_sent := false
+var _hello_received := false
+var _max_message_bytes := LEGACY_BRIDGE_MESSAGE_BYTES
+var _menu_button: MenuButton
 var _next_reconnect_ms := 0
 var _debugger
 var _runtime_ready := false
@@ -56,6 +65,7 @@ func _enter_tree() -> void:
 	if _inert:
 		set_process(false)
 		return
+	_setup_menu()
 	_write_bootstrap_status("starting")
 	_commands = Commands.new(self)
 	_debugger = RuntimeDebugger.new(self)
@@ -84,6 +94,10 @@ func _exit_tree() -> void:
 		_socket.close()
 	if _debugger != null:
 		remove_debugger_plugin(_debugger)
+	if _menu_button != null:
+		remove_control_from_container(CONTAINER_TOOLBAR, _menu_button)
+		_menu_button.queue_free()
+		_menu_button = null
 	_write_bootstrap_status("stopped")
 
 
@@ -185,10 +199,15 @@ func _process(_delta: float) -> void:
 				"type": "hello",
 				"client": "godot",
 				"version": Engine.get_version_info().get("string", "unknown"),
+				"transport": {"max_message_bytes": MAX_BRIDGE_MESSAGE_BYTES},
 			})
 			_hello_sent = true
 		while _socket.get_available_packet_count() > 0:
-			_handle_packet(_socket.get_packet().get_string_from_utf8())
+			var packet := _socket.get_packet()
+			if packet.size() > MAX_BRIDGE_MESSAGE_BYTES:
+				_socket.close(1009, "Bridge message byte limit exceeded")
+				return
+			_handle_packet(packet.get_string_from_utf8())
 	elif state == WebSocketPeer.STATE_CLOSED and Time.get_ticks_msec() >= _next_reconnect_ms:
 		_connect_bridge()
 
@@ -198,7 +217,11 @@ func _connect_bridge() -> void:
 	# connection can never inherit a queued mutation from its predecessor.
 	_pending_guarded_commits.clear()
 	_socket = WebSocketPeer.new()
+	_socket.inbound_buffer_size = BRIDGE_BUFFER_BYTES
+	_socket.outbound_buffer_size = BRIDGE_BUFFER_BYTES
 	_hello_sent = false
+	_hello_received = false
+	_max_message_bytes = LEGACY_BRIDGE_MESSAGE_BYTES
 	var url := OS.get_environment("MESHY_DCC_GODOT_BRIDGE_URL")
 	if url.is_empty():
 		url = "ws://127.0.0.1:13847"
@@ -208,9 +231,46 @@ func _connect_bridge() -> void:
 	_socket.connect_to_url(url)
 
 
+func _setup_menu() -> void:
+	_menu_button = MenuButton.new()
+	_menu_button.name = "MeshyDccMenu"
+	_menu_button.text = "Meshy DCC"
+	_menu_button.focus_mode = Control.FOCUS_NONE
+	var config := ConfigFile.new()
+	var version := "unknown"
+	if config.load("res://addons/meshy_dcc_godot/plugin.cfg") == OK:
+		version = str(config.get_value("plugin", "version", version))
+	var popup := _menu_button.get_popup()
+	popup.add_item("Plugin version: %s" % version)
+	popup.set_item_disabled(0, true)
+	popup.add_item("Bridge: Offline")
+	popup.set_item_disabled(1, true)
+	popup.about_to_popup.connect(_update_menu_status)
+	add_control_to_container(CONTAINER_TOOLBAR, _menu_button)
+
+
+func _update_menu_status() -> void:
+	var status := "Offline"
+	if _socket != null:
+		match _socket.get_ready_state():
+			WebSocketPeer.STATE_CONNECTING:
+				status = "Connecting"
+			WebSocketPeer.STATE_OPEN:
+				status = "Connected" if _hello_received else "Connecting"
+	_menu_button.get_popup().set_item_text(1, "Bridge: %s" % status)
+
+
 func _handle_packet(text: String) -> void:
 	var message = JSON.parse_string(text)
 	if not message is Dictionary:
+		return
+	if message.get("type") == "hello_ack":
+		_hello_received = true
+		var transport = message.get("transport")
+		var limit = transport.get("max_message_bytes") if transport is Dictionary else null
+		# Godot's JSON parser represents numbers as floats.
+		if (limit is int or limit is float) and is_finite(limit) and limit > 0 and limit == floor(limit):
+			_max_message_bytes = int(minf(limit, MAX_BRIDGE_MESSAGE_BYTES))
 		return
 	if message.get("type") == "commit_authorization":
 		_handle_commit_authorization(message)
@@ -321,5 +381,28 @@ func _handle_runtime_response(payload) -> void:
 
 
 func _send_json(value: Dictionary) -> void:
-	if _socket != null and _socket.get_ready_state() == WebSocketPeer.STATE_OPEN:
-		_socket.send_text(JSON.stringify(value))
+	if _socket == null or _socket.get_ready_state() != WebSocketPeer.STATE_OPEN:
+		return
+	var packet := JSON.stringify(value).to_utf8_buffer()
+	if packet.size() > _max_message_bytes and value.get("type") == "response":
+		packet = JSON.stringify({
+			"type": "response",
+			"id": value.get("id"),
+			"error": {
+				"code": BRIDGE_MESSAGE_TOO_LARGE,
+				"message": "Godot bridge response exceeds the message byte limit. Check the operation's state before retrying.",
+				"data": {
+					"direction": "response",
+					"actual_bytes": packet.size(),
+					"max_bytes": _max_message_bytes,
+					"outcome": "unknown",
+				},
+			},
+		}).to_utf8_buffer()
+	if packet.size() > _max_message_bytes:
+		_socket.close(1009, "Bridge message byte limit exceeded")
+		return
+	var error := _socket.send(packet, WebSocketPeer.WRITE_MODE_TEXT)
+	if error != OK:
+		push_warning("Meshy DCC bridge send failed: %s" % error_string(error))
+		_socket.close(1011, "Bridge send failed")
