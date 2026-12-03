@@ -1,0 +1,74 @@
+tools:
+  - name: import_model
+    description: >-
+      Import one local Meshy GLB or USDZ into the active SketchUp model without the summary dialog,
+      place a definition the importer left unplaced, optionally bind PBR texture files (SketchUp
+      2025+ for metallic, roughness, normal, ao), and read back entities, faces, sizes and materials.
+      Refuses OBJ, FBX, URLs, GLB files that refer to files outside their folder, and USDZ archives
+      whose entries or text-layer asset paths leave the archive.
+    source_file: scripts/import_model.py
+    input_schema:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+          minLength: 1
+          maxLength: 32767
+          description: Absolute path of the downloaded .glb or .usdz file.
+        pbr_textures:
+          type: object
+          additionalProperties: false
+          description: Image files to bind; metallic, roughness, normal and ao need SketchUp 2025+.
+          properties:
+            basecolor: {type: string, minLength: 1}
+            metallic: {type: string, minLength: 1}
+            roughness: {type: string, minLength: 1}
+            normal: {type: string, minLength: 1}
+            ao: {type: string, minLength: 1}
+        material:
+          type: string
+          minLength: 1
+          description: Material that receives pbr_textures when the import brought several.
+        place:
+          type: boolean
+          default: true
+          description: Place a component definition the importer did not place, at the origin.
+      additionalProperties: false
+    output_schema: {type: object}
+    execution: async
+    affinity: main
+    enforce_thread_affinity: true
+    timeout_hint_secs: 600
+    annotations: {read_only_hint: false, destructive_hint: false, idempotent_hint: false, open_world_hint: true, deferred_hint: true}
+    call_examples:
+      - arguments: {path: "/path/to/meshy_chair.glb"}
+        note: Import a Meshy GLB and read back what arrived
+    next-tools:
+      on-success:
+        - meshy_sketchup__inspect_model
+        - sketchup_session__save_model
+
+  - name: inspect_model
+    description: >-
+      Read back imported groups and components: type, definition, size, face and edge counts, nested
+      instances, and every material they use with its classic texture and SketchUp 2025+ PBR channels.
+      Without entity_ids it reads the last import of this session.
+    source_file: scripts/inspect_model.py
+    input_schema:
+      type: object
+      properties:
+        entity_ids:
+          type: array
+          minItems: 1
+          maxItems: 500
+          uniqueItems: true
+          items: {type: integer, minimum: 1}
+          description: Persistent ids of the entities to read back.
+      additionalProperties: false
+    output_schema: {type: object}
+    execution: sync
+    affinity: main
+    enforce_thread_affinity: true
+    timeout_hint_secs: 60
+    annotations: {read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false, deferred_hint: false}
