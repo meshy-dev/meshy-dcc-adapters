@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Event
 from types import SimpleNamespace
 from typing import Optional
 
@@ -827,9 +824,6 @@ class _TouchDesignerProject(_Project):
         return self.result
 
 
-_PROJECT_LOCK_NAME = ".show.toe.meshy-dcc-save.lock"
-
-
 def test_overwriting_a_saved_project_does_not_prompt_on_the_host(fake_td, tmp_path):
     from meshy_dcc_touchdesigner.operations import save_project
 
@@ -842,7 +836,7 @@ def test_overwriting_a_saved_project_does_not_prompt_on_the_host(fake_td, tmp_pa
     assert second["replaced"] == [str(target.resolve()), str(target.with_name("show.1.toe").resolve())]
     assert target.read_bytes() == b"project-2"
     assert second["active_project_path"] == str(target.with_name("show.1.toe").resolve())
-    assert {path.name for path in tmp_path.iterdir()} == {_PROJECT_LOCK_NAME, "show.1.toe", "show.toe"}
+    assert {path.name for path in tmp_path.iterdir()} == {"show.1.toe", "show.toe"}
 
 
 def test_an_existing_incremented_copy_counts_as_an_existing_project(fake_td, tmp_path):
@@ -869,7 +863,7 @@ def test_a_failed_overwrite_leaves_the_previous_project_in_place(fake_td, tmp_pa
         save_project(str(target), overwrite=True)
     assert target.read_bytes() == b"previous"
     assert target.with_name("show.1.toe").read_bytes() == b"previous-active"
-    assert {path.name for path in tmp_path.iterdir()} == {_PROJECT_LOCK_NAME, "show.1.toe", "show.toe"}
+    assert {path.name for path in tmp_path.iterdir()} == {"show.1.toe", "show.toe"}
 
 
 def test_an_overwrite_with_mismatched_hashes_restores_both_files(fake_td, tmp_path):
@@ -892,7 +886,7 @@ def test_an_overwrite_with_mismatched_hashes_restores_both_files(fake_td, tmp_pa
 
     assert target.read_bytes() == b"previous"
     assert increment.read_bytes() == b"previous-active"
-    assert set(tmp_path.iterdir()) == {target, increment, tmp_path / _PROJECT_LOCK_NAME}
+    assert set(tmp_path.iterdir()) == {target, increment}
 
 
 def test_a_failed_overwrite_removes_a_new_partial_increment(fake_td, tmp_path):
@@ -913,7 +907,7 @@ def test_a_failed_overwrite_removes_a_new_partial_increment(fake_td, tmp_path):
         save_project(str(target), overwrite=True)
 
     assert target.read_bytes() == b"previous"
-    assert set(tmp_path.iterdir()) == {target, tmp_path / _PROJECT_LOCK_NAME}
+    assert set(tmp_path.iterdir()) == {target}
 
 
 @pytest.mark.parametrize("active_name", ["other.toe", "show.1.toe"])
@@ -937,7 +931,7 @@ def test_an_overwrite_with_an_invalid_active_path_restores_the_file(fake_td, tmp
 
     assert target.read_bytes() == b"previous"
     assert other.read_bytes() == b"project-1"
-    assert set(tmp_path.iterdir()) == {target, other, tmp_path / _PROJECT_LOCK_NAME}
+    assert set(tmp_path.iterdir()) == {target, other}
 
 
 def test_an_incremented_copy_the_host_did_not_rewrite_is_kept(fake_td, tmp_path):
@@ -953,60 +947,83 @@ def test_an_incremented_copy_the_host_did_not_rewrite_is_kept(fake_td, tmp_path)
     assert target.read_bytes() == b"project-1"
     assert target.with_name("show.1.toe").read_bytes() == b"older-copy"
     assert artifact["active_project_path"] == str(target.resolve())
-    assert {path.name for path in tmp_path.iterdir()} == {_PROJECT_LOCK_NAME, "show.1.toe", "show.toe"}
+    assert {path.name for path in tmp_path.iterdir()} == {"show.1.toe", "show.toe"}
 
 
-def test_an_overwrite_rejects_a_concurrent_save_during_verification(fake_td, tmp_path, monkeypatch):
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows also limits total path length")
+def test_first_save_accepts_long_project_filenames(fake_td, tmp_path):
+    from meshy_dcc_touchdesigner.operations import save_project
+
+    stem = "a" * 240
+    target = tmp_path / f"{stem}.toe"
+    increment = tmp_path / f"{stem}.1.toe"
+    fake_td.project = _TouchDesignerProject()
+
+    assert save_project(str(target))["active_project_path"] == str(increment)
+    assert set(tmp_path.iterdir()) == {target, increment}
+
+
+def test_a_later_instance_save_survives_the_earlier_instances_rollback(fake_td, tmp_path, monkeypatch):
     from meshy_dcc_touchdesigner import operations
 
     target = tmp_path / "show.toe"
     increment = tmp_path / "show.1.toe"
     target.write_bytes(b"previous")
+    increment.write_bytes(b"previous-active")
     fake_td.project = _TouchDesignerProject()
-    hashing = Event()
-    release = Event()
+    later = _TouchDesignerProject()
+    later.saves = 1
     sha256 = operations._sha256_file
 
-    def pause_first_hash(path):
-        if path == target and not hashing.is_set():
-            hashing.set()
-            assert release.wait(10)
-        return sha256(path)
-
-    monkeypatch.setattr(operations, "_sha256_file", pause_first_hash)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        first = pool.submit(operations.save_project, str(target), overwrite=True)
-        try:
-            assert hashing.wait(10)
-            with pytest.raises(operations.TouchDesignerOperationError, match="another save is in progress"):
+    def save_again_during_verification(path):
+        digest = sha256(path)
+        if path == target:
+            with monkeypatch.context() as later_save:
+                later_save.setattr(operations, "_sha256_file", sha256)
+                later_save.setattr(fake_td, "project", later)
                 operations.save_project(str(target), overwrite=True)
-        finally:
-            release.set()
-        assert first.result(timeout=10)["replaced"] == [str(target)]
+        return digest
 
-    assert fake_td.project.saves == 1
-    assert target.read_bytes() == increment.read_bytes() == b"project-1"
+    monkeypatch.setattr(operations, "_sha256_file", save_again_during_verification)
+    with pytest.raises(operations.TouchDesignerOperationError, match="changed after save") as caught:
+        operations.save_project(str(target), overwrite=True)
+
+    assert target.read_bytes() == increment.read_bytes() == b"project-2"
+    backups = list(tmp_path.glob("*.meshy-dcc-save"))
+    assert {backup.read_bytes() for backup in backups} == {b"previous", b"previous-active"}
+    assert all(str(backup) in str(caught.value) for backup in backups)
 
 
-def test_save_recovers_after_the_lock_owner_exits_without_cleanup(fake_td, tmp_path):
-    from meshy_dcc_touchdesigner.operations import save_project
+@pytest.mark.parametrize("save_succeeds", [False, True])
+def test_restoring_a_backup_does_not_overwrite_a_file_created_at_the_last_moment(
+    fake_td, tmp_path, monkeypatch, save_succeeds
+):
+    from meshy_dcc_touchdesigner import operations
 
     target = tmp_path / "show.toe"
-    child = """
-import os
-import sys
-from pathlib import Path
-from meshy_dcc_touchdesigner.operations import _project_save_lock
+    increment = tmp_path / "show.1.toe"
+    target.write_bytes(b"previous")
+    increment.write_bytes(b"previous-active")
+    fake_td.project = _TouchDesignerProject(increments=False, result=save_succeeds)
 
-with _project_save_lock(Path(sys.argv[1])):
-    os._exit(0)
-"""
-    subprocess.run([sys.executable, "-c", child, str(target)], check=True, timeout=15)
+    def publish_competing_file(restore):
+        def restore_after_publish(source, destination, *args, **kwargs):
+            if destination == increment and source.name.endswith(".meshy-dcc-save"):
+                increment.write_bytes(b"later instance")
+            return restore(source, destination, *args, **kwargs)
 
-    assert (tmp_path / _PROJECT_LOCK_NAME).is_file()
-    fake_td.project = _TouchDesignerProject()
-    assert save_project(str(target), overwrite=True)["incremented"]
-    assert target.read_bytes() == b"project-1"
+        return restore_after_publish
+
+    for method in ("replace", "link", "rename"):
+        monkeypatch.setattr(operations.os, method, publish_competing_file(getattr(operations.os, method)))
+    with pytest.raises(operations.TouchDesignerOperationError) as caught:
+        operations.save_project(str(target), overwrite=True)
+
+    assert increment.read_bytes() == b"later instance"
+    (backup,) = tmp_path.glob("*.meshy-dcc-save")
+    assert backup.read_bytes() == b"previous-active"
+    assert str(backup) in str(caught.value)
+    assert target.read_bytes() == (b"project-1" if save_succeeds else b"previous")
 
 
 @pytest.mark.parametrize(

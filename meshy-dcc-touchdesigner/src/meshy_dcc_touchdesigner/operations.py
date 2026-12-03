@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import math
 import os
 import re
 import secrets
-import stat
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Optional
 
 from meshy_dcc_touchdesigner._host_info import touchdesigner_release
 
@@ -858,46 +855,22 @@ def _move_aside(paths: list[Path]) -> list[tuple[Path, Path]]:
             os.replace(path, backup)
             moved.append((path, backup))
     except OSError as exc:
-        _put_back(moved)
+        for original, backup in reversed(moved):
+            _restore_backup(original, backup)
         raise TouchDesignerOperationError(f"could not move the existing project aside: {exc}") from exc
     return moved
 
 
-def _put_back(moved: list[tuple[Path, Path]]) -> None:
-    for original, backup in reversed(moved):
-        if _save_file_stamp(original) is not None:
-            raise TouchDesignerOperationError(f"project path changed before save: {original}; backup kept at {backup}")
-        os.replace(backup, original)
-
-
-@contextmanager
-def _project_save_lock(output_path: Path) -> Iterator[None]:
-    lock_path = output_path.with_name(f".{output_path.name}.meshy-dcc-save.lock")
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+def _restore_backup(original: Path, backup: Path) -> None:
     try:
-        fd = os.open(lock_path, flags, 0o600)
+        if os.name == "nt":
+            os.rename(backup, original)
+        else:
+            # POSIX rename replaces an existing destination; link fails if another save created it.
+            os.link(backup, original, follow_symlinks=False)
+            backup.unlink()
     except OSError as exc:
-        raise TouchDesignerOperationError(f"could not open the project save lock: {lock_path}") from exc
-    # Keep the lock file so all contenders lock the same inode; the OS releases the lock on exit.
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise TouchDesignerOperationError(f"project save lock is not a file: {lock_path}")
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            if exc.errno in (errno.EACCES, errno.EAGAIN, getattr(errno, "EWOULDBLOCK", errno.EAGAIN)):
-                raise TouchDesignerOperationError(f"another save is in progress: {output_path}") from exc
-            raise TouchDesignerOperationError(f"could not lock the project for saving: {lock_path}") from exc
-        yield
-    finally:
-        os.close(fd)
+        raise TouchDesignerOperationError(f"could not restore {original}; backup kept at {backup}: {exc}") from exc
 
 
 def _save_file_stamp(path: Path) -> Optional[tuple[int, int, int, int, int]]:
@@ -914,7 +887,8 @@ def save_project(path: str, *, overwrite: bool = False) -> dict[str, Any]:
     ``project.save("show.toe")`` writes ``show.toe`` and ``show.1.toe`` and makes ``show.1.toe``
     the open project. It replaces an existing ``show.toe`` silently, but when ``show.1.toe``
     exists it opens a confirmation dialog that blocks the main thread until someone answers it.
-    With ``overwrite`` both files are moved aside first and put back if the save fails.
+    With ``overwrite`` both files are moved aside first. If the save fails, a backup is restored
+    only when its original path is available.
     """
     if type(overwrite) is not bool:
         raise TouchDesignerOperationError("overwrite must be a boolean")
@@ -931,12 +905,6 @@ def save_project(path: str, *, overwrite: bool = False) -> dict[str, Any]:
             "project file name must not end in a version number such as .1.toe: TouchDesigner saves "
             "name.N.toe as name.toe and name.N+1.toe"
         )
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with _project_save_lock(output_path):
-        return _save_project_locked(output_path, overwrite=overwrite)
-
-
-def _save_project_locked(output_path: Path, *, overwrite: bool) -> dict[str, Any]:
     increment_path = output_path.with_name(f"{output_path.stem}.1{output_path.suffix}")
     save_paths = (output_path, increment_path)
     existing = [candidate for candidate in save_paths if candidate.exists() or candidate.is_symlink()]
@@ -945,6 +913,7 @@ def _save_project_locked(output_path: Path, *, overwrite: bool) -> dict[str, Any
     for candidate in existing:
         if not candidate.is_file():
             raise TouchDesignerOperationError(f"project path is not a file: {candidate}")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     project = _td().project
     backups = dict(_move_aside(existing))
     written = {}
@@ -979,12 +948,17 @@ def _save_project_locked(output_path: Path, *, overwrite: bool) -> dict[str, Any
                         detail += f"; backup kept at {backups[candidate]}"
                     restore_errors.append(detail)
                     continue
-                if candidate in backups:
-                    os.replace(backups[candidate], candidate)
-                elif current is not None:
+                if current is not None:
                     candidate.unlink(missing_ok=True)
-            except OSError as restore_exc:
+                if candidate in backups:
+                    _restore_backup(candidate, backups[candidate])
+            except TouchDesignerOperationError as restore_exc:
                 restore_errors.append(str(restore_exc))
+            except OSError as restore_exc:
+                detail = str(restore_exc)
+                if candidate in backups:
+                    detail += f"; backup kept at {backups[candidate]}"
+                restore_errors.append(detail)
         if restore_errors:
             raise TouchDesignerOperationError(
                 f"TouchDesigner did not save the project and could not roll back all files: {'; '.join(restore_errors)}"
@@ -995,13 +969,13 @@ def _save_project_locked(output_path: Path, *, overwrite: bool) -> dict[str, Any
     replaced: list[str] = []
     try:
         for original, backup in backups.items():
-            if original.exists():
+            if written[original] is not None:
                 backup.unlink(missing_ok=True)
                 replaced.append(str(original))
             else:
                 # TouchDesigner did not write this one (no incremental copy); keep the user's file.
-                os.replace(backup, original)
-    except OSError as exc:
+                _restore_backup(original, backup)
+    except (OSError, TouchDesignerOperationError) as exc:
         left = [str(backup) for backup in backups.values() if backup.exists()]
         raise TouchDesignerOperationError(
             f"The project was saved, but these earlier files are still under temporary names: {left} ({exc})"
