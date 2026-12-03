@@ -99,12 +99,14 @@ class CommandsTest < Minitest::Test
 
   def test_export_accepts_current_official_format_and_symbolizes_options
     Dir.mktmpdir do |directory|
-      path = File.join(directory, 'scene.glb')
+      %w[scene.glb scene.stl].each do |filename|
+        path = File.join(directory, filename)
 
-      @commands.execute('model.export', 'path' => path, 'options' => { 'selectionset_only' => false })
+        @commands.execute('model.export', 'path' => path, 'options' => { 'selectionset_only' => false })
 
-      assert_equal path, model.export_call[0]
-      assert_equal({ selectionset_only: false }, model.export_call[1])
+        assert_equal path, model.export_call[0]
+        assert_equal({ selectionset_only: false }, model.export_call[1])
+      end
     end
   end
 

@@ -208,10 +208,14 @@ module MeshyDcc
         end
       end
 
-      # Give a connection about to be dropped one last read: SketchUp may have
-      # been busy on the main thread while its request sat in the socket.
+      # Drain readable chunks within MAX_MESSAGE_BYTES before dropping a
+      # connection whose frame arrived while SketchUp's main thread was busy.
       def read_before_dropping(state)
-        process_readable(state) if state.phase == :reading && connections.key?(state.socket)
+        while state.phase == :reading && connections.key?(state.socket)
+          buffered = state.buffer.bytesize
+          process_readable(state)
+          break if state.buffer.bytesize <= buffered
+        end
       end
 
       def process_readable(state)

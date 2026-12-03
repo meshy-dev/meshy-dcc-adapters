@@ -53,11 +53,12 @@ module MeshyDcc
         PBR_CHANNELS.flat_map { |_channel, names| [names['factor'], "#{names['texture']}_path"] } + ['normal_style']
       ).freeze
       PBR_REQUIRED = 'PBR materials need SketchUp 2025 or newer; this SketchUp has no PBR material API'
-      MAX_INSPECT_NODES = 200_000
+      # A 200k-triangle import can expose three edge entities per face.
+      MAX_INSPECT_NODES = 1_000_000
       MAX_INSPECT_DEPTH = 32
       QUIT_DELAY_SECS = 0.5
       MAX_WINDOWS_CLOSED = 64
-      EXPORT_EXTENSIONS = %w[.3ds .dae .dwg .dxf .fbx .glb .ifc .kmz .obj .pdf .usdz .wrl .xsi].freeze
+      EXPORT_EXTENSIONS = %w[.3ds .dae .dwg .dxf .fbx .glb .ifc .kmz .obj .pdf .stl .usdz .wrl .xsi].freeze
       UNIT_FACTORS = {
         'inches' => 1.0,
         'feet' => 12.0,

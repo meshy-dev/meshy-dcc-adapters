@@ -28,12 +28,8 @@ A value that cannot be a build line (``999``) is never folded into a year
 
 Evidence level
 --------------
-The matrix is honest about how weak its evidence is. SketchUp is a licensed
-desktop application that cannot be installed on a hosted CI runner, so no
-host-level end-to-end run exists. Every range carries
-``evidence_level: "contract"`` and the matrix records the bound in
-``evidence_bound``. Contract-green is not host-green, and this module never
-lets a caller infer otherwise.
+Product-year ranges carry contract evidence. An exact build can additionally
+carry host evidence with the platform and Ruby version used for verification.
 """
 
 from __future__ import annotations
@@ -264,8 +260,8 @@ def classify_host(version: str, matrix: Optional[Dict[str, Any]] = None) -> Dict
 
     The result is machine readable and is embedded verbatim in the doctor and
     verify reports, so callers can branch on ``status`` instead of parsing prose.
-    ``evidence_level`` is always present: a consumer that sees ``supported``
-    must also be able to see that the claim rests on contract evidence only.
+    ``evidence_level`` is always present so a consumer can identify the evidence
+    for the reported version.
     """
     matrix = matrix or load_matrix()
     parsed = normalize_version(version)
@@ -312,6 +308,10 @@ def classify_host(version: str, matrix: Optional[Dict[str, Any]] = None) -> Dict
                 "evidence": entry.get("evidence"),
                 "evidence_level": entry.get("evidence_level"),
             }
+            host_evidence = entry.get("host_evidence")
+            if host_evidence and normalize_version(host_evidence["version"]) == parsed:
+                verdict["evidence_level"] = "host"
+                verdict["host_evidence"] = host_evidence
             return verdict
 
     minimums = [

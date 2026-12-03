@@ -51,7 +51,7 @@ def no_live_gateway(monkeypatch):
     def not_ready(**_kwargs):
         return {"success": False, "message": "no live SketchUp sidecar"}
 
-    monkeypatch.setattr(install, "wait_for_sidecar_ready", not_ready)
+    monkeypatch.setattr(install, "_wait_for_sketchup_ready", not_ready)
 
 
 def run(*argv):

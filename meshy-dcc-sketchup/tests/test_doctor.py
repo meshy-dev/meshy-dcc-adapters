@@ -248,7 +248,7 @@ def test_contract_block_exposes_the_evidence_level():
 
     contract = report["checks"]["contract"]
     assert contract["evidence_level"] == "contract"
-    assert contract["evidence_bound"]["host_level"] == "none"
+    assert contract["evidence_bound"]["host_level"] == "specific_builds"
     assert contract["mutating_tools"]
     assert contract["read_only_tools"]
 
