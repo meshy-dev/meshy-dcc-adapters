@@ -1,0 +1,32 @@
+# Changelog
+
+## 0.1.0 (Unreleased)
+
+First Meshy release. Versions restart at 0.1.0 and are unrelated to the
+adapter this one was forked from.
+
+- Meshy-owned adapter: the Python package is `meshy_dcc_touchdesigner`,
+  environment variables are `MESHY_DCC_TOUCHDESIGNER_*`, and it runs on
+  `meshy_dcc_core` 0.2.x.
+- The `touchdesigner-scripting` skill: 19 typed, main-thread tools to inspect
+  and edit operator networks, parameters, Text/Table DATs and the root
+  timeline, export a TOP to PNG and save the project.
+- New `meshy-touchdesigner` skill. `import_model` imports one local Meshy
+  model (`.glb`/`.gltf`, `.fbx`, `.usdz`/`.usd`/`.usda`/`.usdc`) with
+  TouchDesigner's glTF In, FBX or USD COMP and pulses Import; `inspect_model`
+  reads back the Geometry COMPs and their SOP/POP meshes, every MAT's texture
+  maps with the TOP and resolution each resolves to, and whether the material
+  wiring is complete. Only local files are accepted; a glTF/GLB that points
+  outside its folder, or a USDZ with entries outside the package, is refused.
+- Self-contained installer. The package carries the adapter and
+  `meshy_dcc_core` in `plugin/python` and a Python for
+  `bin/meshy-dcc-touchdesigner`, which writes
+  `~/.meshy-dcc/touchdesigner/{bootstrap.py,execute_dat.py}` and a receipt,
+  exits 0 when done, and reports the one-time Execute DAT step.
+  `uninstall` removes those files, the bootstrap log and any folder left empty.
+  TouchDesigner older than 2025 is refused.
+- A TouchDesigner launched by `meshy-dcc start-instance` advertises a safe
+  stop. It refuses with `unsaved_state_unknown` until the caller passes
+  `--discard-unsaved`, then quits TouchDesigner without a save prompt.
+- `packaging/build_package.py` builds the macOS arm64 and Windows x64
+  packages with a pinned CPython 3.11.15.

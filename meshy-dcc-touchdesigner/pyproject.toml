@@ -1,0 +1,85 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "meshy-dcc-touchdesigner"
+version = "0.1.0"
+description = "TouchDesigner adapter for Meshy DCC: typed, main-thread-safe operator graph tools inside TouchDesigner"
+authors = [{ name = "Meshy", email = "support@meshy.ai" }]
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+keywords = ["touchdesigner", "mcp", "dcc", "meshy"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: Multimedia :: Graphics",
+]
+
+dependencies = ["meshy-dcc-core>=0.2.0,<0.3.0"]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.8.0",
+    "pyyaml>=5.0",
+    "jsonschema>=4.18",
+]
+
+[project.urls]
+Homepage = "https://github.com/meshy-dev/meshy-dcc-adapters/tree/main/meshy-dcc-touchdesigner"
+Repository = "https://github.com/meshy-dev/meshy-dcc-adapters"
+Issues = "https://github.com/meshy-dev/meshy-dcc-adapters/issues"
+
+[project.entry-points."meshy_dcc.adapters"]
+touchdesigner = "meshy_dcc_touchdesigner:TouchDesignerMcpServer"
+
+[project.scripts]
+meshy-dcc-touchdesigner = "meshy_dcc_touchdesigner.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/meshy_dcc_touchdesigner"]
+artifacts = ["src/meshy_dcc_touchdesigner/skills/**"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/meshy_dcc_touchdesigner",
+    "tests",
+    "tools",
+    "README.md",
+    "install.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-v --tb=short -m 'not e2e and not packaging'"
+markers = [
+    "e2e: end-to-end tests that require a real TouchDesigner process",
+    "packaging: tests for packaging that require network access to PyPI",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["meshy_dcc_touchdesigner"]

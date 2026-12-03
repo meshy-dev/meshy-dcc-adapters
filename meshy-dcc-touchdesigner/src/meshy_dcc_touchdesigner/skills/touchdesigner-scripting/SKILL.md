@@ -1,0 +1,63 @@
+---
+name: touchdesigner-scripting
+description: "Inspect and author TouchDesigner operator graphs through typed, main-thread-safe tools"
+metadata:
+  meshy-dcc:
+    dcc: touchdesigner
+    layer: authoring
+    version: "0.1.0"
+    tags: [touchdesigner, scripting, project, operator, node-graph]
+    search-hint: "TouchDesigner inspect create connect operator TOP parameter save project capture"
+    tools: tools.yaml
+---
+
+# TouchDesigner Scripting
+
+Use these 19 bounded tools to inspect, author, connect, validate, save, and
+capture a live TouchDesigner project. Every tool declares `affinity: main`;
+never access TouchDesigner operators from a background thread.
+
+## Recommended workflow
+
+1. Call `get_project_info` and `list_operators` before editing.
+2. Use `inspect_operator`, `inspect_connections`, and `get_op_parameters` to
+   capture the exact pre-mutation state.
+3. Use `create_operator` with documented type names such as `noiseTOP` and
+   `levelTOP`; wire them with `connect_operators`.
+4. Use `set_op_parameter`, `pulse_op_parameter`, `set_operator_flags`,
+   `set_operator_layout`, or `disconnect_operator_input` for one explicitly
+   addressed mutation.
+5. Read/write arbitrary Unicode Text/Table DAT content without a language
+   allowlist, using SHA-256 optimistic concurrency, and control root time
+   through the typed timeline tools.
+6. Export a representative TOP with `capture_top` and save the project with
+   `save_project`; both return artifact hashes.
+7. Use `delete_operator` only for explicitly named non-root nodes.
+
+## Safety
+
+- `save_project` and `capture_top` reject existing files unless `overwrite` is
+  explicitly true. TouchDesigner saves `show.toe` together with `show.1.toe`,
+  which becomes the open project; `overwrite` replaces both without a prompt
+  on the host, and a name ending in a version number (`show.2.toe`) is refused.
+- Operator paths are exact: `*`, `?`, `[`, `]`, `^` and spaces are refused,
+  never matched as a pattern.
+- For a Table DAT, `content` is tab-delimited text that drops tabs and newlines
+  inside cells; `sha256` covers every cell value, so pass it back as
+  `expected_sha256` to catch any edit.
+- `/` cannot be deleted.
+- Recursive graph, parameter, connector, JSON, and DAT results have explicit
+  size/count limits.
+- `set_dat_content` edits only Text DAT and Table DAT. That limits this one
+  tool, not the graph: an Execute DAT can still be created and pointed at a
+  script file with `set_op_parameter`.
+- DAT text is opaque Unicode data: never detect a language, normalize content,
+  or assume LTR layout. TouchDesigner still owns identifier naming rules.
+- No tool runs Python or evaluates an expression it is given, but these tools
+  are not a sandbox. Operators that TouchDesigner scripts itself (Script
+  operators and their callbacks DAT, Execute DATs, component extensions) can
+  be authored with them, and ordinary operators (File In/Out DAT, Web Client
+  DAT) read and write files and use the network. `create_operator`,
+  `set_op_parameter`, `pulse_op_parameter` and `set_dat_content` are marked
+  destructive and open-world. Do not build such operators unless the user
+  asked for that.

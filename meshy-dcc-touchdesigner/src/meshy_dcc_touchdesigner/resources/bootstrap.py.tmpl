@@ -1,0 +1,57 @@
+"""Meshy DCC for TouchDesigner: start the adapter on TouchDesigner's main thread.
+
+Written by `meshy-dcc-touchdesigner install`; the Execute DAT's onStart() runs it.
+"""
+import datetime
+import json
+import os
+import site
+import sys
+
+_ADAPTER_PATH = {adapter_path}
+_ERROR_LOG = os.environ.get("MESHY_DCC_TOUCHDESIGNER_BOOTSTRAP_ERROR_LOG") or os.path.join(
+    os.path.expanduser("~"), ".meshy-dcc", "logs", "touchdesigner-bootstrap.jsonl"
+)
+
+
+def _record_bootstrap(payload):
+    payload["timestamp"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    os.makedirs(os.path.dirname(_ERROR_LOG), exist_ok=True)
+    with open(_ERROR_LOG, "a", encoding="utf-8") as stream:
+        stream.write(json.dumps(payload, sort_keys=True) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+try:
+    if not os.path.isdir(_ADAPTER_PATH):
+        raise RuntimeError(
+            "Meshy DCC is no longer installed at %s. Run `meshy-dcc install --dcc-type touchdesigner` "
+            "again, or remove the Meshy DCC Execute DAT from this project." % _ADAPTER_PATH
+        )
+    if _ADAPTER_PATH not in sys.path:
+        sys.path.insert(0, _ADAPTER_PATH)
+    # Also follow .pth files there, which a development (editable) install relies on.
+    site.addsitedir(_ADAPTER_PATH)
+    import meshy_dcc_touchdesigner
+
+    server = meshy_dcc_touchdesigner.start_server()
+except BaseException as exc:
+    try:
+        _record_bootstrap(
+            {
+                "stage": "initialize",
+                "success": False,
+                "exception_type": type(exc).__name__,
+                "reason": str(exc),
+            }
+        )
+    except OSError:
+        pass
+    raise
+else:
+    try:
+        _record_bootstrap({"stage": "initialize", "success": True})
+    except OSError:
+        pass
+    print("[meshy-dcc-touchdesigner] MCP server listening at %s" % server.mcp_url)
