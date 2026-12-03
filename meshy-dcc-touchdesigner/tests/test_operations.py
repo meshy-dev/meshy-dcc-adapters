@@ -866,6 +866,74 @@ def test_a_failed_overwrite_leaves_the_previous_project_in_place(fake_td, tmp_pa
     assert sorted(path.name for path in tmp_path.iterdir()) == ["show.1.toe", "show.toe"]
 
 
+def test_an_overwrite_with_mismatched_hashes_restores_both_files(fake_td, tmp_path):
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, save_project
+
+    target = tmp_path / "show.toe"
+    increment = tmp_path / "show.1.toe"
+    target.write_bytes(b"previous")
+    increment.write_bytes(b"previous-active")
+
+    class MismatchedProject(_TouchDesignerProject):
+        def save(self, path):
+            saved = super().save(path)
+            increment.write_bytes(b"mismatched")
+            return saved
+
+    fake_td.project = MismatchedProject()
+    with pytest.raises(TouchDesignerOperationError, match="does not match"):
+        save_project(str(target), overwrite=True)
+
+    assert target.read_bytes() == b"previous"
+    assert increment.read_bytes() == b"previous-active"
+    assert set(tmp_path.iterdir()) == {target, increment}
+
+
+def test_a_failed_overwrite_removes_a_new_partial_increment(fake_td, tmp_path):
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, save_project
+
+    target = tmp_path / "show.toe"
+    increment = tmp_path / "show.1.toe"
+    target.write_bytes(b"previous")
+
+    class PartialProject(_TouchDesignerProject):
+        def save(self, path):
+            Path(path).write_bytes(b"partial-output")
+            increment.write_bytes(b"partial-increment")
+            raise OSError("save interrupted")
+
+    fake_td.project = PartialProject()
+    with pytest.raises(TouchDesignerOperationError, match="did not save"):
+        save_project(str(target), overwrite=True)
+
+    assert target.read_bytes() == b"previous"
+    assert set(tmp_path.iterdir()) == {target}
+
+
+@pytest.mark.parametrize("active_name", ["other.toe", "show.1.toe"])
+def test_an_overwrite_with_an_invalid_active_path_restores_the_file(fake_td, tmp_path, active_name):
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, save_project
+
+    target = tmp_path / "show.toe"
+    target.write_bytes(b"previous")
+    other = tmp_path / "other.toe"
+    other.write_bytes(b"project-1")
+
+    class InvalidActiveProject(_TouchDesignerProject):
+        def save(self, path):
+            saved = super().save(path)
+            self.name = active_name
+            return saved
+
+    fake_td.project = InvalidActiveProject(increments=False)
+    with pytest.raises(TouchDesignerOperationError, match="active project path"):
+        save_project(str(target), overwrite=True)
+
+    assert target.read_bytes() == b"previous"
+    assert other.read_bytes() == b"project-1"
+    assert set(tmp_path.iterdir()) == {target, other}
+
+
 def test_an_incremented_copy_the_host_did_not_rewrite_is_kept(fake_td, tmp_path):
     from meshy_dcc_touchdesigner.operations import save_project
 

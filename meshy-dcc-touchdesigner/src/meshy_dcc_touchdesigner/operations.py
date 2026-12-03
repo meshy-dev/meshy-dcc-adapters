@@ -851,10 +851,9 @@ def _move_aside(paths: list[Path]) -> list[tuple[Path, Path]]:
     moved: list[tuple[Path, Path]] = []
     try:
         for path in paths:
-            if path.exists():
-                backup = path.with_name(f".{path.name}.{secrets.token_hex(6)}.meshy-dcc-save")
-                os.replace(path, backup)
-                moved.append((path, backup))
+            backup = path.with_name(f".{path.name}.{secrets.token_hex(6)}.meshy-dcc-save")
+            os.replace(path, backup)
+            moved.append((path, backup))
     except OSError as exc:
         _put_back(moved)
         raise TouchDesignerOperationError(f"could not move the existing project aside: {exc}") from exc
@@ -890,7 +889,8 @@ def save_project(path: str, *, overwrite: bool = False) -> dict[str, Any]:
             "name.N.toe as name.toe and name.N+1.toe"
         )
     increment_path = output_path.with_name(f"{output_path.stem}.1{output_path.suffix}")
-    existing = [candidate for candidate in (output_path, increment_path) if candidate.exists()]
+    save_paths = (output_path, increment_path)
+    existing = [candidate for candidate in save_paths if candidate.exists() or candidate.is_symlink()]
     if existing and not overwrite:
         raise TouchDesignerOperationError(f"project already exists: {existing[0]}")
     for candidate in existing:
@@ -898,27 +898,41 @@ def save_project(path: str, *, overwrite: bool = False) -> dict[str, Any]:
             raise TouchDesignerOperationError(f"project path is not a file: {candidate}")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     project = _td().project
-    moved = _move_aside(existing)
+    backups = dict(_move_aside(existing))
     try:
         saved = bool(project.save(str(output_path)))
         if not saved or not output_path.is_file():
             raise TouchDesignerOperationError(f"TouchDesigner did not save the project: {output_path}")
         output_hash = _sha256_file(output_path)
-    except Exception as exc:
-        try:
-            for original, _backup in moved:
-                original.unlink(missing_ok=True)
-            _put_back(moved)
-        except OSError as restore_exc:
+        output_size = output_path.stat().st_size
+        active_folder = Path(project.folder)
+        active_path = (active_folder / project.name).resolve()
+        if not active_folder.is_absolute() or active_path not in save_paths or not active_path.is_file():
+            raise TouchDesignerOperationError(f"TouchDesigner did not verify the active project path: {active_path}")
+        if active_path != output_path and _sha256_file(active_path) != output_hash:
             raise TouchDesignerOperationError(
-                f"TouchDesigner did not save the project and the previous file could not be put back: {restore_exc}"
+                "TouchDesigner saved an incremented project that does not match the requested path"
+            )
+    except Exception as exc:
+        restore_errors = []
+        for candidate in save_paths:
+            try:
+                if candidate in backups:
+                    os.replace(backups[candidate], candidate)
+                else:
+                    candidate.unlink(missing_ok=True)
+            except OSError as restore_exc:
+                restore_errors.append(str(restore_exc))
+        if restore_errors:
+            raise TouchDesignerOperationError(
+                f"TouchDesigner did not save the project and could not roll back all files: {'; '.join(restore_errors)}"
             ) from exc
         if isinstance(exc, TouchDesignerOperationError):
             raise
         raise TouchDesignerOperationError(f"TouchDesigner did not save the project: {output_path}") from exc
     replaced: list[str] = []
     try:
-        for original, backup in moved:
+        for original, backup in backups.items():
             if original.exists():
                 backup.unlink(missing_ok=True)
                 replaced.append(str(original))
@@ -926,27 +940,16 @@ def save_project(path: str, *, overwrite: bool = False) -> dict[str, Any]:
                 # TouchDesigner did not write this one (no incremental copy); keep the user's file.
                 os.replace(backup, original)
     except OSError as exc:
-        left = [str(backup) for _original, backup in moved if backup.exists()]
+        left = [str(backup) for backup in backups.values() if backup.exists()]
         raise TouchDesignerOperationError(
             f"The project was saved, but these earlier files are still under temporary names: {left} ({exc})"
         ) from exc
-    active_path = output_path
-    active_name = str(getattr(project, "name", "")).strip()
-    active_folder = str(getattr(project, "folder", "")).strip()
-    if active_name and active_folder:
-        candidate = (Path(active_folder).expanduser() / active_name).resolve()
-        if candidate.is_file():
-            active_path = candidate
-            if _sha256_file(active_path) != output_hash:
-                raise TouchDesignerOperationError(
-                    "TouchDesigner saved an incremented project that does not match the requested path"
-                )
     return {
         "path": str(output_path),
         "active_project_path": str(active_path),
         "incremented": active_path != output_path,
         "replaced": replaced,
-        "bytes": output_path.stat().st_size,
+        "bytes": output_size,
         "sha256": output_hash,
     }
 
