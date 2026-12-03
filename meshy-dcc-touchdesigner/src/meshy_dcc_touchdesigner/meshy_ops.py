@@ -29,8 +29,8 @@ from typing import Any, Optional
 from meshy_dcc_touchdesigner.operations import _bounded_text, operator_summary
 
 IMPORTERS = {
-    ".glb": ("glb", "gltfCOMP"),
-    ".gltf": ("gltf", "gltfCOMP"),
+    ".glb": ("glb", "gltfinCOMP"),
+    ".gltf": ("gltf", "gltfinCOMP"),
     ".fbx": ("fbx", "fbxCOMP"),
     ".usdz": ("usdz", "usdCOMP"),
     ".usd": ("usd", "usdCOMP"),
@@ -271,6 +271,8 @@ def _number(operator: Any, *names: str) -> Optional[int]:
     for name in names:
         try:
             value = getattr(operator, name)
+            if callable(value):
+                value = value()
         except Exception:
             continue
         if isinstance(value, (int, float)):
@@ -312,11 +314,11 @@ def _referenced(owner: Any, parameter: Any) -> Any:
     return None
 
 
-def _is_set(parameter: Any) -> bool:
-    value = getattr(parameter, "val", None)
-    if isinstance(value, str):
-        return bool(value.strip())
-    return value is not None
+def _map_source(parameter: Any) -> Any:
+    mode = str(getattr(parameter, "mode", "")).rsplit(".", 1)[-1]
+    attribute = {"EXPRESSION": "expr", "BIND": "bindExpr"}.get(mode, "val")
+    value = getattr(parameter, attribute, None)
+    return value.strip() if isinstance(value, str) else value
 
 
 def _map_parameters(material: Any) -> list[Any]:
@@ -351,12 +353,13 @@ def _inspect(comp: Any) -> dict[str, Any]:
             empty = []
             for parameter in _map_parameters(operator):
                 name = str(parameter.name)
-                if not _is_set(parameter):
+                target = _referenced(operator, parameter)
+                source = _map_source(parameter)
+                if target is None and source in (None, ""):
                     empty.append(name)
                     continue
-                target = _referenced(operator, parameter)
                 if target is None or _family(target) != "TOP":
-                    maps[name] = {"top": _bounded_text(getattr(parameter, "val", "")), "resolved": False}
+                    maps[name] = {"top": _bounded_text(source or ""), "resolved": False}
                 else:
                     width, height = _top_size(target)
                     maps[name] = {

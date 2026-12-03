@@ -115,7 +115,7 @@ class _Op:
 class _Td:
     def __init__(self, *, imported_maps=("basecolormap", "normalmap", "roughnessmap", "metallicmap"), pulse="imp"):
         self._ops: dict[str, _Op] = {}
-        self.creatable = {"gltfCOMP", "fbxCOMP", "usdCOMP", "baseCOMP"}
+        self.creatable = {"gltfinCOMP", "fbxCOMP", "usdCOMP", "baseCOMP"}
         self.imported_maps = imported_maps
         self.pulse_name = pulse
         self.fail_import = False
@@ -135,7 +135,7 @@ class _Td:
         return self._ops.get(path)
 
     def on_create(self, comp):
-        if comp.OPType not in {"gltfCOMP", "fbxCOMP", "usdCOMP"}:
+        if comp.OPType not in {"gltfinCOMP", "fbxCOMP", "usdCOMP"}:
             return
         comp.par.add(_Par(comp, "file", ""))
         if self.pulse_name:
@@ -161,7 +161,8 @@ class _Td:
         comp.children.append(geo)
         geo.par.add(_Par(geo, "material", "../Material_0", is_op=True))
         mesh = _Op(self, geo, "mesh", "importselectPOP", "POP")
-        mesh.numPoints, mesh.numPrims = 507, 968
+        mesh.numPoints = lambda: 507
+        mesh.numPrims = lambda: 968
         geo.children.append(mesh)
 
 
@@ -188,18 +189,18 @@ def model(tmp_path):
 # ── import_model ──────────────────────────────────────────────────────────────
 
 
-def test_a_glb_is_imported_into_a_gltf_comp_and_read_back(fake_td, model):
+def test_a_glb_is_imported_into_a_gltf_in_comp_and_read_back(fake_td, model):
     from meshy_dcc_touchdesigner.meshy_ops import import_meshy_model
 
     result = import_meshy_model(str(model), parent_path="/project1", name="meshy_e2e")
 
     comp = fake_td.op("/project1/meshy_e2e")
-    assert comp is not None and comp.OPType == "gltfCOMP"
+    assert comp is not None and comp.OPType == "gltfinCOMP"
     assert comp.par.file.val == str(model.resolve())
     assert comp.par.imp.pulses == 1
     assert result["operator"]["path"] == "/project1/meshy_e2e"
     assert result["format"] == "glb"
-    assert result["importer"] == {"type": "gltfCOMP", "pulse": "imp"}
+    assert result["importer"] == {"type": "gltfinCOMP", "pulse": "imp"}
     readback = result["readback"]
     assert readback["complete"] is True
     assert readback["counts"] == {"geometry": 1, "meshes": 1, "materials": 1, "textures": 4}
@@ -257,10 +258,32 @@ def test_a_map_that_points_nowhere_makes_the_readback_incomplete(fake_td, model)
     }
 
 
+def test_gltf_texture_expressions_are_read_even_when_their_constant_value_is_empty(fake_td, model):
+    from meshy_dcc_touchdesigner.meshy_ops import import_meshy_model, inspect_meshy_model
+
+    import_meshy_model(str(model), name="hero")
+    material = fake_td.op("/project1/hero/Material_0")
+    base_color = material.par.basecolormap
+    base_color.val = ""
+    base_color.mode = "ParMode.EXPRESSION"
+    base_color.expr = "op('../touchTextures/tex0')"
+    base_color.eval = lambda: fake_td.op("/project1/hero/touchTextures/tex0")
+    normal = material.par.normalmap
+    normal.val = ""
+    normal.mode = "ParMode.EXPRESSION"
+    normal.expr = "op('../touchTextures/missing')"
+    report = inspect_meshy_model("/project1/hero")
+
+    maps = report["materials"][0]["maps"]
+    assert maps["basecolormap"]["resolved"] is True
+    assert maps["normalmap"] == {"top": normal.expr, "resolved": False}
+    assert report["complete"] is False
+
+
 def test_inspect_before_the_import_has_built_anything_is_not_complete(fake_td, model):
     from meshy_dcc_touchdesigner.meshy_ops import inspect_meshy_model
 
-    comp = fake_td.project1.create("gltfCOMP", "empty")
+    comp = fake_td.project1.create("gltfinCOMP", "empty")
     comp.par.file = str(model)
     report = inspect_meshy_model("/project1/empty")
 

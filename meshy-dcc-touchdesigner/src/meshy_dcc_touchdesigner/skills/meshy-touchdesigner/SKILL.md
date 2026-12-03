@@ -13,7 +13,7 @@ metadata:
     layer: domain
     version: "0.1.0"
     search-hint: >-
-      Meshy import model glb gltf fbx usdz usd touchdesigner gltfCOMP pbrMAT
+      Meshy import model glb gltf fbx usdz usd touchdesigner gltfinCOMP pbrMAT
       material texture basecolor normal roughness metallic readback
     tags: [touchdesigner, meshy, import, glb, material, texture, pbr]
     tools: tools.yaml
