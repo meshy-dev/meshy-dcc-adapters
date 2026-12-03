@@ -194,6 +194,11 @@ func _get_scene_tree(params: Dictionary) -> Dictionary:
 		var checked := _existing_path(params.scene_path, ["tscn", "scn"])
 		if checked.has("error"):
 			return _error(checked.error)
+		var cycle_path := _saved_scene_dependency_cycle(checked.path)
+		if not cycle_path.is_empty():
+			return _error("Unable to read saved scene tree %s: Cyclic scene dependency at '%s'." % [
+				checked.path, cycle_path,
+			])
 		var packed := ResourceLoader.load(
 			checked.path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP
 		) as PackedScene
@@ -211,6 +216,36 @@ func _get_scene_tree(params: Dictionary) -> Dictionary:
 	if root == null:
 		return _error("No scene is open")
 	return {"scene_path": root.scene_file_path, "root": _node_snapshot(root, 0, 16)}
+
+
+func _saved_scene_dependency_cycle(scene_path: String) -> String:
+	var pending: Array[String] = [scene_path.simplify_path()]
+	var ancestors := {}
+	var visited := {}
+	while not pending.is_empty():
+		var path: String = pending.back()
+		if ancestors.has(path):
+			ancestors.erase(path)
+			visited[path] = true
+		elif not visited.has(path):
+			# Leave the path on the stack while visiting its serialized dependencies.
+			ancestors[path] = true
+			for dependency in ResourceLoader.get_dependencies(path):
+				var target := dependency.get_slice("::", 0)
+				if target.begins_with("uid://"):
+					var uid := ResourceUID.text_to_id(target)
+					target = ResourceUID.get_id_path(uid) if ResourceUID.has_id(uid) else dependency.get_slice("::", 2)
+				if target.get_extension().to_lower() not in ["tscn", "scn", "tres", "res"]:
+					continue
+				if not target.contains("://") and target.is_relative_path():
+					target = path.get_base_dir().path_join(target)
+				target = ProjectSettings.localize_path(target).simplify_path()
+				if ancestors.has(target):
+					return target
+				pending.push_back(target)
+			continue
+		pending.pop_back()
+	return ""
 
 
 # Inspect serialized nodes without invoking scene node constructors.
@@ -383,9 +418,9 @@ static func instantiate_node_type(type_name: String) -> Dictionary:
 				break
 		native_type = script.get_instance_base_type()
 
-	if ClassDB.class_exists(native_type) and (
-		not ClassDB.can_instantiate(native_type) or not ClassDB.is_parent_class(native_type, "Node")
-	):
+	if native_type.is_empty():
+		return unavailable
+	if ClassDB.class_exists(native_type) and not ClassDB.is_parent_class(native_type, "Node"):
 		return unavailable
 	# Godot resolves native compatibility aliases when instantiating them.
 	var instance := ClassDB.instantiate(native_type)

@@ -68,6 +68,20 @@ def test_editor_commands_persist_validate_and_report_honestly(tmp_path: Path):
         'extends "res://required_gameplay.gd"\nclass_name RequiredGameplayNode\n',
         encoding="utf-8",
     )
+    (project / "broken_node.gd").write_text(
+        "extends Node\nclass_name SyntaxErrorNode\nfunc broken():\n\tvar value =\n",
+        encoding="utf-8",
+    )
+    for name, dependency in (
+        ("cycle_a", 'path="cycle_b.tscn"'),
+        ("cycle_b", 'uid="uid://cbrpsnypxm0aa" path="cycle_a.tscn"'),
+    ):
+        (project / f"{name}.tscn").write_text(
+            f'[gd_scene format=3]\n[ext_resource type="PackedScene" {dependency} id="1"]\n'
+            f'[node name="{name}" type="Node"]\n'
+            '[node name="Child" parent="." instance=ExtResource("1")]\n',
+            encoding="utf-8",
+        )
     (project / "order_base.tscn").write_text(
         '[gd_scene format=3]\n[node name="Base" type="Node"]\n'
         '[node name="A" type="Node" parent="."]\n'
@@ -139,7 +153,7 @@ def test_editor_commands_persist_validate_and_report_honestly(tmp_path: Path):
         reserved.bind(("127.0.0.1", 0))
         env["MESHY_DCC_GODOT_BRIDGE_URL"] = f"ws://127.0.0.1:{reserved.getsockname()[1]}"
         result = subprocess.run(
-            [GODOT, "--headless", "--editor", "--path", str(project)],
+            [GODOT, "--headless", "--disable-crash-handler", "--editor", "--path", str(project)],
             env=env,
             capture_output=True,
             text=True,
@@ -149,6 +163,7 @@ def test_editor_commands_persist_validate_and_report_honestly(tmp_path: Path):
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert "EDITOR_COMMAND_SMOKE_OK" in output, output
+    assert "Cannot get class ''" not in result.stderr, output
 
 
 def test_toolbar_creation_is_after_export_guard():

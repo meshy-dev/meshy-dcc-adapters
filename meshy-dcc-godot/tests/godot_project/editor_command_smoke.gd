@@ -3,6 +3,7 @@ extends EditorPlugin
 
 const Commands = preload("res://addons/meshy_dcc_godot/commands.gd")
 const RuntimePeer = preload("res://addons/meshy_dcc_godot/runtime_peer.gd")
+const NATIVE_ALIASES := {"Sprite": "Sprite2D", "Viewport": "SubViewport", "Light2D": "PointLight2D"}
 
 var _failures: Array[String] = []
 
@@ -28,6 +29,7 @@ func _run() -> void:
 	_selector_script_path()
 	await _resource_preview(commands)
 	_export_path(commands)
+	_cyclic_scene_dependencies(commands)
 	if _failures.is_empty():
 		print("EDITOR_COMMAND_SMOKE_OK")
 	get_tree().quit(0 if _failures.is_empty() else 1)
@@ -38,8 +40,10 @@ func _global_script_nodes(commands) -> void:
 	for method in ["scene.create_node", "capability.add_node"]:
 		var builtin: Dictionary = commands.execute(method, {"type": "Node3D"})
 		_expect(not builtin.has("__error__"), "%s failed for a built-in Node" % method)
-		var alias: Dictionary = commands.execute(method, {"type": "Sprite"})
-		_expect(alias.get("type") == "Sprite2D", "%s rejected the Sprite alias: %s" % [method, alias])
+		for type_name in NATIVE_ALIASES:
+			var alias: Dictionary = commands.execute(method, {"type": type_name})
+			_expect(alias.get("type") == NATIVE_ALIASES[type_name],
+				"%s did not resolve %s: %s" % [method, type_name, alias])
 		var name := "CustomCreate" if method == "scene.create_node" else "CustomAdd"
 		var custom: Dictionary = commands.execute(method, {"type": "ExampleNode", "name": name})
 		var node := root.get_node_or_null(name)
@@ -57,7 +61,7 @@ func _global_script_nodes(commands) -> void:
 			"%s ran a tool constructor for a missing parent" % method)
 		if Engine.has_meta("tool_node_initialized"):
 			Engine.remove_meta("tool_node_initialized")
-		for type_name in ["ExampleObject", "UnregisteredClass", "RequiredToolNode"]:
+		for type_name in ["CanvasItem", "ExampleObject", "UnregisteredClass", "RequiredToolNode", "SyntaxErrorNode"]:
 			var before := root.get_child_count()
 			var rejected: Dictionary = commands.execute(method, {"type": type_name})
 			_expect(rejected.has("__error__") and root.get_child_count() == before,
@@ -94,13 +98,20 @@ func _scripted_scene_root(commands) -> void:
 	})
 	_expect("_init()" in str(rejected.get("__error__", "")) and not FileAccess.file_exists(required_path),
 		"create_scene did not reject a required inherited gameplay constructor: %s" % [rejected])
-	var alias_path := "res://sprite_root.tscn"
-	var alias: Dictionary = commands.execute("capability.create_scene", {
-		"path": alias_path, "root_type": "Sprite", "open": false,
+	var abstract_path := "res://abstract_root.tscn"
+	var abstract_root: Dictionary = commands.execute("capability.create_scene", {
+		"path": abstract_path, "root_type": "CanvasItem", "open": false,
 	})
-	var alias_snapshot: Dictionary = commands.execute("capability.get_scene_tree", {"scene_path": alias_path})
-	_expect(alias.get("created") == true and alias_snapshot.get("root", {}).get("type") == "Sprite2D",
-		"create_scene rejected the Sprite alias: %s" % [alias])
+	_expect(abstract_root.has("__error__") and not FileAccess.file_exists(abstract_path),
+		"create_scene accepted CanvasItem: %s" % [abstract_root])
+	for type_name in NATIVE_ALIASES:
+		var alias_path := "res://%s_root.tscn" % type_name
+		var alias: Dictionary = commands.execute("capability.create_scene", {
+			"path": alias_path, "root_type": type_name, "open": false,
+		})
+		var alias_snapshot: Dictionary = commands.execute("capability.get_scene_tree", {"scene_path": alias_path})
+		_expect(alias.get("created") == true and alias_snapshot.get("root", {}).get("type") == NATIVE_ALIASES[type_name],
+			"create_scene did not resolve %s: %s" % [type_name, alias])
 
 
 func _scene_tree(commands) -> void:
@@ -152,6 +163,23 @@ func _inherited_scene_collisions(commands) -> void:
 		var message := str(result.get("__error__", ""))
 		_expect("name collision" in message and "Marker" in message and path in message,
 			"saved scene did not report the inherited name collision: %s" % [result])
+
+
+func _cyclic_scene_dependencies(commands) -> void:
+	var path := "res://cycle_a.tscn"
+	print("Inspecting saved scene with cyclic dependencies")
+	var result: Dictionary = commands.execute("capability.get_scene_tree", {"scene_path": path})
+	var message := str(result.get("__error__", ""))
+	_expect("Cyclic scene dependency" in message and path in message,
+		"saved scene did not report the dependency cycle: %s" % [result])
+	var uid := ResourceUID.text_to_id("uid://cbrpsnypxm0aa")
+	ResourceUID.add_id(uid, "res://branch.tscn")
+	var resolved: Dictionary = commands.execute("capability.get_scene_tree", {"scene_path": path})
+	ResourceUID.remove_id(uid)
+	_expect(resolved.get("root", {}).get("name") == "cycle_a",
+		"saved scene used the stale fallback path for a registered UID: %s" % [resolved])
+	var current: Dictionary = commands.execute("capability.get_scene_tree", {})
+	_expect(current.get("root", {}).get("name") == "Main", "saved scene cycle displaced the edited scene")
 
 
 func _toolbar_lifecycle() -> void:
