@@ -200,25 +200,9 @@ func _get_scene_tree(params: Dictionary) -> Dictionary:
 		if packed == null:
 			return _error("Unable to load a PackedScene from %s" % checked.path)
 		var nodes := {}
-		_collect_saved_scene_nodes(packed, ".", nodes, [])
-		if not nodes.has("."):
-			return _error("Saved scene contains no root node: %s" % checked.path)
-		for path in nodes:
-			if path == ".":
-				continue
-			var node: Dictionary = nodes[path]
-			var index: int = node.get("index", -1)
-			node.erase("index")
-			var parent_path: String = path.get_base_dir()
-			var parent: Dictionary = nodes.get("." if parent_path.is_empty() else parent_path, {})
-			if parent.is_empty():
-				return _error("Saved scene is missing a parent for %s" % path)
-			var children: Array = parent.children
-			if index >= 0 and index < children.size():
-				children.insert(index, node)
-			else:
-				children.append(node)
-		return {"scene_path": checked.path, "root": nodes["."]}
+		if not _collect_saved_scene_nodes(packed, ".", nodes, []) or not nodes.has("."):
+			return _error("Unable to read saved scene tree: %s" % checked.path)
+		return {"scene_path": checked.path, "source": "file", "root": nodes["."]}
 
 	var root := EditorInterface.get_edited_scene_root()
 	if root == null:
@@ -228,10 +212,11 @@ func _get_scene_tree(params: Dictionary) -> Dictionary:
 
 # Inspect the serialized nodes so @tool constructors do not run during a read.
 func _collect_saved_scene_nodes(
-	packed: PackedScene, prefix: String, nodes: Dictionary, ancestors: Array[PackedScene]
-) -> void:
+	packed: PackedScene, prefix: String, nodes: Dictionary, ancestors: Array[PackedScene],
+	root_index := -1
+) -> bool:
 	if packed in ancestors:
-		return
+		return false
 	ancestors.append(packed)
 	var state := packed.get_state()
 	for i in range(state.get_node_count()):
@@ -239,24 +224,36 @@ func _collect_saved_scene_nodes(
 		var path := prefix if relative == "." else prefix.path_join(relative).trim_prefix("./")
 		if path != "." and path.count("/") >= 16:
 			continue
+		var index := root_index if relative == "." else state.get_node_index(i)
 		# The root of an inherited scene also reports its base as an instance.
 		var instance := state.get_node_instance(i)
-		if instance != null:
-			_collect_saved_scene_nodes(instance, path, nodes, ancestors)
+		if instance != null and not _collect_saved_scene_nodes(
+			instance, path, nodes, ancestors, index
+		):
+			return false
 		var type := str(state.get_node_type(i))
 		if state.is_node_instance_placeholder(i):
 			type = "InstancePlaceholder"
-		if not nodes.has(path):
+		var node: Dictionary = nodes.get(path, {})
+		if node.is_empty():
 			if type.is_empty():
 				continue
-			nodes[path] = {"path": path, "script": "", "groups": [], "children": []}
-		var node: Dictionary = nodes[path]
+			node = {"path": path, "script": "", "groups": [], "children": []}
+			nodes[path] = node
+			if path != ".":
+				var parent_path := path.get_base_dir()
+				var parent: Dictionary = nodes.get("." if parent_path.is_empty() else parent_path, {})
+				if parent.is_empty():
+					return false
+				var children: Array = parent.children
+				# Apply each layer's insertion order before applying later overrides.
+				if index >= 0 and index < children.size():
+					children.insert(index, node)
+				else:
+					children.append(node)
 		node.name = state.get_node_name(i)
 		if not type.is_empty():
 			node.type = type
-		var index := state.get_node_index(i)
-		if path != "." and index >= 0:
-			node.index = index
 		for group in state.get_node_groups(i):
 			if not group in node.groups:
 				node.groups.append(group)
@@ -266,6 +263,7 @@ func _collect_saved_scene_nodes(
 				node.script = script.resource_path if script != null else ""
 				break
 	ancestors.pop_back()
+	return true
 
 
 func _create_scene(params: Dictionary) -> Dictionary:
@@ -371,6 +369,12 @@ static func instantiate_node_type(type_name: String) -> Node:
 				break
 		if script == null:
 			return null
+		if script.is_tool():
+			for method in script.get_script_method_list():
+				if method.name == "_init":
+					if method.args.size() > method.default_args.size():
+						return null
+					break
 		native_type = script.get_instance_base_type()
 
 	if not ClassDB.can_instantiate(native_type) or not ClassDB.is_parent_class(native_type, "Node"):
@@ -379,6 +383,9 @@ static func instantiate_node_type(type_name: String) -> Node:
 	if node != null and script != null:
 		# The editor leaves non-tool scripts as placeholders until the scene runs.
 		node.set_script(script)
+		if node.get_script() != script or (script.is_tool() and not script.instance_has(node)):
+			node.free()
+			return null
 	return node
 
 
@@ -393,7 +400,7 @@ func _add_node(params: Dictionary) -> Dictionary:
 	var type_name := str(params.get("type", "Node2D"))
 	var node := instantiate_node_type(type_name)
 	if node == null:
-		return _error("Type is not a Godot Node: %s" % type_name)
+		return _error("Unable to create a Godot Node of type: %s" % type_name)
 	node.name = str(params.get("name", type_name))
 	for property_name in (params.get("properties", {}) as Dictionary):
 		if not _has_property(node, str(property_name)):

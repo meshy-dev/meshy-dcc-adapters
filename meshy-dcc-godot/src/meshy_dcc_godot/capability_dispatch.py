@@ -75,6 +75,16 @@ def dispatch(action_name: str, params: dict[str, Any]) -> Any:
             max_bytes=data.get("max_bytes"),
             outcome=data.get("outcome", "unknown"),
         )
+    if (
+        action_name == "get_scene_tree"
+        and "scene_path" in params
+        and result.get("source") != "file"
+    ):
+        return skill_error(
+            "This Godot plugin does not support saved-scene queries.",
+            "unsupported_scene_path",
+            prompt="Update the Meshy DCC Godot plugin to use scene_path.",
+        )
     if action_name in {"get_editor_screenshot", "get_game_screenshot"}:
         result = finalize_screenshot(
             result,

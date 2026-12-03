@@ -160,7 +160,7 @@ func _create_node(params: Dictionary) -> Dictionary:
 	var type_name := str(params.get("type", "Node2D"))
 	var node := Capabilities.instantiate_node_type(type_name)
 	if node == null:
-		return _error("Type is not a Godot Node: %s" % type_name)
+		return _error("Unable to create a Godot Node of type: %s" % type_name)
 	node.name = str(params.get("name", type_name))
 	var undo := _plugin.get_undo_redo()
 	undo.create_action("Meshy DCC: Create %s" % node.name)

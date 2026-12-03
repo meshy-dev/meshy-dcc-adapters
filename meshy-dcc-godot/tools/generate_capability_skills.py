@@ -1794,7 +1794,9 @@ def generate() -> None:
             runtime_guidance = (
                 "\n\nOmit `scene_path` to inspect the edited scene, including unsaved changes. "
                 "Pass a project `.tscn` or `.scn` path to inspect its saved contents without "
-                "opening it. Node paths in a saved scene snapshot are relative to its root."
+                "opening it. Node paths in a saved scene snapshot are relative to its root. "
+                "Godot loads the scene's dependencies as it would when opening the scene in "
+                "the editor. Loading can run static initializers in dependency `@tool` scripts."
             )
         if category == "editor":
             runtime_guidance = (

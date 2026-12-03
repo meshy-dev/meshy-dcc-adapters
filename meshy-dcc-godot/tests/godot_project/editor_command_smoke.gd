@@ -17,6 +17,7 @@ func _run() -> void:
 	var commands = Commands.new(self)
 	_global_script_nodes(commands)
 	_scene_tree(commands)
+	_inherited_scene_order(commands)
 	_packed_arrays(commands)
 	await _toolbar_lifecycle()
 	_input_actions(commands)
@@ -52,11 +53,17 @@ func _global_script_nodes(commands) -> void:
 			"%s ran a tool constructor for a missing parent" % method)
 		if Engine.has_meta("tool_node_initialized"):
 			Engine.remove_meta("tool_node_initialized")
-		for type_name in ["ExampleObject", "UnregisteredClass"]:
+		for type_name in ["ExampleObject", "UnregisteredClass", "RequiredToolNode"]:
 			var before := root.get_child_count()
 			var rejected: Dictionary = commands.execute(method, {"type": type_name})
 			_expect(rejected.has("__error__") and root.get_child_count() == before,
-				"%s accepted a non-Node or unknown class: %s" % [method, type_name])
+				"%s accepted an unsupported or uninitializable class: %s" % [method, type_name])
+
+		var tool: Dictionary = commands.execute(method, {"type": "ExampleToolNode"})
+		_expect(not tool.has("__error__") and Engine.has_meta("tool_node_initialized"),
+			"%s failed for a tool script with an optional constructor argument" % method)
+		if Engine.has_meta("tool_node_initialized"):
+			Engine.remove_meta("tool_node_initialized")
 
 
 func _scene_tree(commands) -> void:
@@ -87,6 +94,19 @@ func _scene_tree(commands) -> void:
 	for invalid in ["res://missing.tscn", "user://outside.tscn", "res://ok.gd", "", 42]:
 		var result: Dictionary = commands.execute("capability.get_scene_tree", {"scene_path": invalid})
 		_expect(result.has("__error__"), "get_scene_tree accepted invalid scene_path %s" % [invalid])
+
+
+func _inherited_scene_order(commands) -> void:
+	var path := "res://order_final.tscn"
+	var packed := load(path) as PackedScene
+	var native := packed.instantiate()
+	var expected := native.get_children().map(func(node): return str(node.name))
+	native.free()
+	_expect(expected == ["Y", "X", "A", "B"], "invalid sibling-order fixture: %s" % [expected])
+	var snapshot: Dictionary = commands.execute("capability.get_scene_tree", {"scene_path": path})
+	var children: Array = snapshot.get("root", {}).get("children", [])
+	var names := children.map(func(node): return str(node.name))
+	_expect(names == expected, "saved scene sibling order differs from Godot: %s" % [names])
 
 
 func _toolbar_lifecycle() -> void:

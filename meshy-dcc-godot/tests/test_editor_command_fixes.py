@@ -52,7 +52,34 @@ def test_editor_commands_persist_validate_and_report_honestly(tmp_path: Path):
     )
     (project / "tool_node.gd").write_text(
         "@tool\nextends Node3D\nclass_name ExampleToolNode\n"
-        'func _init():\n\tEngine.set_meta("tool_node_initialized", true)\n',
+        'func _init(_value: String = ""):\n\tEngine.set_meta("tool_node_initialized", true)\n',
+        encoding="utf-8",
+    )
+    (project / "required_tool.gd").write_text(
+        "@tool\nextends Node3D\nclass_name RequiredToolNode\n"
+        "var label: String\nfunc _init(value: String):\n\tlabel = value\n",
+        encoding="utf-8",
+    )
+    (project / "order_base.tscn").write_text(
+        '[gd_scene format=3]\n[node name="Base" type="Node"]\n'
+        '[node name="A" type="Node" parent="."]\n'
+        '[node name="B" type="Node" parent="."]\n',
+        encoding="utf-8",
+    )
+    (project / "order_middle.tscn").write_text(
+        '[gd_scene format=3]\n'
+        '[ext_resource type="PackedScene" path="res://order_base.tscn" id="1"]\n'
+        '[node name="Middle" instance=ExtResource("1")]\n'
+        '[node name="X" type="Node" parent="." index="0"]\n',
+        encoding="utf-8",
+    )
+    (project / "order_final.tscn").write_text(
+        '[gd_scene format=3]\n'
+        '[ext_resource type="PackedScene" path="res://order_middle.tscn" id="1"]\n'
+        '[node name="Final" instance=ExtResource("1")]\n'
+        '[node name="Y" type="Node" parent="." index="0"]\n'
+        '[node name="X" parent="." index="1"]\n'
+        'process_mode = 4\n',
         encoding="utf-8",
     )
     (project / "branch.tscn").write_text(
