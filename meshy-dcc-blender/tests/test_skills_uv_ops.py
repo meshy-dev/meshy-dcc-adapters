@@ -142,6 +142,8 @@ def test_uv_operator_reacquires_layer_after_edit_mode_invalidates_rna(tool):
             return super().__getattribute__(name)
 
     obj = _mesh_obj()
+    old_mesh = obj.data
+    old_mesh.update.side_effect = ReferenceError("Mesh RNA storage was replaced by mode transition")
     old_layer = ExpiringLayer("Original", len(obj.data.loops))
     obj.data.uv_layers = FakeUVLayers(len(obj.data.loops), [old_layer])
     bpy = _bpy_for(obj)
@@ -149,15 +151,20 @@ def test_uv_operator_reacquires_layer_after_edit_mode_invalidates_rna(tool):
     def mode_set(mode):
         if mode == "OBJECT":
             old_layer.expired = True
-            fresh = FakeUVLayer("Fresh", len(obj.data.loops), [(2, 2), (4, 2), (4, 4), (2, 4)])
-            obj.data.uv_layers = FakeUVLayers(len(obj.data.loops), [fresh])
+            obj.data = FakeMesh()
+            loop_count = len(obj.data.loops)
+            other = FakeUVLayer("Other", loop_count)
+            fresh = FakeUVLayer("Original", loop_count, [(2, 2), (4, 2), (4, 4), (2, 4)])
+            obj.data.uv_layers = FakeUVLayers(loop_count, [other, fresh])
         return {"FINISHED"}
 
     bpy.ops.object.mode_set.side_effect = mode_set
     arguments = {} if tool == "pack_uvs" else {"method": "smart"}
     result = load_and_call("blender-uv-ops/scripts/{}.py".format(tool), bpy, object_name=obj.name, **arguments)
     assert result["success"], result
-    assert result["context"]["uv_map"] == "Fresh"
+    assert result["context"]["uv_map"] == "Original"
+    old_mesh.update.assert_not_called()
+    obj.data.update.assert_called_once()
     if tool == "pack_uvs":
         assert result["context"]["normalized_coordinate_count"] == 4
 
@@ -338,3 +345,34 @@ def test_missing_and_non_mesh_objects_return_errors():
     bpy.data.objects.get.return_value = obj
     non_mesh = load_and_call("blender-uv-ops/scripts/get_uv_info.py", bpy, object_name="Sun")
     assert non_mesh["success"] is False
+
+
+@pytest.mark.parametrize("tool", ["project_uvs", "unwrap_uvs", "pack_uvs"])
+@pytest.mark.parametrize("mode", ["EDIT", "SCULPT"])
+def test_uv_tools_reject_non_object_mode_before_mutation(tool, mode):
+    obj = _mesh_obj()
+    obj.mode = mode
+    bpy = _bpy_for(obj)
+    arguments = {} if tool == "pack_uvs" else {"method": "smart"}
+
+    result = load_and_call(f"blender-uv-ops/scripts/{tool}.py", bpy, object_name=obj.name, **arguments)
+
+    assert not result["success"], result
+    assert result["context"]["mutation_applied"] is False
+    assert "Object Mode" in result["message"]
+    bpy.ops.object.mode_set.assert_not_called()
+    obj.data.update.assert_not_called()
+
+
+def test_pack_selects_uvs_before_packing():
+    obj = _mesh_obj()
+    bpy = _bpy_for(obj)
+
+    def pack(**kwargs):
+        bpy.ops.uv.select_all.assert_called_once_with(action="SELECT")
+        return {"FINISHED"}
+
+    bpy.ops.uv.pack_islands.side_effect = pack
+    result = load_and_call("blender-uv-ops/scripts/pack_uvs.py", bpy, object_name=obj.name)
+
+    assert result["success"], result

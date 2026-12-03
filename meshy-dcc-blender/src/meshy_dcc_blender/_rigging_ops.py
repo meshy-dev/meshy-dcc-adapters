@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import keyword
+import re
+import unicodedata
 from typing import Any, Mapping, Sequence
 
 from meshy_dcc_core.skill import skill_error, skill_exception, skill_success
@@ -408,48 +411,106 @@ def set_driver(
     data_path: str,
     expression: str,
     variables: Sequence[Mapping[str, Any]] | None = None,
+    array_index: int | None = None,
 ) -> dict:
-    """Create or update a driver on an object data path."""
-    if not data_path or not data_path.strip():
+    """Create or update one scalar or explicitly indexed driver."""
+    if not isinstance(data_path, str) or not data_path.strip():
         return skill_error("Invalid data_path", "data_path must be a non-empty Blender RNA path.")
-    if not expression or not expression.strip():
+    if re.search(r"(?:\.[xyzw]|\[\d+\])$", data_path):
+        return skill_error("Invalid data_path", "Use a property path and pass the channel as array_index.")
+    if not isinstance(expression, str) or not expression.strip():
         return skill_error("Invalid expression", "expression must be a non-empty driver expression.")
+    if "\x00" in expression or len(expression.encode("utf-8")) > 255:
+        return skill_error("Invalid expression", "expression must fit within 255 UTF-8 bytes and contain no NUL.")
     try:
         import bpy
 
         obj, error = _object_by_name(bpy, object_name)
         if error:
             return error
-        fcurve = obj.driver_add(data_path)
-        if isinstance(fcurve, list):
-            fcurve = fcurve[0]
-        driver = fcurve.driver
-        driver.expression = expression
-        added_variables = []
+        value = obj.path_resolve(data_path)
+        is_array = not isinstance(value, (str, bytes, Mapping)) and hasattr(value, "__len__")
+        if is_array:
+            if type(array_index) is not int or not 0 <= array_index < len(value):
+                return skill_error("Invalid array_index", "Array properties require an in-range integer array_index.")
+            if not isinstance(value[array_index], (bool, int, float)):
+                return skill_error("Invalid data_path", "The driven array channel must be numeric.")
+        elif array_index is not None:
+            return skill_error("Invalid array_index", "Omit array_index for scalar properties.")
+
+        # Validate all user input before driver_add can create or modify a curve.
+        compile(expression.lstrip(" \t"), "<driver expression>", "eval")
+        existing = next(
+            (
+                fcurve
+                for fcurve in getattr(getattr(obj, "animation_data", None), "drivers", [])
+                if fcurve.data_path == data_path and fcurve.array_index == (array_index or 0)
+            ),
+            None,
+        )
+        names = {variable.name for variable in existing.driver.variables} if existing is not None else set()
+        prepared = []
         for spec in variables or []:
-            variable = driver.variables.new()
-            variable.name = str(spec.get("name", "var"))
-            variable.type = str(spec.get("type", "SINGLE_PROP"))
-            target_spec = variable.targets[0]
-            target_name = spec.get("target_object") or object_name
-            target_obj, error = _object_by_name(bpy, target_name)
+            if not isinstance(spec, Mapping):
+                return skill_error("Invalid variable", "Each variable must be an object.")
+            name = spec.get("name", "var")
+            if (
+                not isinstance(name, str)
+                or not name.isidentifier()
+                or name.startswith("_")
+                or keyword.iskeyword(name)
+                or unicodedata.normalize("NFKC", name) != name
+                or name in names
+                or len(name.encode("utf-8")) > 63
+            ):
+                return skill_error("Invalid variable name", "Use a unique Python identifier of at most 63 UTF-8 bytes.")
+            kind = str(spec.get("type", "SINGLE_PROP"))
+            if kind not in bpy.types.DriverVariable.bl_rna.properties["type"].enum_items.keys():
+                return skill_error("Invalid variable type", "Choose a Blender driver variable type.")
+            transform = spec.get("transform_type")
+            if transform and transform not in bpy.types.DriverTarget.bl_rna.properties["transform_type"].enum_items.keys():
+                return skill_error("Invalid transform_type", "Choose a Blender driver transform channel.")
+            path = str(spec.get("target_data_path") or "")
+            try:
+                path.encode("utf-8")
+            except UnicodeEncodeError:
+                return skill_error("Invalid variable target_data_path", "Use a UTF-8 Blender RNA path.")
+            if "\x00" in path:
+                return skill_error("Invalid variable target_data_path", "Blender RNA paths cannot contain NUL.")
+            target_obj, error = _object_by_name(bpy, spec.get("target_object") or object_name)
             if error:
                 return error
-            target_spec.id = target_obj
-            if spec.get("target_data_path"):
-                target_spec.data_path = str(spec["target_data_path"])
-            if spec.get("transform_type") and hasattr(target_spec, "transform_type"):
-                target_spec.transform_type = str(spec["transform_type"])
+            names.add(name)
+            prepared.append((name, kind, target_obj, path, transform))
+
+        fcurve = obj.driver_add(data_path) if array_index is None else obj.driver_add(data_path, array_index)
+        driver = fcurve.driver
+        driver.type = "SCRIPTED"
+        driver.expression = expression
+        added_variables = []
+        for name, kind, target_obj, path, transform in prepared:
+            variable = driver.variables.new()
+            variable.name = name
+            variable.type = kind
+            target = variable.targets[0]
+            target.id = target_obj
+            if path:
+                target.data_path = path
+            if transform and hasattr(target, "transform_type"):
+                target.transform_type = transform
             added_variables.append(variable.name)
         return skill_success(
             f"Set driver on {object_name}.{data_path}",
             object_name=obj.name,
             data_path=data_path,
             expression=expression,
+            array_index=array_index,
             variable_count=len(added_variables),
             variables=added_variables,
             prompt="Use get_keyframes or Blender's driver editor to inspect the driven channel.",
         )
+    except SyntaxError:
+        return skill_error("Invalid expression", "expression must be a valid Python expression.")
     except ImportError:
         return skill_error("Blender not available", "bpy could not be imported")
     except Exception as exc:

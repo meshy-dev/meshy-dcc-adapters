@@ -47,3 +47,8 @@ shape keys or drivers, or copying pose/action data between compatible rigs.
 Prefer `blender-pose-library` for saving and loading reusable poses,
 `blender-animation` for keyframe editing and baking, and `blender-scripting`
 only after checking this typed surface.
+
+`set_driver` drives one channel. For Z location, pass `data_path="location"`
+and `array_index=2`. Omit `array_index` for scalar properties. Expressions
+allow up to 255 UTF-8 bytes, and variable names must be unique Python
+identifiers of up to 63 UTF-8 bytes.

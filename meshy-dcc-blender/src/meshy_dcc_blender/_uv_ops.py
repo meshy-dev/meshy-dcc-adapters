@@ -190,6 +190,28 @@ def _update_mesh(mesh: Any) -> None:
         update()
 
 
+def _uv_operator_mode_error(bpy: Any, obj: Any) -> dict | None:
+    context_mode = getattr(bpy.context, "mode", None)
+    if getattr(obj, "mode", "OBJECT") == "OBJECT" and (
+        not isinstance(context_mode, str) or context_mode == "OBJECT"
+    ):
+        return None
+    return skill_error(
+        "UV operator requires Object Mode",
+        "Switch to Object Mode before projecting, unwrapping or packing UVs.",
+        mutation_applied=False,
+    )
+
+
+def _reacquire_uv_layer(obj: Any, name: str) -> tuple[Any, Any]:
+    # Mode changes replace the CustomData backing RNA mesh and UV layer proxies.
+    mesh = obj.data
+    layer = _get_uv_layer(mesh, name)
+    if layer is None:
+        raise RuntimeError(f"UV layer unavailable after operator: {name}")
+    return mesh, layer
+
+
 def list_uv_maps(object_name: str) -> dict:
     """List UV maps on a mesh object."""
     try:
@@ -454,24 +476,24 @@ def project_uvs(object_name: str, method: str = "planar", axis: str = "z", margi
         obj, error = _require_mesh_object(bpy, object_name)
         if error:
             return error
+        mode_error = _uv_operator_mode_error(bpy, obj)
+        if mode_error:
+            return mode_error
         mesh = obj.data
         before_uv = _mesh_uv_context(obj)
         layer = _ensure_uv_layer(mesh, set_active=True)
 
         if method_key in {"smart", "sphere", "cylinder", "view"}:
+            uv_name = layer.name
             operator_result = _run_projection_operator(bpy, obj, method_key, float(margin))
-            _update_mesh(mesh)
+            _update_mesh(obj.data)
             after_uv = _mesh_uv_context(obj)
             if "FINISHED" not in operator_result:
                 return _uv_operator_failed(object_name, "UV projection", operator_result, before_uv, after_uv)
-            # Edit/Object mode transitions can replace CustomData storage.
-            # Never dereference the pre-operator MeshUVLoopLayer RNA proxy.
-            layer = _get_uv_layer(obj.data)
-            if layer is None:
-                raise RuntimeError("UV layer unavailable after projection")
+            _reacquire_uv_layer(obj, uv_name)
             return skill_success(
                 f"Projected UVs on {object_name} using {method_key}",
-                uv_map=layer.name,
+                uv_map=uv_name,
                 method=method_key,
                 axis=axis_key,
                 margin=float(margin),
@@ -548,9 +570,12 @@ def unwrap_uvs(object_name: str, method: str = "angle_based", margin: float = 0.
         obj, error = _require_mesh_object(bpy, object_name)
         if error:
             return error
+        mode_error = _uv_operator_mode_error(bpy, obj)
+        if mode_error:
+            return mode_error
         mesh = obj.data
         before_uv = _mesh_uv_context(obj)
-        layer = _ensure_uv_layer(mesh, set_active=True)
+        uv_name = _ensure_uv_layer(mesh, set_active=True).name
         if method_key == "smart":
             operator_result = _run_uv_edit_operator(
                 bpy,
@@ -567,16 +592,14 @@ def unwrap_uvs(object_name: str, method: str = "angle_based", margin: float = 0.
                 method=method_key.upper(),
                 margin=float(margin),
             )
-        _update_mesh(mesh)
+        _update_mesh(obj.data)
         after_uv = _mesh_uv_context(obj)
         if "FINISHED" not in operator_result:
             return _uv_operator_failed(object_name, "UV unwrap", operator_result, before_uv, after_uv)
-        layer = _get_uv_layer(obj.data)
-        if layer is None:
-            raise RuntimeError("UV layer unavailable after unwrap")
+        _reacquire_uv_layer(obj, uv_name)
         return skill_success(
             f"Unwrapped UVs on {object_name} using {method_key}",
-            uv_map=layer.name,
+            uv_map=uv_name,
             method=method_key,
             margin=float(margin),
             operator_result=operator_result,
@@ -609,10 +632,14 @@ def pack_uvs(
         obj, error = _require_mesh_object(bpy, object_name)
         if error:
             return error
+        mode_error = _uv_operator_mode_error(bpy, obj)
+        if mode_error:
+            return mode_error
         mesh = obj.data
         layer = _get_uv_layer(mesh)
         if layer is None:
             return skill_error(f"No UV maps on {object_name}", "Create or unwrap a UV map before packing islands.")
+        uv_name = layer.name
         before_uv = _mesh_uv_context(obj)
 
         operator_result = _run_uv_edit_operator(
@@ -625,9 +652,7 @@ def pack_uvs(
         if "FINISHED" not in operator_result:
             # Normalizing after a cancelled pack would report a layout nobody packed.
             return _uv_operator_failed(object_name, "UV packing", operator_result, before_uv, _mesh_uv_context(obj))
-        layer = _get_uv_layer(obj.data)
-        if layer is None:
-            raise RuntimeError("UV layer unavailable after packing")
+        mesh, layer = _reacquire_uv_layer(obj, uv_name)
         if normalize:
             normalize_result = _normalize_layer(layer, float(margin))
         else:
@@ -635,7 +660,7 @@ def pack_uvs(
         _update_mesh(mesh)
         return skill_success(
             f"Packed UVs on {object_name}",
-            uv_map=layer.name,
+            uv_map=uv_name,
             margin=float(margin),
             rotate=bool(rotate),
             normalize=bool(normalize),
@@ -725,6 +750,8 @@ def _run_uv_edit_operator(bpy: Any, obj: Any, operator_name: str, **kwargs: Any)
         if callable(select_mode):
             _call_operator(select_mode, type="FACE")
         bpy.ops.mesh.select_all(action="SELECT")
+        if operator_name == "pack_islands":
+            _call_operator(bpy.ops.uv.select_all, action="SELECT")
         operator = getattr(bpy.ops.uv, operator_name)
         result = _call_operator(operator, **kwargs)
         return sorted(str(item) for item in result) if isinstance(result, set) else [str(result)]

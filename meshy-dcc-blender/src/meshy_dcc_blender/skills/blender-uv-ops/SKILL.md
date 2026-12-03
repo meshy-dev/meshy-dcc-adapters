@@ -72,3 +72,6 @@ layout visualization, not a quality pass. It neither packs nor repairs UVs.
 The default `panels` mode accepts at most 64 objects. Choose `layout_mode=overlay`
 to display up to 4096 objects in their shared UV coordinate space. Set an
 explicit `max_triangles` budget (up to 500000) for larger atlas exports.
+
+Run `project_uvs`, `unwrap_uvs`, and `pack_uvs` from Object Mode. The tools
+restore Object Mode after UV operators and keep working on the original UV map.

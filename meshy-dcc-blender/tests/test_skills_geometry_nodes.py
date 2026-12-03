@@ -905,3 +905,13 @@ class TestGroupSocketDedupeIsTypeAware:
         assert len(legacy.links) == 1
         assert legacy.links[0].from_socket.name == "Geometry.001"
         assert legacy.links[0].from_socket.socket_type == "NodeSocketGeometry"
+
+
+def test_modifier_inputs_ignore_legacy_output_with_matching_name():
+    from meshy_dcc_blender._node_graph_ops import _modifier_input_identifier
+
+    group = FakeLegacyNodeGroup()
+    output = group.outputs.new("NodeSocketFloat", "Output Only")
+    output.identifier = "Output_1"
+
+    assert _modifier_input_identifier(group, output.name) == output.name

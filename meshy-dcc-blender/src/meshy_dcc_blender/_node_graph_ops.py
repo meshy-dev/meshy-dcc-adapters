@@ -7,6 +7,13 @@ from typing import Any, Mapping, Sequence
 
 from meshy_dcc_core.skill import skill_error, skill_exception, skill_success
 
+from meshy_dcc_blender._compositor_compat import (
+    compositor_tree,
+    modern_compositor,
+    require_local_scene,
+    require_single_user_tree,
+)
+
 _SHADER_KINDS = {"shader", "material"}
 _GEOMETRY_KINDS = {"geometry", "geometry_nodes", "node_group"}
 _MODIFIER_KINDS = {"geometry_modifier", "modifier"}
@@ -67,6 +74,12 @@ def _socket_value(socket: Any) -> Any:
     return value
 
 
+def _socket_unavailable(socket: Any) -> bool:
+    # Sockets of an inactive node mode (for example the float inputs of a Color
+    # Mix node) stay in the collection flagged unavailable; links to them do nothing.
+    return getattr(socket, "is_unavailable", False) is True
+
+
 def _socket_info(socket: Any) -> dict[str, Any]:
     return {
         "name": _socket_name(socket),
@@ -74,6 +87,7 @@ def _socket_info(socket: Any) -> dict[str, Any]:
         "type": getattr(socket, "type", None),
         "value": _socket_value(socket),
         "is_linked": bool(getattr(socket, "is_linked", False)),
+        "is_unavailable": _socket_unavailable(socket),
     }
 
 
@@ -86,7 +100,9 @@ def _socket_items(sockets: Any) -> list[Any]:
     return _iter_collection(sockets)
 
 
-def _socket_names(sockets: Any) -> list[str]:
+def _socket_names(sockets: Any, *, available_only: bool = False) -> list[str]:
+    if available_only:
+        return [_socket_name(socket) for socket in _socket_items(sockets) if not _socket_unavailable(socket)]
     if hasattr(sockets, "keys"):
         try:
             return [str(name) for name in sockets.keys()]
@@ -95,19 +111,35 @@ def _socket_names(sockets: Any) -> list[str]:
     return [_socket_name(socket) for socket in _socket_items(sockets)]
 
 
-def _get_socket(sockets: Any, name: str) -> Any | None:
+def _get_socket(sockets: Any, name: str, *, available_only: bool = False) -> Any | None:
     getter = getattr(sockets, "get", None)
     if callable(getter):
         socket = getter(name)
-        if socket is not None:
+        if socket is not None and not (available_only and _socket_unavailable(socket)):
             return socket
     for socket in _socket_items(sockets):
+        if available_only and _socket_unavailable(socket):
+            continue
         if _socket_name(socket) == name or _socket_identifier(socket) == name:
             return socket
     return None
 
 
-def _node_info(node: Any, include_sockets: bool = True) -> dict[str, Any]:
+def _find_socket(sockets: Any, name: str, direction: str, *, available_only: bool) -> tuple[Any | None, dict | None]:
+    """Resolve a socket for a write by name or identifier, or return the error to report."""
+    socket = _get_socket(sockets, name, available_only=available_only)
+    if socket is not None:
+        return socket, None
+    available = f"Available {direction.lower()}s: {', '.join(_socket_names(sockets, available_only=available_only))}"
+    if available_only and _get_socket(sockets, name) is not None:
+        return None, skill_error(
+            f"{direction} socket unavailable: {name}",
+            f"The node's current mode disables this socket. {available}",
+        )
+    return None, skill_error(f"{direction} socket not found: {name}", available)
+
+
+def _node_info(node: Any, include_sockets: bool = True, *, available_only: bool = False) -> dict[str, Any]:
     info = {
         "name": getattr(node, "name", None),
         "type": getattr(node, "type", None),
@@ -116,8 +148,11 @@ def _node_info(node: Any, include_sockets: bool = True) -> dict[str, Any]:
         "location": list(getattr(node, "location", []) or []),
     }
     if include_sockets:
-        info["inputs"] = [_socket_info(socket) for socket in _socket_items(getattr(node, "inputs", []))]
-        info["outputs"] = [_socket_info(socket) for socket in _socket_items(getattr(node, "outputs", []))]
+        for key in ("inputs", "outputs"):
+            sockets = _socket_items(getattr(node, key, []))
+            info[key] = [
+                _socket_info(socket) for socket in sockets if not (available_only and _socket_unavailable(socket))
+            ]
     return info
 
 
@@ -195,7 +230,9 @@ def _new_modifier(obj: Any, name: str = "Geometry Nodes") -> Any:
     return obj.modifiers.new(name=name, type="NODES")
 
 
-def _resolve_node_tree(bpy: Any, node_tree_ref: Mapping[str, Any]) -> tuple[Any | None, dict[str, Any], dict | None]:
+def _resolve_node_tree(
+    bpy: Any, node_tree_ref: Mapping[str, Any], *, write: bool = False
+) -> tuple[Any | None, dict[str, Any], dict | None]:
     if not isinstance(node_tree_ref, Mapping):
         return None, {}, skill_error("Invalid node_tree_ref", "node_tree_ref must be an object.")
     kind = str(node_tree_ref.get("kind") or node_tree_ref.get("type") or "").lower()
@@ -233,11 +270,20 @@ def _resolve_node_tree(bpy: Any, node_tree_ref: Mapping[str, Any]) -> tuple[Any 
         group = _collection_get(bpy.data.node_groups, str(group_name))
         if group is None:
             return None, {}, skill_error(f"Node group not found: {group_name}", f"No node group named '{group_name}'.")
+        if write and getattr(group, "bl_idname", None) == "CompositorNodeTree":
+            require_single_user_tree(group)
         return group, {"kind": "geometry", "group_name": str(group_name)}, None
 
     if kind in _COMPOSITOR_KINDS:
-        scene = bpy.context.scene
-        if not getattr(scene, "use_nodes", False) or getattr(scene, "node_tree", None) is None:
+        scene_name = node_tree_ref.get("scene_name")
+        scene = _collection_get(bpy.data.scenes, str(scene_name)) if scene_name else bpy.context.scene
+        if scene is None:
+            return None, {}, skill_error(f"Scene not found: {scene_name}", "Choose an existing scene.")
+        tree = compositor_tree(bpy, scene)
+        modern = modern_compositor(bpy, scene)
+        if modern and tree is None:
+            return None, {}, skill_error("No compositor node group", "Run setup_compositor_tree first.")
+        if tree is None or (not modern and not getattr(scene, "use_nodes", False)):
             return (
                 None,
                 {},
@@ -246,7 +292,11 @@ def _resolve_node_tree(bpy: Any, node_tree_ref: Mapping[str, Any]) -> tuple[Any 
                     "Enable compositor nodes (scene.use_nodes = True) before accessing the node tree.",
                 ),
             )
-        return scene.node_tree, {"kind": "compositor"}, None
+        if write:
+            require_local_scene(scene)
+            if modern:
+                require_single_user_tree(tree)
+        return tree, {"kind": "compositor", "scene_name": scene.name}, None
 
     if kind in _MODIFIER_KINDS:
         object_name = node_tree_ref.get("object_name") or node_tree_ref.get("owner_name")
@@ -352,6 +402,19 @@ def _interface_sockets(group: Any) -> list[Any]:
     return inputs + outputs
 
 
+def _socket_in_out(socket: Any, group: Any) -> str | None:
+    direction = getattr(socket, "in_out", None)
+    if direction in {"INPUT", "OUTPUT"}:
+        return direction
+    is_output = getattr(socket, "is_output", None)
+    if isinstance(is_output, bool):
+        return "OUTPUT" if is_output else "INPUT"
+    for attribute, inferred in (("inputs", "INPUT"), ("outputs", "OUTPUT")):
+        if socket in _iter_collection(getattr(group, attribute, [])):
+            return inferred
+    return None
+
+
 def _modifier_get(modifier: Any, key: str) -> Any:
     # Blender 5.2 replaces modifier IDProperties with RNA input properties.
     properties = getattr(modifier, "properties", None)
@@ -383,7 +446,7 @@ def _modifier_set(modifier: Any, key: str, value: Any) -> None:
 
 def _modifier_input_identifier(group: Any, input_name: str) -> str:
     for socket in _interface_sockets(group):
-        if getattr(socket, "in_out", "INPUT") not in {"INPUT", None}:
+        if _socket_in_out(socket, group) not in {"INPUT", None}:
             continue
         if getattr(socket, "name", None) == input_name or getattr(socket, "identifier", None) == input_name:
             return _socket_identifier(socket)
@@ -551,7 +614,7 @@ def _interface_socket_records(group: Any) -> list[dict]:
     interface = getattr(group, "interface", None)
     items_tree = getattr(interface, "items_tree", None)
     if items_tree is not None:
-        items = [(socket, getattr(socket, "in_out", None)) for socket in _interface_sockets(group)]
+        items = [(socket, _socket_in_out(socket, group)) for socket in _interface_sockets(group)]
     else:
         items = [(socket, "INPUT") for socket in _iter_collection(getattr(group, "inputs", []))]
         items += [(socket, "OUTPUT") for socket in _iter_collection(getattr(group, "outputs", []))]
@@ -667,7 +730,7 @@ def create_node(
     try:
         import bpy
 
-        node_tree, resolved, error = _resolve_node_tree(bpy, node_tree_ref)
+        node_tree, resolved, error = _resolve_node_tree(bpy, node_tree_ref, write=True)
         if error:
             return error
         if name and _collection_get(node_tree.nodes, name) is not None:
@@ -697,7 +760,7 @@ def delete_node(node_tree_ref: Mapping[str, Any], node_name: str) -> dict:
     try:
         import bpy
 
-        node_tree, resolved, error = _resolve_node_tree(bpy, node_tree_ref)
+        node_tree, resolved, error = _resolve_node_tree(bpy, node_tree_ref, write=True)
         if error:
             return error
         node = _collection_get(node_tree.nodes, node_name)
@@ -774,7 +837,7 @@ def connect_nodes(
     try:
         import bpy
 
-        node_tree, resolved, error = _resolve_node_tree(bpy, node_tree_ref)
+        node_tree, resolved, error = _resolve_node_tree(bpy, node_tree_ref, write=True)
         if error:
             return error
         source = _collection_get(node_tree.nodes, from_node)
@@ -783,17 +846,13 @@ def connect_nodes(
             return skill_error(f"Node not found: {from_node}", f"No source node named '{from_node}'.")
         if target is None:
             return skill_error(f"Node not found: {to_node}", f"No target node named '{to_node}'.")
-        source_socket = _get_socket(source.outputs, from_socket)
-        target_socket = _get_socket(target.inputs, to_socket)
-        if source_socket is None:
-            return skill_error(
-                f"Output socket not found: {from_socket}",
-                f"Available outputs: {', '.join(_socket_names(source.outputs))}",
-            )
-        if target_socket is None:
-            return skill_error(
-                f"Input socket not found: {to_socket}", f"Available inputs: {', '.join(_socket_names(target.inputs))}"
-            )
+        available_only = resolved.get("kind") == "compositor"
+        source_socket, error = _find_socket(source.outputs, from_socket, "Output", available_only=available_only)
+        if error:
+            return error
+        target_socket, error = _find_socket(target.inputs, to_socket, "Input", available_only=available_only)
+        if error:
+            return error
         link = node_tree.links.new(source_socket, target_socket)
         return skill_success(
             f"Connected {from_node}.{from_socket} to {to_node}.{to_socket}",
@@ -819,7 +878,7 @@ def disconnect_nodes(
     try:
         import bpy
 
-        node_tree, resolved, error = _resolve_node_tree(bpy, node_tree_ref)
+        node_tree, resolved, error = _resolve_node_tree(bpy, node_tree_ref, write=True)
         if error:
             return error
         removed = []
@@ -857,17 +916,15 @@ def set_node_input(node_tree_ref: Mapping[str, Any], node_name: str, socket: str
     try:
         import bpy
 
-        node_tree, resolved, error = _resolve_node_tree(bpy, node_tree_ref)
+        node_tree, resolved, error = _resolve_node_tree(bpy, node_tree_ref, write=True)
         if error:
             return error
         node = _collection_get(node_tree.nodes, node_name)
         if node is None:
             return skill_error(f"Node not found: {node_name}", f"No node named '{node_name}'.")
-        target = _get_socket(node.inputs, socket)
-        if target is None:
-            return skill_error(
-                f"Input socket not found: {socket}", f"Available inputs: {', '.join(_socket_names(node.inputs))}"
-            )
+        target, error = _find_socket(node.inputs, socket, "Input", available_only=resolved.get("kind") == "compositor")
+        if error:
+            return error
         normalized = _set_socket_value(target, value)
         return skill_success(
             f"Set {socket} on {node_name}",
@@ -1219,12 +1276,12 @@ def get_compositor_node_tree() -> dict:
         import bpy
 
         scene = bpy.context.scene
-        if not getattr(scene, "use_nodes", False):
+        if not modern_compositor(bpy, scene) and not getattr(scene, "use_nodes", False):
             return skill_error(
                 "Compositor nodes not enabled",
                 "Enable compositor nodes (scene.use_nodes = True) before accessing the node tree.",
             )
-        node_tree = getattr(scene, "node_tree", None)
+        node_tree = compositor_tree(bpy, scene)
         if node_tree is None:
             return skill_error(
                 "No compositor node tree",
@@ -1282,24 +1339,31 @@ def list_all_node_graphs() -> dict:
                     }
                 )
 
-        # Compositor node tree
+        # Keep material and geometry graphs visible when the compositor API is unavailable.
         scene = bpy.context.scene
-        if getattr(scene, "use_nodes", False) and getattr(scene, "node_tree", None) is not None:
-            nt = scene.node_tree
-            graphs.append(
-                {
-                    "kind": "compositor",
-                    "name": "Compositor",
-                    "type": "compositor",
-                    "node_count": len(_iter_collection(nt.nodes)),
-                    "link_count": len(_iter_collection(nt.links)),
-                }
-            )
+        unavailable_graphs = []
+        try:
+            modern = modern_compositor(bpy, scene)
+        except ValueError as exc:
+            unavailable_graphs.append({"kind": "compositor", "reason": str(exc)})
+        else:
+            nt = compositor_tree(bpy, scene)
+            if nt is not None and (modern or getattr(scene, "use_nodes", False)):
+                graphs.append(
+                    {
+                        "kind": "compositor",
+                        "name": "Compositor",
+                        "type": "compositor",
+                        "node_count": len(_iter_collection(nt.nodes)),
+                        "link_count": len(_iter_collection(nt.links)),
+                    }
+                )
 
         return skill_success(
             f"Found {len(graphs)} node graph(s)",
             node_graphs=graphs,
             count=len(graphs),
+            unavailable_graphs=unavailable_graphs,
             prompt="Use list_nodes or get_compositor_node_tree to inspect a specific graph.",
         )
     except ImportError:
