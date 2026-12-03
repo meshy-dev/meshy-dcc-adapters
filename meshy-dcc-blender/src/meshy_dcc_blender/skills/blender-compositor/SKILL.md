@@ -21,7 +21,7 @@ metadata:
     preconditions:
       - type: software
         name: blender
-        version: ">=4.0"
+        version: ">=4.5,<5.3"
       - type: scene_state
         predicate: has_open_scene
     side-effects:
@@ -48,9 +48,9 @@ node). Call `list_compositor_node_types` when unsure.
 
 | Tool | Description |
 |---|---|
-| `setup_compositor_tree` | Enable `scene.use_nodes` and optionally build a Render Layers -> Composite tree |
-| `set_compositor_enabled` | Toggle `scene.use_nodes` without touching the graph |
-| `clear_compositor_tree` | Remove every node and link from the compositor tree |
+| `setup_compositor_tree` | Enable render compositing and optionally build Render Layers -> native output |
+| `set_compositor_enabled` | Toggle the version-appropriate compositor switch without changing the graph |
+| `clear_compositor_tree` | Clear this scene. On 5.0–5.2, rebind a new empty group and preserve the old datablock |
 | `create_compositor_node` | Create a compositor node (id, label, or alias) |
 | `delete_compositor_node` | Delete a compositor node by name |
 | `connect_compositor_nodes` | Connect an output socket to an input socket |
@@ -67,4 +67,22 @@ node). Call `list_compositor_node_types` when unsure.
 - **Cryptomatte matte**: `create_compositor_node(cryptomatte)` -> `connect_compositor_nodes` -> `set_compositor_node_value`
 - **Tune a filter**: `create_compositor_node(glare)` -> `set_compositor_node_value` -> `list_compositor_node_links`
 
-Every tool accepts an optional `scene_name`; the active scene is used when it is omitted.
+Scene operations accept an optional `scene_name` and default to the active scene.
+
+
+## Version and ownership boundaries
+
+- Blender 4.5 uses `scene.node_tree`, `scene.use_nodes`, and `CompositorNodeComposite`.
+- Blender 5.0–5.2 uses `scene.compositing_node_group`, `scene.render.use_compositing`,
+  and the active `NodeGroupOutput` with a first **Color** output interface socket.
+- These tools require the scene compositor API through Blender 5.2.
+- Reads of a 5.0–5.2 group do not enable rendering. The result key `use_nodes`
+  reports the effective enabled state for compatibility.
+- In-place writes reject linked/override data and groups with multiple users.
+  `clear_compositor_tree` and `setup_compositor_tree(clear=true)` replace only the
+  selected scene's group binding. The old group is retained even when unused.
+- Catalogue entries report host-resolved `id`, `legacy_id` when renamed, and RNA
+  `registered` status. Registration alone is not proof that a node can be used in
+  the target tree. Unsupported node creation returns an error and removes staged data.
+
+Official reference: [Blender 5.0 compositor migration](https://developer.blender.org/docs/release_notes/5.0/migration/compositor_migration/).

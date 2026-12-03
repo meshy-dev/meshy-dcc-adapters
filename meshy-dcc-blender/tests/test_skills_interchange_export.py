@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
 import yaml
 
 from tests.conftest import load_and_call, make_mock_bpy
@@ -615,3 +617,51 @@ def test_import_to_scene_skip_materials_clears_the_data_block_slots(tmp_path):
 
     assert result["success"] is True
     obj.data.materials.clear.assert_called_once_with()
+
+
+@pytest.mark.parametrize("materials", [[], ["Clay"], ["Clay", "Glaze"]])
+def test_usd_requests_and_verifies_bound_materials(tmp_path, materials):
+    cube = FakeObject("Cube")
+    cube.material_slots = [SimpleNamespace(material=SimpleNamespace(name=name)) for name in ("Clay", "Glaze")]
+    cube.data.polygons = [SimpleNamespace(material_index=i) for i in (0, 1)]
+    extra = FakeObject("Unselected")
+    extra.material_slots = [SimpleNamespace(material=SimpleNamespace(name="UnselectedMaterial"))]
+    bpy = _bpy_with_scene([cube, extra])
+    operator = bpy.ops.wm.usd_export
+    operator.get_rna_type.return_value.properties = [
+        SimpleNamespace(identifier=name) for name in ("export_materials", "generate_preview_surface", "evaluation_mode")
+    ]
+    prims = "".join(f'def Material "{name}" {{}}\n' for name in materials)
+    operator.side_effect = _write_file_operator("#usda 1.0\n" + prims)
+
+    target = tmp_path / "scene.usd"
+    result = load_and_call("blender-interchange/scripts/export_usd.py", bpy, path=str(target), object_names=["Cube"])
+
+    assert result["success"] is bool(materials), result
+    operator.assert_called_once_with(
+        filepath=str(target), selected_objects_only=True, export_materials=True, generate_preview_surface=True
+    )
+    assert result["context"]["expected_material_count"] == 2
+    assert result["context"]["exported_material_count"] == len(materials)
+    if len(materials) == 1:
+        assert "1 of 2" in str(result["context"]["warnings"])
+        cube.data.polygons[1].material_index = 0
+        result = load_and_call("blender-interchange/scripts/export_usd.py", bpy, path=str(target), object_names=["Cube"])
+        assert result["context"]["expected_material_count"] == 1
+        assert not result["context"]["warnings"]
+
+    if not materials:
+        cube.hide_render = True
+        result = load_and_call(
+            "blender-interchange/scripts/export_usd.py", bpy, path=str(target), object_names=["Cube"],
+            options={"export_materials": True, "evaluation_mode": "VIEWPORT"},
+        )
+        assert not result["success"], result
+        assert result["context"]["expected_material_count"] == 2
+        cube.hide_render = False
+        cube.material_slots = []
+        cube.modifiers = [SimpleNamespace(show_render=True)]
+        result = load_and_call("blender-interchange/scripts/export_usd.py", bpy, path=str(target), object_names=["Cube"])
+        assert result["success"], result
+        assert result["context"]["material_expectations_complete"] is False
+        assert "Render modifiers" in str(result["context"]["warnings"])

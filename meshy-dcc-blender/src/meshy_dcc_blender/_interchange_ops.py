@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -10,6 +11,8 @@ from meshy_dcc_core.skill import skill_error, skill_exception, skill_success
 
 from ._modeling_common import operator_finished
 
+_USD_MATERIAL_OPTIONS = ("export_materials", "generate_preview_surface")
+_USDA_MATERIAL = re.compile(rb"^\s*def\s+Material\s+\"")
 _PRESET_STORE_KEY = "meshy_dcc_export_presets"
 _IMPORT_FORMATS = {"fbx", "obj", "gltf", "usd", "alembic"}
 _EXPORT_FORMATS = {"fbx", "obj", "gltf", "usd", "alembic"}
@@ -182,6 +185,78 @@ def _write_basic_obj(bpy: Any, path: Path, object_names: Sequence[str] | None = 
             vertex_offset += len(vertices)
 
 
+def _bound_usd_materials(
+    bpy: Any, options: dict, selected: bool, selected_names: list[str], evaluation_mode: str
+) -> tuple[list[str], bool]:
+    collection_name = options.get("collection")
+    if collection_name:
+        collection = bpy.data.collections.get(collection_name)
+        objects = collection.all_objects if collection is not None else []
+    else:
+        objects = getattr(bpy.context.view_layer, "objects", bpy.data.objects)
+    if options.get("selected_objects_only", selected):
+        # Use the native selection for callers who supplied the operator flag.
+        objects = [bpy.data.objects.get(name) for name in selected_names] if selected_names else bpy.context.selected_objects
+        if collection_name:
+            objects = [obj for obj in objects if collection is not None and obj.name in collection.all_objects]
+
+    names = set()
+    unknown_materials = False
+    depsgraph = None
+    render = evaluation_mode == "RENDER"
+    evaluation_flag = "show_render" if render else "show_viewport"
+    for obj in objects:
+        if obj is None or getattr(obj, "hide_render" if render else "hide_viewport", False):
+            continue
+        visible_get = getattr(obj, "visible_get", None)
+        if not render and callable(visible_get) and not visible_get():
+            continue
+        if obj.type not in {"MESH", "META", "FONT", "CURVE", "CURVES"}:
+            continue
+        if obj.type in {"MESH", "META", "FONT"} and options.get("export_meshes") is False:
+            continue
+        if obj.type in {"CURVE", "CURVES"} and options.get("export_curves") is False:
+            continue
+        has_modifiers = any(getattr(modifier, evaluation_flag, False) for modifier in getattr(obj, "modifiers", []))
+        if has_modifiers:
+            # Render export builds its own depsgraph, which can produce different geometry.
+            if render:
+                unknown_materials = True
+                continue
+            if depsgraph is None:
+                depsgraph = bpy.context.evaluated_depsgraph_get()
+            obj = obj.evaluated_get(depsgraph)
+
+        slots = [getattr(slot, "material", None) for slot in getattr(obj, "material_slots", [])]
+        primary = next((material for material in slots if material is not None), None)
+        if primary is None:
+            continue
+        names.add(primary.name)
+        # Blender binds the first populated slot and adds subsets for multiple face groups.
+        indices = {poly.material_index for poly in getattr(obj.data, "polygons", [])}
+        if len(indices) > 1:
+            names.update(slots[i].name for i in indices if 0 <= i < len(slots) and slots[i] is not None)
+    return sorted(names), unknown_materials
+
+
+
+def _usd_material_prim_count(path: Path) -> int | None:
+    try:
+        from pxr import Usd, UsdShade
+
+        stage = Usd.Stage.Open(str(path))
+        if stage:
+            return sum(1 for prim in stage.Traverse() if prim.IsA(UsdShade.Material))
+    except Exception:
+        # Some Blender builds omit the USD Python bindings.
+        pass
+
+    with path.open("rb") as stream:
+        if stream.readline(7).startswith(b"#usda"):
+            return sum(bool(_USDA_MATERIAL.match(line)) for line in stream)
+    return None
+
+
 def _import_by_format(
     bpy: Any,
     target: Path,
@@ -242,11 +317,13 @@ def _export_by_format(
     object_names: Sequence[str] | None,
     options: dict[str, Any],
     frame_range: Sequence[int] | None = None,
-) -> tuple[list[str], list[str], dict | None]:
+) -> tuple[list[str], list[str], dict | None, dict]:
     selected, selected_names, error = _select_objects(bpy, object_names)
     if error:
-        return [], [], error
+        return [], [], error, {}
     warnings = []
+    expected_materials = []
+    unknown_materials = False
     try:
         if format == "fbx":
             _call_with_options(
@@ -276,8 +353,23 @@ def _export_by_format(
                 bpy.ops.export_scene.gltf, {"filepath": str(target), "use_selection": selected}, options, warnings
             )
         elif format == "usd":
+            operator = bpy.ops.wm.usd_export
+            supported = _operator_properties(operator) or {}
+            material_options = [key for key in _USD_MATERIAL_OPTIONS if key in supported]
+            usd_options = dict(options)
+            # Either switch can affect the material policy; preserve explicit choices.
+            if material_options and not any(key in usd_options for key in material_options):
+                usd_options.update(dict.fromkeys(material_options, True))
+            material_flag = "export_materials" if "export_materials" in supported else "generate_preview_surface"
+            material_default = getattr(supported.get(material_flag), "default", False)
+            if material_options and usd_options.get(material_flag, material_default):
+                evaluation_default = getattr(supported.get("evaluation_mode"), "default", "RENDER")
+                evaluation_mode = usd_options.get("evaluation_mode", evaluation_default)
+                expected_materials, unknown_materials = _bound_usd_materials(
+                    bpy, usd_options, selected, selected_names, evaluation_mode
+                )
             _call_with_options(
-                bpy.ops.wm.usd_export, {"filepath": str(target), "selected_objects_only": selected}, options, warnings
+                operator, {"filepath": str(target), "selected_objects_only": selected}, usd_options, warnings
             )
         elif format == "alembic":
             base = {"filepath": str(target), "selected": selected}
@@ -285,16 +377,41 @@ def _export_by_format(
                 base.update({"start": int(frame_range[0]), "end": int(frame_range[1])})
             _call_with_options(bpy.ops.wm.alembic_export, base, options, warnings)
         else:
-            return [], warnings, skill_error("Unsupported export format", f"Format '{format}' is not exportable.")
+            return [], warnings, skill_error("Unsupported export format", f"Format '{format}' is not exportable."), {}
     except Exception as exc:
-        return [], warnings, skill_exception(exc, message=f"Failed to export {target}")
+        return [], warnings, skill_exception(exc, message=f"Failed to export {target}"), {}
     if not _has_nonempty_file(target):
-        return [], warnings, skill_error("Export produced no file", "The exporter did not write a non-empty file.")
-    return [str(target)], warnings, None
+        return [], warnings, skill_error("Export produced no file", "The exporter did not write a non-empty file."), {}
+    written = [str(target)]
+    material_check = {}
+    if expected_materials or unknown_materials:
+        material_count = _usd_material_prim_count(target)
+        material_check = {
+            "expected_material_count": len(expected_materials),
+            "exported_material_count": material_count,
+            "material_names": expected_materials,
+            "material_expectations_complete": not unknown_materials,
+        }
+        if material_count == 0 and expected_materials:
+            error = skill_error(
+                "USD export wrote no Material prims",
+                "The exported file is missing materials bound in Blender.",
+                filepath=str(target),
+                written_files=written,
+                **material_check,
+            )
+            return written, warnings, error, material_check
+        if material_count is None:
+            warnings.append("USD material verification unavailable for this file in the running Blender build.")
+        elif material_count < len(expected_materials):
+            warnings.append(f"USD export wrote {material_count} of {len(expected_materials)} material(s).")
+        if unknown_materials:
+            warnings.append("Render modifiers may change material assignments. Full USD material comparison is unavailable.")
+    return written, warnings, None, material_check
 
 
 def _result_for_export(
-    label: str, target: Path, written: list[str], warnings: list[str], options: dict[str, Any]
+    label: str, target: Path, written: list[str], warnings: list[str], options: dict[str, Any], material_check: dict
 ) -> dict:
     return skill_success(
         label,
@@ -302,6 +419,7 @@ def _result_for_export(
         written_files=written,
         warnings=warnings,
         normalized_options=options,
+        **material_check,
         prompt="Use import_file or downstream validation tools to inspect exported data.",
     )
 
@@ -512,10 +630,10 @@ def export_file(
     try:
         import bpy
 
-        written, warnings, error = _export_by_format(bpy, target, format_key, object_names, opts, frame_range)
+        written, warnings, error, material_check = _export_by_format(bpy, target, format_key, object_names, opts, frame_range)
         if error:
             return error
-        return _result_for_export(f"Exported {format_key.upper()}: {target}", target, written, warnings, opts)
+        return _result_for_export(f"Exported {format_key.upper()}: {target}", target, written, warnings, opts, material_check)
     except ImportError:
         return skill_error("Blender not available", "bpy could not be imported")
     except Exception as exc:
@@ -694,7 +812,7 @@ def batch_export(items: Sequence[Mapping[str, Any]], preset_name: str | None = N
             format_key, error = _format_from_path(target, format_key)
             if error:
                 return error
-            written, item_warnings, error = _export_by_format(
+            written, item_warnings, error, material_check = _export_by_format(
                 bpy,
                 target,
                 format_key,
@@ -707,7 +825,7 @@ def batch_export(items: Sequence[Mapping[str, Any]], preset_name: str | None = N
             written_files.extend(written)
             warnings.extend(item_warnings)
             results.append(
-                {"path": str(target), "format": format_key, "written_files": written, "warnings": item_warnings}
+                {"path": str(target), "format": format_key, "written_files": written, "warnings": item_warnings, **material_check}
             )
         return skill_success(
             f"Batch exported {len(results)} item(s)",
