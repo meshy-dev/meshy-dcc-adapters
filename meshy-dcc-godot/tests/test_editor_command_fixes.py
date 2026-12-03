@@ -60,6 +60,14 @@ def test_editor_commands_persist_validate_and_report_honestly(tmp_path: Path):
         "var label: String\nfunc _init(value: String):\n\tlabel = value\n",
         encoding="utf-8",
     )
+    (project / "required_gameplay.gd").write_text(
+        "extends Node3D\nfunc _init(_value: String):\n\tpass\n",
+        encoding="utf-8",
+    )
+    (project / "required_child.gd").write_text(
+        'extends "res://required_gameplay.gd"\nclass_name RequiredGameplayNode\n',
+        encoding="utf-8",
+    )
     (project / "order_base.tscn").write_text(
         '[gd_scene format=3]\n[node name="Base" type="Node"]\n'
         '[node name="A" type="Node" parent="."]\n'
@@ -85,6 +93,26 @@ def test_editor_commands_persist_validate_and_report_honestly(tmp_path: Path):
     (project / "branch.tscn").write_text(
         '[gd_scene format=3]\n[node name="Branch" type="Node3D"]\n'
         '[node name="Child" type="Node" parent="." groups=["saved"]]\n',
+        encoding="utf-8",
+    )
+    (project / "collision_base.tscn").write_text(
+        '[gd_scene format=3]\n[node name="Base" type="Node3D"]\n'
+        '[node name="Marker" type="Node3D" parent="." groups=["base"]]\n',
+        encoding="utf-8",
+    )
+    (project / "collision_derived.tscn").write_text(
+        '[gd_scene format=3]\n'
+        '[ext_resource type="PackedScene" path="res://collision_base.tscn" id="1"]\n'
+        '[node name="Derived" instance=ExtResource("1")]\n'
+        '[node name="Marker" type="Marker3D" parent="." groups=["derived"]]\n',
+        encoding="utf-8",
+    )
+    (project / "collision_instance.tscn").write_text(
+        '[gd_scene format=3]\n'
+        '[ext_resource type="PackedScene" path="res://collision_base.tscn" id="1"]\n'
+        '[ext_resource type="PackedScene" path="res://branch.tscn" id="2"]\n'
+        '[node name="Derived" instance=ExtResource("1")]\n'
+        '[node name="Marker" parent="." instance=ExtResource("2")]\n',
         encoding="utf-8",
     )
     (project / "other.tscn").write_text(

@@ -200,7 +200,10 @@ func _get_scene_tree(params: Dictionary) -> Dictionary:
 		if packed == null:
 			return _error("Unable to load a PackedScene from %s" % checked.path)
 		var nodes := {}
-		if not _collect_saved_scene_nodes(packed, ".", nodes, []) or not nodes.has("."):
+		var error := _collect_saved_scene_nodes(packed, ".", nodes, [])
+		if not error.is_empty():
+			return _error("Unable to read saved scene tree %s: %s" % [checked.path, error])
+		if not nodes.has("."):
 			return _error("Unable to read saved scene tree: %s" % checked.path)
 		return {"scene_path": checked.path, "source": "file", "root": nodes["."]}
 
@@ -214,9 +217,9 @@ func _get_scene_tree(params: Dictionary) -> Dictionary:
 func _collect_saved_scene_nodes(
 	packed: PackedScene, prefix: String, nodes: Dictionary, ancestors: Array[PackedScene],
 	root_index := -1
-) -> bool:
+) -> String:
 	if packed in ancestors:
-		return false
+		return "Cyclic scene dependency"
 	ancestors.append(packed)
 	var state := packed.get_state()
 	for i in range(state.get_node_count()):
@@ -227,13 +230,15 @@ func _collect_saved_scene_nodes(
 		var index := root_index if relative == "." else state.get_node_index(i)
 		# The root of an inherited scene also reports its base as an instance.
 		var instance := state.get_node_instance(i)
-		if instance != null and not _collect_saved_scene_nodes(
-			instance, path, nodes, ancestors, index
-		):
-			return false
 		var type := str(state.get_node_type(i))
 		if state.is_node_instance_placeholder(i):
 			type = "InstancePlaceholder"
+		if relative != "." and nodes.has(path) and (instance != null or not type.is_empty()):
+			return "Node name collision at '%s'. Open the scene in Godot, then fix and re-save it." % path
+		if instance != null:
+			var error := _collect_saved_scene_nodes(instance, path, nodes, ancestors, index)
+			if not error.is_empty():
+				return error
 		var node: Dictionary = nodes.get(path, {})
 		if node.is_empty():
 			if type.is_empty():
@@ -244,7 +249,7 @@ func _collect_saved_scene_nodes(
 				var parent_path := path.get_base_dir()
 				var parent: Dictionary = nodes.get("." if parent_path.is_empty() else parent_path, {})
 				if parent.is_empty():
-					return false
+					return "Missing parent for node '%s'" % path
 				var children: Array = parent.children
 				# Apply each layer's insertion order before applying later overrides.
 				if index >= 0 and index < children.size():
@@ -263,7 +268,7 @@ func _collect_saved_scene_nodes(
 				node.script = script.resource_path if script != null else ""
 				break
 	ancestors.pop_back()
-	return true
+	return ""
 
 
 func _create_scene(params: Dictionary) -> Dictionary:
@@ -273,9 +278,10 @@ func _create_scene(params: Dictionary) -> Dictionary:
 	if FileAccess.file_exists(checked.path) and not bool(params.get("overwrite", false)):
 		return _error("Scene already exists; set overwrite=true to replace it")
 	var type_name := str(params.get("root_type", "Node2D"))
-	var root := instantiate_node_type(type_name)
-	if root == null:
-		return _error("Unable to create a scene root of type: %s" % type_name)
+	var result := instantiate_node_type(type_name)
+	if result.has("error"):
+		return _error(result.error)
+	var root: Node = result.node
 	root.name = str(params.get("root_name", "Root"))
 	var packed := PackedScene.new()
 	var pack_error := packed.pack(root)
@@ -358,34 +364,43 @@ func _save_scene(params: Dictionary) -> Dictionary:
 	return {"saved": true, "scene_path": root.scene_file_path}
 
 
-static func instantiate_node_type(type_name: String) -> Node:
+static func instantiate_node_type(type_name: String) -> Dictionary:
 	var native_type := type_name
 	var script: GDScript
+	var unavailable := {"error": "Unable to create a Godot Node of type: %s" % type_name}
 	if not ClassDB.class_exists(type_name):
 		for entry in ProjectSettings.get_global_class_list():
 			if entry.get("class") == type_name:
 				script = load(entry.path) as GDScript
+				if script == null:
+					return unavailable
 				break
-		if script == null:
-			return null
-		if script.is_tool():
-			for method in script.get_script_method_list():
-				if method.name == "_init":
-					if method.args.size() > method.default_args.size():
-						return null
-					break
+	if script != null:
+		for method in script.get_script_method_list():
+			if method.name == "_init":
+				if method.args.size() > method.default_args.size():
+					return {"error": "Cannot create %s: _init() must accept zero arguments." % type_name}
+				break
 		native_type = script.get_instance_base_type()
 
-	if not ClassDB.can_instantiate(native_type) or not ClassDB.is_parent_class(native_type, "Node"):
-		return null
-	var node := ClassDB.instantiate(native_type) as Node
-	if node != null and script != null:
+	if ClassDB.class_exists(native_type) and (
+		not ClassDB.can_instantiate(native_type) or not ClassDB.is_parent_class(native_type, "Node")
+	):
+		return unavailable
+	# Godot resolves native compatibility aliases when instantiating them.
+	var instance := ClassDB.instantiate(native_type)
+	if not instance is Node:
+		if instance != null and not instance is RefCounted:
+			instance.free()
+		return unavailable
+	var node := instance as Node
+	if script != null:
 		# The editor leaves non-tool scripts as placeholders until the scene runs.
 		node.set_script(script)
 		if node.get_script() != script or (script.is_tool() and not script.instance_has(node)):
 			node.free()
-			return null
-	return node
+			return unavailable
+	return {"node": node}
 
 
 func _add_node(params: Dictionary) -> Dictionary:
@@ -397,9 +412,10 @@ func _add_node(params: Dictionary) -> Dictionary:
 	if parent == null:
 		return _error("Parent node not found: %s" % parent_path)
 	var type_name := str(params.get("type", "Node2D"))
-	var node := instantiate_node_type(type_name)
-	if node == null:
-		return _error("Unable to create a Godot Node of type: %s" % type_name)
+	var result := instantiate_node_type(type_name)
+	if result.has("error"):
+		return _error(result.error)
+	var node: Node = result.node
 	node.name = str(params.get("name", type_name))
 	for property_name in (params.get("properties", {}) as Dictionary):
 		if not _has_property(node, str(property_name)):

@@ -19,6 +19,7 @@ func _run() -> void:
 	_scripted_scene_root(commands)
 	_scene_tree(commands)
 	_inherited_scene_order(commands)
+	_inherited_scene_collisions(commands)
 	_packed_arrays(commands)
 	await _toolbar_lifecycle()
 	_input_actions(commands)
@@ -37,6 +38,8 @@ func _global_script_nodes(commands) -> void:
 	for method in ["scene.create_node", "capability.add_node"]:
 		var builtin: Dictionary = commands.execute(method, {"type": "Node3D"})
 		_expect(not builtin.has("__error__"), "%s failed for a built-in Node" % method)
+		var alias: Dictionary = commands.execute(method, {"type": "Sprite"})
+		_expect(alias.get("type") == "Sprite2D", "%s rejected the Sprite alias: %s" % [method, alias])
 		var name := "CustomCreate" if method == "scene.create_node" else "CustomAdd"
 		var custom: Dictionary = commands.execute(method, {"type": "ExampleNode", "name": name})
 		var node := root.get_node_or_null(name)
@@ -59,6 +62,10 @@ func _global_script_nodes(commands) -> void:
 			var rejected: Dictionary = commands.execute(method, {"type": type_name})
 			_expect(rejected.has("__error__") and root.get_child_count() == before,
 				"%s accepted an unsupported or uninitializable class: %s" % [method, type_name])
+		var before := root.get_child_count()
+		var required: Dictionary = commands.execute(method, {"type": "RequiredGameplayNode"})
+		_expect("_init()" in str(required.get("__error__", "")) and root.get_child_count() == before,
+			"%s did not reject a required inherited gameplay constructor: %s" % [method, required])
 
 		var tool: Dictionary = commands.execute(method, {"type": "ExampleToolNode"})
 		_expect(not tool.has("__error__") and Engine.has_meta("tool_node_initialized"),
@@ -81,6 +88,19 @@ func _scripted_scene_root(commands) -> void:
 		"saved scene did not preserve the scripted root: %s" % [snapshot])
 	_expect(not Engine.has_meta("gameplay_node_initialized"),
 		"create_scene ran the gameplay script's constructor in the editor")
+	var required_path := "res://required_root.tscn"
+	var rejected: Dictionary = commands.execute("capability.create_scene", {
+		"path": required_path, "root_type": "RequiredGameplayNode", "open": false,
+	})
+	_expect("_init()" in str(rejected.get("__error__", "")) and not FileAccess.file_exists(required_path),
+		"create_scene did not reject a required inherited gameplay constructor: %s" % [rejected])
+	var alias_path := "res://sprite_root.tscn"
+	var alias: Dictionary = commands.execute("capability.create_scene", {
+		"path": alias_path, "root_type": "Sprite", "open": false,
+	})
+	var alias_snapshot: Dictionary = commands.execute("capability.get_scene_tree", {"scene_path": alias_path})
+	_expect(alias.get("created") == true and alias_snapshot.get("root", {}).get("type") == "Sprite2D",
+		"create_scene rejected the Sprite alias: %s" % [alias])
 
 
 func _scene_tree(commands) -> void:
@@ -124,6 +144,14 @@ func _inherited_scene_order(commands) -> void:
 	var children: Array = snapshot.get("root", {}).get("children", [])
 	var names := children.map(func(node): return str(node.name))
 	_expect(names == expected, "saved scene sibling order differs from Godot: %s" % [names])
+
+
+func _inherited_scene_collisions(commands) -> void:
+	for path in ["res://collision_derived.tscn", "res://collision_instance.tscn"]:
+		var result: Dictionary = commands.execute("capability.get_scene_tree", {"scene_path": path})
+		var message := str(result.get("__error__", ""))
+		_expect("name collision" in message and "Marker" in message and path in message,
+			"saved scene did not report the inherited name collision: %s" % [result])
 
 
 func _toolbar_lifecycle() -> void:
