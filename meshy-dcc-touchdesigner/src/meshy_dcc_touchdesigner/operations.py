@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
@@ -867,8 +868,17 @@ def _restore_backup(original: Path, backup: Path) -> None:
             os.rename(backup, original)
         else:
             # POSIX rename replaces an existing destination; link fails if another save created it.
-            os.link(backup, original, follow_symlinks=False)
-            backup.unlink()
+            try:
+                os.link(backup, original, follow_symlinks=False)
+            except OSError as exc:
+                if exc.errno not in {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV}:
+                    raise
+                # shortcut: a save can race this check; use an atomic no-replace rename when available across POSIX hosts.
+                if _save_file_stamp(original) is not None:
+                    raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), original) from exc
+                os.rename(backup, original)
+            else:
+                backup.unlink()
     except OSError as exc:
         raise TouchDesignerOperationError(f"could not restore {original}; backup kept at {backup}: {exc}") from exc
 

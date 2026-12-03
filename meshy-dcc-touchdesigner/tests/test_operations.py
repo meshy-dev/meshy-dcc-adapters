@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -864,6 +865,38 @@ def test_a_failed_overwrite_leaves_the_previous_project_in_place(fake_td, tmp_pa
     assert target.read_bytes() == b"previous"
     assert target.with_name("show.1.toe").read_bytes() == b"previous-active"
     assert {path.name for path in tmp_path.iterdir()} == {"show.1.toe", "show.toe"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows restores with rename directly")
+@pytest.mark.parametrize("link_errno", [errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV])
+@pytest.mark.parametrize("competing_save", [False, True])
+def test_rollback_on_a_filesystem_without_hard_links(fake_td, tmp_path, monkeypatch, link_errno, competing_save):
+    from meshy_dcc_touchdesigner import operations
+
+    target = tmp_path / "show.toe"
+    increment = tmp_path / "show.1.toe"
+    target.write_bytes(b"previous")
+    increment.write_bytes(b"previous-active")
+    fake_td.project = _TouchDesignerProject(result=False)
+
+    def reject_hard_link(source, destination, *, follow_symlinks):
+        if competing_save and destination == increment:
+            increment.write_bytes(b"later instance")
+        raise OSError(link_errno, "hard links are unavailable")
+
+    monkeypatch.setattr(operations.os, "link", reject_hard_link)
+    with pytest.raises(operations.TouchDesignerOperationError, match="did not save") as caught:
+        operations.save_project(str(target), overwrite=True)
+
+    assert target.read_bytes() == b"previous"
+    if competing_save:
+        assert increment.read_bytes() == b"later instance"
+        (backup,) = tmp_path.glob("*.meshy-dcc-save")
+        assert backup.read_bytes() == b"previous-active"
+        assert str(backup) in str(caught.value)
+    else:
+        assert increment.read_bytes() == b"previous-active"
+        assert set(tmp_path.iterdir()) == {target, increment}
 
 
 def test_an_overwrite_with_mismatched_hashes_restores_both_files(fake_td, tmp_path):
