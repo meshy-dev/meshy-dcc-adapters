@@ -16,6 +16,7 @@ func _run() -> void:
 	await get_tree().process_frame
 	var commands = Commands.new(self)
 	_global_script_nodes(commands)
+	_scripted_scene_root(commands)
 	_scene_tree(commands)
 	_inherited_scene_order(commands)
 	_packed_arrays(commands)
@@ -64,6 +65,22 @@ func _global_script_nodes(commands) -> void:
 			"%s failed for a tool script with an optional constructor argument" % method)
 		if Engine.has_meta("tool_node_initialized"):
 			Engine.remove_meta("tool_node_initialized")
+
+
+func _scripted_scene_root(commands) -> void:
+	var path := "res://scripted_root.tscn"
+	var result: Dictionary = commands.execute("capability.create_scene", {
+		"path": path, "root_type": "ExampleNode", "root_name": "ScriptedRoot", "open": false,
+	})
+	_expect(result.get("created") == true and result.get("root_type") == "ExampleNode",
+		"create_scene failed for a global class root: %s" % [result])
+	var snapshot: Dictionary = commands.execute("capability.get_scene_tree", {"scene_path": path})
+	var root: Dictionary = snapshot.get("root", {})
+	_expect(root.get("type") == "Node3D" and root.get("name") == "ScriptedRoot"
+		and root.get("script") == "res://custom_node.gd",
+		"saved scene did not preserve the scripted root: %s" % [snapshot])
+	_expect(not Engine.has_meta("gameplay_node_initialized"),
+		"create_scene ran the gameplay script's constructor in the editor")
 
 
 func _scene_tree(commands) -> void:

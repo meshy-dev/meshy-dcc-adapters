@@ -210,7 +210,7 @@ func _get_scene_tree(params: Dictionary) -> Dictionary:
 	return {"scene_path": root.scene_file_path, "root": _node_snapshot(root, 0, 16)}
 
 
-# Inspect the serialized nodes so @tool constructors do not run during a read.
+# Inspect serialized nodes without invoking scene node constructors.
 func _collect_saved_scene_nodes(
 	packed: PackedScene, prefix: String, nodes: Dictionary, ancestors: Array[PackedScene],
 	root_index := -1
@@ -273,10 +273,9 @@ func _create_scene(params: Dictionary) -> Dictionary:
 	if FileAccess.file_exists(checked.path) and not bool(params.get("overwrite", false)):
 		return _error("Scene already exists; set overwrite=true to replace it")
 	var type_name := str(params.get("root_type", "Node2D"))
-	var root = ClassDB.instantiate(type_name)
-	if not root is Node:
-		if root != null: root.free()
-		return _error("Root type is not a Node: %s" % type_name)
+	var root := instantiate_node_type(type_name)
+	if root == null:
+		return _error("Unable to create a scene root of type: %s" % type_name)
 	root.name = str(params.get("root_name", "Root"))
 	var packed := PackedScene.new()
 	var pack_error := packed.pack(root)

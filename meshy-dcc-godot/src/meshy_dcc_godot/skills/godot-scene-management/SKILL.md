@@ -19,4 +19,8 @@ metadata:
 
 Use these editor-integrated tools after opening the target Godot project. Paths must remain under `res://`.
 
-Omit `scene_path` to inspect the edited scene, including unsaved changes. Pass a project `.tscn` or `.scn` path to inspect its saved contents without opening it. Node paths in a saved scene snapshot are relative to its root. Godot loads the scene's dependencies as it would when opening the scene in the editor. Loading can run static initializers in dependency `@tool` scripts.
+Omit `scene_path` to inspect the edited scene, including unsaved changes. Pass a project `.tscn` or `.scn` path to inspect its saved contents without opening it. Node paths in a saved scene snapshot are relative to its root.
+
+Godot reads serialized scene nodes without instantiating them. Node `_init()`, `_enter_tree()`, `_ready()`, and exported property setters do not run. Each saved-scene read bypasses the resource cache. Godot reruns `_static_init()` in loaded `@tool` scripts and instantiates inline and external `@tool` resources, including `.tres` files. Resource `_init()` and setters for serialized properties run on every read.
+
+When creating a scene, `root_type` accepts built-in Node classes and project GDScript classes registered with `class_name`.
