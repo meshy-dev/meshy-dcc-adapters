@@ -2,11 +2,11 @@
 name: meshy-sketchup
 description: >-
   Domain skill — Bring a Meshy model into the open SketchUp model: import a
-  local GLB or USDZ with SketchUp's own importer (no summary dialog), place it
+  local GLB or text USDZ with SketchUp's own importer (no summary dialog), place it
   when the importer only made a component definition, optionally bind PBR
   texture files on SketchUp 2025+, then read back the imported groups and
   components, their size, face and edge counts, and every material with its
-  PBR channels. OBJ and FBX are refused with the GLB/USDZ route.
+  PBR channels. GLB is recommended for binary USDZ, OBJ, and FBX.
 license: MIT
 compatibility: "SketchUp 2021+ (PBR on 2025+); external sidecar Python 3.9+; meshy-dcc-core 0.2.x"
 allowed-tools: Python
@@ -25,7 +25,8 @@ metadata:
 
 # Meshy models in SketchUp
 
-1. Download the model from Meshy as **GLB** (or USDZ). SketchUp has no
+1. Download the model from Meshy as **GLB** (recommended) or text USDZ. For
+   binary USDZ, download GLB and import it instead. SketchUp has no
    built-in OBJ or FBX importer, so those are refused with that route; a
    `.gltf` with side files is refused too, because SketchUp reads glTF only
    as one `.glb`.
@@ -38,11 +39,8 @@ metadata:
    checks the file first: an absolute local path, a real `.glb`/`.usdz` after
    links, GLB buffers and images either embedded or inside the model's own
    folder, USDZ entries without absolute or `..` paths and none stored as a
-   link, and asset paths in the USDZ's text layers (`.usda`, and `.usd` with a
-   text header, also in nested packages) that stay inside the archive. Binary
-   crate layers (`.usdc`, or `.usd` with a crate header) are not parsed, so
-   their asset paths are not checked. The model file is only read; nothing in
-   it is run.
+   link, and asset paths in USDZ text layers that stay inside the archive.
+   These checks also apply to nested USDZ packages.
 3. When the import leaves the model only as a component definition, one
    instance of it is placed at the origin (`placed_definitions`); pass
    `"place": false` to leave it unplaced (`unplaced_definitions`). Unplaced,
@@ -70,6 +68,6 @@ metadata:
    - `complete`: faces were found and the walk was not cut short.
 6. Save with `sketchup_session__save_model` once the result looks right.
 
-What SketchUp's importer keeps from a GLB or USDZ material differs by version;
+What SketchUp's importer keeps from a GLB or text USDZ material differs by version;
 `inspect_model` shows what actually arrived, and `pbr_textures` fills in what
 did not.

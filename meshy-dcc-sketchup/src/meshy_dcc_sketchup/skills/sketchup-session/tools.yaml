@@ -89,6 +89,7 @@ tools:
       Import an existing model file with host-supported importer options. The
       import summary dialog stays off: show_summary is always false, because
       the dialog would block SketchUp until someone closes it.
+      USDZ import supports text layers. For binary USDZ, download GLB (recommended) and import it instead.
     source_file: scripts/import_model.py
     input_schema:
       type: object

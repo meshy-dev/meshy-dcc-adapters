@@ -81,7 +81,7 @@
         "version": "27.0.300",
         "platform": "macos-arm64",
         "ruby_version": "3.4.9",
-        "evidence": "Installed the extension, launched the sidecar, probed the API, and imported and inspected GLB and USDZ geometry and PBR materials in SketchUp."
+        "evidence": "Installed the extension, launched the sidecar, probed the API, and imported and inspected GLB and text USDZ geometry and materials in SketchUp."
       }
     }
   ],
@@ -217,7 +217,7 @@
       ],
       "required": false,
       "role": "mutation",
-      "note": "SketchUp 2021.1+. Imports the Meshy model as a component definition without the interactive placement tool; without it, or without an importer for the format, meshy.import_model falls back to Model#import."
+      "note": "SketchUp 2021.1+. Imports GLB and text USDZ as component definitions. For binary USDZ, download GLB (recommended) and import it instead. Where a definition importer is unavailable, meshy.import_model falls back to Model#import."
     },
     {
       "owner": "Sketchup::Model",
