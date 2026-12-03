@@ -243,7 +243,7 @@ tools:
     tags: [touchdesigner, top, capture, artifact]
 
   - name: save_project
-    description: Save the current project to an explicit .toe path and return size and SHA-256 integrity metadata.
+    description: Save the current project to an explicit .toe path (TouchDesigner also writes name.1.toe and opens it); overwrite replaces both without a prompt on the host. Returns size and SHA-256 integrity metadata.
     source_file: scripts/save_project.py
     execution: sync
     job_strategy: monolithic
@@ -513,7 +513,7 @@ tools:
     tags: [touchdesigner, operator, layout, node-graph, edit]
 
   - name: get_dat_content
-    description: Read bounded Unicode text from one DAT and return size, shape, and SHA-256 metadata.
+    description: Read bounded Unicode text from one DAT and return size, shape, and SHA-256 metadata; for a Table DAT the SHA-256 covers every cell value.
     source_file: scripts/get_dat_content.py
     execution: sync
     job_strategy: monolithic

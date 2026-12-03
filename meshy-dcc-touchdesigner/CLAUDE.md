@@ -17,8 +17,11 @@ upstream and shares no names with one. Keep `LICENSE` and `NOTICE` intact.
   `~/.meshy-dcc/receipts/touchdesigner.json`, and exits 0. The user pastes
   `execute_dat.py` into one Execute DAT per project (Start and Exit on); the
   adapter starts when that project opens. `uninstall` removes the files, the
-  bootstrap log and empty folders, and never deletes a file the receipt does
-  not list. The receipt's `integration_root` decides where uninstall looks.
+  bootstrap log in its default place (`~/.meshy-dcc/logs`) and empty folders,
+  and never deletes a file the receipt does not list; a log moved with
+  `MESHY_DCC_TOUCHDESIGNER_BOOTSTRAP_ERROR_LOG` is kept and reported. The
+  receipt's `integration_root` decides where status, verify and uninstall
+  look.
 - `meshy-touchdesigner` imports local model files only (glTF In / FBX / USD
   COMP) and reads back geometry, MAT texture maps and TOP resolutions. Keep
   the glTF external-reference check and the USDZ entry check.

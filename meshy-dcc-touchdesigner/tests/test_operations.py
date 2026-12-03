@@ -644,3 +644,238 @@ def test_capture_top_requires_a_real_top_family(fake_td, tmp_path):
         capture_top(save_capable_dat.path, str(tmp_path / "must-not-exist.png"))
 
     assert not (tmp_path / "must-not-exist.png").exists()
+
+
+class _PatternTd(_Td):
+    """``td.op()`` as TouchDesigner implements it: a pattern returns the first operator it matches."""
+
+    def op(self, path: str):
+        import fnmatch
+
+        for candidate in sorted(self._operators):
+            operator = self._operators[candidate]
+            if not operator.destroyed and fnmatch.fnmatchcase(candidate, path):
+                return operator
+        return None
+
+
+@pytest.fixture
+def pattern_td(monkeypatch):
+    td = _PatternTd()
+    for name in ("noise1", "noise2"):
+        if f"/project1/{name}" not in td._operators:
+            top = _Top(name, f"/project1/{name}", "noiseTOP", "TOP")
+            td._operators[top.path] = top
+    monkeypatch.setitem(sys.modules, "td", td)
+    return td
+
+
+@pytest.mark.parametrize(
+    "pattern", ["/project1/noise*", "/project1/noise?", "/project1/noise[12]", "/project1/noise^2", "/project1/a b"]
+)
+def test_a_pattern_never_resolves_to_an_operator(pattern_td, pattern):
+    from meshy_dcc_touchdesigner.operations import (
+        TouchDesignerOperationError,
+        delete_operator,
+        get_operator_parameters,
+        set_operator_parameter,
+    )
+
+    for call in (
+        lambda: delete_operator(pattern),
+        lambda: get_operator_parameters(pattern),
+        lambda: set_operator_parameter(pattern, "gain", 2.0),
+    ):
+        with pytest.raises(TouchDesignerOperationError, match="pattern"):
+            call()
+    assert not any(operator.destroyed for operator in pattern_td._operators.values())
+    assert all(operator.par["gain"].val == 1.0 for operator in pattern_td._operators.values())
+
+
+def test_an_operator_the_host_matched_loosely_is_not_found(fake_td, monkeypatch):
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, delete_operator
+
+    noise = fake_td._operators["/project1/noise1"]
+    monkeypatch.setattr(fake_td, "op", lambda path: noise if path.casefold() == noise.path else None)
+
+    with pytest.raises(TouchDesignerOperationError, match="not found"):
+        delete_operator("/project1/NOISE1")
+    assert noise.destroyed is False
+
+
+def test_named_parameter_reads_obey_the_limit(fake_td):
+    from meshy_dcc_touchdesigner.operations import get_operator_parameters
+
+    noise = fake_td._operators["/project1/noise1"]
+    noise.par = _ParameterCollection([_Parameter(name, 1.0) for name in ("alpha", "beta", "gamma")])
+
+    named = get_operator_parameters(noise.path, names=["alpha", "gamma"], limit=1)
+    assert list(named["parameters"]) == ["alpha"]
+    assert named["truncated"] is True
+    assert named["missing"] == []
+
+    absent = get_operator_parameters(noise.path, names=["gamma", "zeta"], limit=1)
+    assert list(absent["parameters"]) == ["gamma"]
+    assert absent["truncated"] is False
+    assert absent["missing"] == ["zeta"]
+
+
+class _TableDat(_Dat):
+    """A Table DAT whose ``text`` drops tabs and newlines inside cells, as TouchDesigner's does."""
+
+    def __init__(self, name: str, path: str, cells):
+        super().__init__(name, path, "tableDAT")
+        self.cells = [list(row) for row in cells]
+
+    @property
+    def text(self):
+        return "".join(
+            "\t".join(cell.replace("\t", "").replace("\n", "").replace("\r", "") for cell in row) + "\r\n"
+            for row in self.cells
+        )
+
+    @text.setter
+    def text(self, value):
+        self.cells = [line.split("\t") for line in value.replace("\r\n", "\n").split("\n") if line]
+
+    @property
+    def numRows(self):
+        return len(self.cells)
+
+    @numRows.setter
+    def numRows(self, _value):
+        pass
+
+    @property
+    def numCols(self):
+        return max((len(row) for row in self.cells), default=0)
+
+    @numCols.setter
+    def numCols(self, _value):
+        pass
+
+    def rows(self):
+        width = self.numCols
+        return [[SimpleNamespace(val=value) for value in row + [""] * (width - len(row))] for row in self.cells]
+
+    def clear(self):
+        self.cells = []
+
+    def appendRow(self, values):
+        self.cells.append([str(value) for value in values])
+
+
+def test_a_table_hash_sees_a_newline_added_inside_a_cell(fake_td):
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, get_dat_content, set_dat_content
+
+    table = _TableDat("cities", "/project1/cities", [["NorthWest", "b"], ["c", "d"]])
+    fake_td._operators[table.path] = table
+    seen = get_dat_content(table.path)
+    assert seen["kind"] == "table"
+
+    table.cells[0][0] = "North\nWest"
+    assert table.text == seen["content"]
+    assert get_dat_content(table.path)["sha256"] != seen["sha256"]
+    with pytest.raises(TouchDesignerOperationError, match="changed"):
+        set_dat_content(table.path, "x\ty\r\n", expected_sha256=seen["sha256"])
+    assert table.cells[0][0] == "North\nWest"
+
+
+def test_a_failed_table_write_restores_every_cell(fake_td):
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, set_dat_content
+
+    class _NormalizingTable(_TableDat):
+        @_TableDat.text.setter
+        def text(self, value):
+            _TableDat.text.fset(self, "host-normalized\r\n" if value.startswith("requested") else value)
+
+    original = [["North\nWest", "tab\there"], ["c", "d"]]
+    table = _NormalizingTable("cities", "/project1/cities", original)
+    fake_td._operators[table.path] = table
+
+    with pytest.raises(TouchDesignerOperationError, match="restored"):
+        set_dat_content(table.path, "requested\r\n")
+    assert table.cells == original
+
+
+class _TouchDesignerProject(_Project):
+    """``project.save`` as TouchDesigner 2025 does it: ``show.toe`` plus ``show.1.toe``, which becomes
+    the open project; an existing ``show.1.toe`` opens a dialog that blocks the main thread."""
+
+    def __init__(self, *, increments: bool = True, result: bool = True):
+        self.increments = increments
+        self.result = result
+        self.saves = 0
+
+    def save(self, path: str) -> bool:
+        target = Path(path)
+        increment = target.with_name(f"{target.stem}.1{target.suffix}")
+        if self.increments and increment.exists():
+            raise AssertionError("TouchDesigner would block on an overwrite dialog here")
+        self.saves += 1
+        payload = f"project-{self.saves}".encode()
+        target.write_bytes(payload)
+        active = target
+        if self.increments:
+            increment.write_bytes(payload)
+            active = increment
+        self.name = active.name
+        self.folder = str(active.parent)
+        return self.result
+
+
+def test_overwriting_a_saved_project_does_not_prompt_on_the_host(fake_td, tmp_path):
+    from meshy_dcc_touchdesigner.operations import save_project
+
+    fake_td.project = _TouchDesignerProject()
+    target = tmp_path / "show.toe"
+    first = save_project(str(target))
+    second = save_project(str(target), overwrite=True)
+
+    assert first["replaced"] == []
+    assert second["replaced"] == [str(target.resolve()), str(target.with_name("show.1.toe").resolve())]
+    assert target.read_bytes() == b"project-2"
+    assert second["active_project_path"] == str(target.with_name("show.1.toe").resolve())
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["show.1.toe", "show.toe"]
+
+
+def test_an_existing_incremented_copy_counts_as_an_existing_project(fake_td, tmp_path):
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, save_project
+
+    fake_td.project = _TouchDesignerProject()
+    (tmp_path / "show.1.toe").write_bytes(b"older")
+    with pytest.raises(TouchDesignerOperationError, match="already exists"):
+        save_project(str(tmp_path / "show.toe"))
+    assert fake_td.project.saves == 0
+    with pytest.raises(TouchDesignerOperationError, match="version number"):
+        save_project(str(tmp_path / "show.2.toe"), overwrite=True)
+
+
+def test_a_failed_overwrite_leaves_the_previous_project_in_place(fake_td, tmp_path):
+    from meshy_dcc_touchdesigner.operations import TouchDesignerOperationError, save_project
+
+    target = tmp_path / "show.toe"
+    target.write_bytes(b"previous")
+    target.with_name("show.1.toe").write_bytes(b"previous-active")
+    fake_td.project = _TouchDesignerProject(result=False)
+
+    with pytest.raises(TouchDesignerOperationError, match="did not save"):
+        save_project(str(target), overwrite=True)
+    assert target.read_bytes() == b"previous"
+    assert target.with_name("show.1.toe").read_bytes() == b"previous-active"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["show.1.toe", "show.toe"]
+
+
+def test_an_incremented_copy_the_host_did_not_rewrite_is_kept(fake_td, tmp_path):
+    from meshy_dcc_touchdesigner.operations import save_project
+
+    target = tmp_path / "show.toe"
+    target.write_bytes(b"previous")
+    target.with_name("show.1.toe").write_bytes(b"older-copy")
+    fake_td.project = _TouchDesignerProject(increments=False)
+
+    artifact = save_project(str(target), overwrite=True)
+    assert target.read_bytes() == b"project-1"
+    assert target.with_name("show.1.toe").read_bytes() == b"older-copy"
+    assert artifact["active_project_path"] == str(target.resolve())
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["show.1.toe", "show.toe"]

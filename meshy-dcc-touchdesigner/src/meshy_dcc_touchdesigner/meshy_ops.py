@@ -26,7 +26,12 @@ import zipfile
 from pathlib import Path
 from typing import Any, Optional
 
-from meshy_dcc_touchdesigner.operations import _bounded_text, operator_summary
+from meshy_dcc_touchdesigner.operations import (
+    _bounded_text,
+    exact_operator_path,
+    lookup_exact_operator,
+    operator_summary,
+)
 
 IMPORTERS = {
     ".glb": ("glb", "gltfinCOMP"),
@@ -66,6 +71,29 @@ def _td() -> Any:
 # ── the model file ────────────────────────────────────────────────────────────
 
 
+def _remote_drive(path: str) -> bool:
+    """On Windows, whether ``path``'s drive letter is mapped to a network share (no file is opened)."""
+    match = re.match(r"^([A-Za-z]:)[\\/]", path)
+    if os.name != "nt" or match is None:
+        return False
+    import ctypes
+
+    drive_remote = 4
+    return ctypes.windll.kernel32.GetDriveTypeW(match.group(1) + "\\") == drive_remote
+
+
+def _network_path(path: str) -> bool:
+    """UNC (``\\\\server\\share``, ``//server/share``, ``\\\\?\\UNC\\``), device paths, or a mapped network drive."""
+    text = os.path.expanduser(path.strip())
+    # The extended form of a local drive path (\\?\C:\...) is still local.
+    extended = re.match(r"^[\\/]{2}[?.][\\/]([A-Za-z]:[\\/].*)$", text, re.DOTALL)
+    if extended:
+        text = extended.group(1)
+    if text[:2] in ("\\\\", "//", "\\/", "/\\"):
+        return True
+    return _remote_drive(text)
+
+
 def _model_file(path: Any) -> Path:
     if not isinstance(path, str) or not path.strip():
         raise MeshyModelError("invalid_path", "path must be the absolute path of a local model file")
@@ -75,12 +103,21 @@ def _model_file(path: Any) -> Path:
             "path must be a local file, not a URL",
             ["Download the model from Meshy first, then pass the downloaded file's absolute path."],
         )
+    # Before any file system access: opening a network path can authenticate to the remote host.
+    if _network_path(path):
+        raise MeshyModelError(
+            "network_path",
+            f"path must be on a local drive, not a network share: {path}",
+            ["Copy the model to a local folder first, then pass that file's absolute path."],
+        )
     given = Path(path).expanduser()
     if not given.is_absolute():
         raise MeshyModelError("invalid_path", f"path must be absolute: {path}")
     if not given.is_file():
         raise MeshyModelError("file_not_found", f"no model file at {given}")
     real = Path(os.path.realpath(given))
+    if _network_path(str(real)):
+        raise MeshyModelError("network_path", f"{given} leads to a network share: {real}")
     for candidate in (given, real):
         if candidate.suffix.lower() not in IMPORTERS:
             raise MeshyModelError(
@@ -188,11 +225,12 @@ def _default_name(model: Path) -> str:
 def _operator(path: Any, *, code: str = "operator_not_found") -> Any:
     if not isinstance(path, str):
         raise MeshyModelError("invalid_path", "an operator path must be an absolute TouchDesigner path")
-    exact = path.strip()
-    parts = exact.split("/")[1:]
-    if not exact.startswith("/") or len(exact) > 1_024 or "\x00" in exact or any(p in {"", ".", ".."} for p in parts):
-        raise MeshyModelError("invalid_path", f"not an absolute TouchDesigner path: {path!r}")
-    operator = _td().op(exact)
+    exact = exact_operator_path(path)
+    if exact is None or exact == "/":
+        raise MeshyModelError(
+            "invalid_path", f"not one absolute TouchDesigner path without pattern characters: {path!r}"
+        )
+    operator = lookup_exact_operator(exact)
     if operator is None:
         raise MeshyModelError(code, f"no operator at {exact}")
     return operator

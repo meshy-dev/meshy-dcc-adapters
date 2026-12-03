@@ -93,7 +93,11 @@ def _build(builder, tmp_path, monkeypatch, platform="macos-arm64", **fake):
     calls: list = []
     monkeypatch.setattr(builder.subprocess, "run", _fake_uv(calls, **fake))
     wheel = tmp_path / "meshy_dcc_core-0.2.4-cp38-abi3-macosx_11_0_arm64.whl"
-    wheel.write_bytes(b"wheel")
+    with zipfile.ZipFile(wheel, "w") as bundle:
+        native = zipfile.ZipInfo(f"meshy_dcc_core/{fake.get('native', '_core.abi3.so')}")
+        native.external_attr = (stat.S_IFREG | 0o755) << 16
+        bundle.writestr(native, b"native")
+        bundle.writestr("meshy_dcc_core/__init__.py", b"")
     zip_path = builder.build(wheel, platform, tmp_path / "out", archive)
     return zip_path, calls
 
@@ -255,3 +259,27 @@ def test_the_python_download_has_a_timeout(builder, tmp_path, monkeypatch):
     assert archive.read_bytes() == b"payload"
     assert seen["url"].endswith(builder.PLATFORMS["macos-arm64"]["archive"])
     assert seen["timeout"] and seen["timeout"] > 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_modes_come_from_the_archive_not_the_build_machine(builder, tmp_path, monkeypatch):
+    """A Windows build machine cannot keep Unix execute bits on disk; the macOS zip must still carry them."""
+    write_zip = builder.write_zip
+
+    def on_a_filesystem_without_execute_bits(root, *args, **kwargs):
+        for path in root.rglob("*"):
+            if path.is_file():
+                path.chmod(0o644)
+        return write_zip(root, *args, **kwargs)
+
+    monkeypatch.setattr(builder, "write_zip", on_a_filesystem_without_execute_bits)
+    zip_path, _calls = _build(builder, tmp_path, monkeypatch)
+    with zipfile.ZipFile(zip_path) as bundle:
+        modes = {
+            info.filename: (info.create_system, stat.S_IMODE(info.external_attr >> 16)) for info in bundle.infolist()
+        }
+    assert modes["bin/meshy-dcc-touchdesigner"] == (3, 0o755)
+    assert modes["python/bin/python3.11"] == (3, 0o755)
+    assert modes["plugin/python/meshy_dcc_core/_core.abi3.so"] == (3, 0o755)
+    assert modes["python/lib/python3.11/os.py"] == (3, 0o644)
+    assert modes["plugin/python/meshy_dcc_touchdesigner/__init__.py"] == (3, 0o644)

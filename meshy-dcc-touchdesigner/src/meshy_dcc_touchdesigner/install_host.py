@@ -137,10 +137,13 @@ def resolve_dev_python(value: Optional[Path]) -> Optional[Path]:
         configured = Path(os.environ[ENV_DEV_PYTHON])
     if configured is None:
         return None
-    resolved = configured.expanduser().resolve()
-    if not resolved.is_file():
-        raise InstallFailure(EXIT_PREFLIGHT, "python", f"Python interpreter not found: {resolved}")
-    return resolved
+    # Absolute but not resolved: a virtual environment's python is often a symlink to the base
+    # interpreter, and following it would leave the environment (Python finds pyvenv.cfg next to
+    # the path it was started from).
+    python = Path(os.path.abspath(configured.expanduser()))
+    if not python.is_file():
+        raise InstallFailure(EXIT_PREFLIGHT, "python", f"Python interpreter not found: {python}")
+    return python
 
 
 def target_info(python: Path) -> dict[str, str]:

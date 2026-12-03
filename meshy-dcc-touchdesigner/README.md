@@ -66,7 +66,7 @@ format.
 | `save_project` | Save the current project to an explicit `.toe` path | File write |
 | `delete_operator` | Delete one explicitly addressed non-root operator | Destructive |
 
-All 19 tools have JSON input/output contracts and are dispatched on TouchDesigner's main thread. `capture_top` and `save_project` require an explicit absolute path and reject accidental overwrite unless `overwrite=true` is supplied. Deleting `/` is rejected. `set_dat_content` edits only Text and Table DATs, which limits that one tool and nothing else: see Security controls. No tool runs Python or evaluates an expression it is given.
+All 19 tools have JSON input/output contracts and are dispatched on TouchDesigner's main thread. `capture_top` and `save_project` require an explicit absolute path and reject accidental overwrite unless `overwrite=true` is supplied; `save_project` then replaces the `.toe` and the `.1.toe` copy TouchDesigner opens without a prompt on the host. Operator paths are exact; pattern characters are refused. Deleting `/` is rejected. `set_dat_content` edits only Text and Table DATs, which limits that one tool and nothing else: see Security controls. No tool runs Python or evaluates an expression it is given.
 
 ## Security controls
 

@@ -128,7 +128,20 @@ def build(core_wheel: Path, platform: str, output_dir: Path, archive: "Path | No
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
         with tarfile.open(python_archive(platform, archive, work)) as bundle:
+            # Modes come from the archive, not the build machine's file system (which on
+            # Windows cannot hold the Unix execute bits a macOS package needs).
+            executables = {
+                member.name.removeprefix("./")
+                for member in bundle.getmembers()
+                if member.isfile() and member.mode & stat.S_IXUSR
+            }
             bundle.extractall(work / "cpython", filter="data")
+        with zipfile.ZipFile(core_wheel) as wheel:
+            executables.update(
+                f"plugin/python/{info.filename}"
+                for info in wheel.infolist()
+                if (info.external_attr >> 16) & stat.S_IXUSR
+            )
         stage = work / "package"
         shutil.copytree(work / "cpython" / "python", stage / "python", ignore=EXCLUDED)
         payload = stage / "plugin" / "python"
@@ -161,13 +174,13 @@ def build(core_wheel: Path, platform: str, output_dir: Path, archive: "Path | No
         launcher = stage / spec["launcher"]
         launcher.parent.mkdir()
         launcher.write_bytes(spec["script"].encode("ascii"))
-        launcher.chmod(0o755)
+        executables.add(spec["launcher"])
         symlinks = [p for p in stage.rglob("*") if p.is_symlink()]
         if symlinks:
             raise SystemExit(f"the package cannot carry symlinks: {symlinks[:5]}")
         output_dir.mkdir(parents=True, exist_ok=True)
         zip_path = output_dir / f"{NAME}-{platform}.zip"
-        write_zip(stage, zip_path)
+        write_zip(stage, zip_path, executables)
     return zip_path
 
 
@@ -187,12 +200,19 @@ def strip_build_paths(site: Path) -> None:
         record.write_text("".join(x for x in lines if not x.startswith(drop)), encoding="utf-8")
 
 
-def write_zip(root: Path, archive: Path) -> None:
-    """Zip ``root`` with sorted entries, fixed timestamps and Unix modes."""
+def write_zip(root: Path, archive: Path, executables: "set[str]") -> None:
+    """Zip ``root`` with sorted entries, fixed timestamps and Unix modes.
+
+    A file is 0755 when its package path is in ``executables`` (CPython archive and core wheel
+    members with an execute bit, and the launcher) and 0644 otherwise, whatever the build
+    machine reports.
+    """
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as bundle:
         for path in sorted(p for p in root.rglob("*") if p.is_file()):
-            info = zipfile.ZipInfo(path.relative_to(root).as_posix(), (1980, 1, 1, 0, 0, 0))
-            mode = 0o755 if path.stat().st_mode & stat.S_IXUSR else 0o644
+            name = path.relative_to(root).as_posix()
+            info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+            mode = 0o755 if name in executables else 0o644
+            info.create_system = 3  # Unix, so extractors honour the mode bits
             info.external_attr = (stat.S_IFREG | mode) << 16
             info.compress_type = zipfile.ZIP_DEFLATED
             bundle.writestr(info, path.read_bytes())

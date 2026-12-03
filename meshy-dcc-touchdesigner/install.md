@@ -98,7 +98,10 @@ TouchDesigner to load the new version.
 ```
 
 (`meshy-dcc` runs this for you when it removes the adapter.) It deletes the
-three files above and the bootstrap log, then any of those folders left empty.
+three files above and the bootstrap log in `~/.meshy-dcc/logs`, then any of
+those folders left empty. A bootstrap log moved with
+`MESHY_DCC_TOUCHDESIGNER_BOOTSTRAP_ERROR_LOG` is not deleted; the report lists
+it under `kept`.
 A file it cannot prove it wrote stops the uninstall instead of being deleted.
 The Execute DAT lives in your projects, which the uninstaller does not edit:
 delete it from each project and save. Until you do, opening that project

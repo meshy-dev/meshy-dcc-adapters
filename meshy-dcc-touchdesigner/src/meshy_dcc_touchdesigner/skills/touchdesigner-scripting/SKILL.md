@@ -37,7 +37,14 @@ never access TouchDesigner operators from a background thread.
 ## Safety
 
 - `save_project` and `capture_top` reject existing files unless `overwrite` is
-  explicitly true.
+  explicitly true. TouchDesigner saves `show.toe` together with `show.1.toe`,
+  which becomes the open project; `overwrite` replaces both without a prompt
+  on the host, and a name ending in a version number (`show.2.toe`) is refused.
+- Operator paths are exact: `*`, `?`, `[`, `]`, `^` and spaces are refused,
+  never matched as a pattern.
+- For a Table DAT, `content` is tab-delimited text that drops tabs and newlines
+  inside cells; `sha256` covers every cell value, so pass it back as
+  `expected_sha256` to catch any edit.
 - `/` cannot be deleted.
 - Recursive graph, parameter, connector, JSON, and DAT results have explicit
   size/count limits.

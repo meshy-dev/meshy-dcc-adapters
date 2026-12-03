@@ -486,19 +486,25 @@ def test_install_to_another_root_waits_for_the_old_one_to_be_removed(
     assert not (home / ".meshy-dcc" / "touchdesigner").exists()
 
 
-def test_uninstall_removes_the_bootstrap_log_where_it_was_configured(
+def test_uninstall_removes_the_default_bootstrap_log_and_keeps_a_moved_one(
     home, payload, host, capsys, tmp_path, monkeypatch
 ):
-    log = tmp_path / "logs" / "td-bootstrap.jsonl"
-    monkeypatch.setenv("MESHY_DCC_TOUCHDESIGNER_BOOTSTRAP_ERROR_LOG", str(log))
+    monkeypatch.delenv("MESHY_DCC_TOUCHDESIGNER_BOOTSTRAP_ERROR_LOG", raising=False)
     assert _install(capsys, host)[0] == 0
-    log.parent.mkdir()
-    log.write_text('{"success": true}\n', encoding="utf-8")
+    default_log = home / ".meshy-dcc" / "logs" / "touchdesigner-bootstrap.jsonl"
+    default_log.parent.mkdir()
+    default_log.write_text('{"success": true}\n', encoding="utf-8")
+    moved_log = tmp_path / "logs" / "td-bootstrap.jsonl"
+    moved_log.parent.mkdir()
+    moved_log.write_text('{"success": true}\n', encoding="utf-8")
+    monkeypatch.setenv("MESHY_DCC_TOUCHDESIGNER_BOOTSTRAP_ERROR_LOG", str(moved_log))
 
-    assert _run(capsys, "uninstall", "--yes", "--json")[0] == 0
+    code, report = _run(capsys, "uninstall", "--yes", "--json")
+    assert code == 0
 
-    assert not log.exists() and not log.parent.exists()
     assert not (home / ".meshy-dcc").exists()
+    assert moved_log.read_text(encoding="utf-8") == '{"success": true}\n'
+    assert report["steps"][0]["kept"] == [{"path": str(moved_log), "why": report["steps"][0]["kept"][0]["why"]}]
 
 
 def test_the_bootstrap_also_reads_path_files_in_a_development_site_packages(home, tmp_path):

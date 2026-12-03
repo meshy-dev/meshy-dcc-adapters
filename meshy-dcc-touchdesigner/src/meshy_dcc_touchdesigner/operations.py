@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
+import secrets
 from pathlib import Path
 from typing import Any, Optional
 
@@ -22,6 +24,8 @@ MAX_TEXT_CHARS = 4_096
 _MUTABLE_DAT_TYPES = frozenset({"textdat", "tabledat"})
 _MUTABLE_FLAGS = frozenset({"bypass", "display", "lock", "render", "viewer"})
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_PATTERN_CHARACTERS = frozenset("*?[]^")
+_VERSIONED_STEM = re.compile(r"\.\d+$")
 _MISSING = object()
 
 
@@ -117,19 +121,42 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _resolve_operator(path: str) -> Any:
+def exact_operator_path(path: Any) -> Optional[str]:
+    """``path`` stripped, or None unless it is one absolute operator path without pattern characters.
+
+    ``td.op()`` treats ``*``, ``?``, ``[...]`` and space-separated lists as patterns and returns
+    the first match, so those are refused here rather than resolved to an operator nobody named.
+    """
     if not isinstance(path, str):
-        raise TouchDesignerOperationError("operator path must be an absolute TouchDesigner path")
+        return None
     exact_path = path.strip()
     path_parts = exact_path.split("/")[1:]
     if (
         not exact_path.startswith("/")
         or len(exact_path) > 1_024
         or "\x00" in exact_path
+        or any(character in _PATTERN_CHARACTERS or character.isspace() for character in exact_path)
         or (exact_path != "/" and any(part in {"", ".", ".."} for part in path_parts))
     ):
-        raise TouchDesignerOperationError("operator path must be an absolute TouchDesigner path")
+        return None
+    return exact_path
+
+
+def lookup_exact_operator(exact_path: str) -> Any:
+    """The operator at exactly ``exact_path`` (already checked by ``exact_operator_path``), or None."""
     operator = _td().op(exact_path)
+    if operator is None or str(getattr(operator, "path", "")) != exact_path:
+        return None
+    return operator
+
+
+def _resolve_operator(path: str) -> Any:
+    exact_path = exact_operator_path(path)
+    if exact_path is None:
+        raise TouchDesignerOperationError(
+            "operator path must be one absolute TouchDesigner path without pattern characters (* ? [ ] ^)"
+        )
+    operator = lookup_exact_operator(exact_path)
     if operator is None:
         raise TouchDesignerOperationError(f"operator not found: {path}")
     return operator
@@ -230,13 +257,18 @@ def get_operator_parameters(
         raise TouchDesignerOperationError(f"names must contain at most {MAX_PARAMETER_NAMES} parameter names")
     requested = {_require_name(name, "parameter") for name in names or []}
     parameters: dict[str, Any] = {}
+    found: set[str] = set()
     truncated = False
     for parameter in operator.pars():
         name = _bounded_text(parameter.name, max_chars=256)
         if requested and name not in requested:
             continue
-        if not requested and len(parameters) >= bounded_limit:
+        found.add(name)
+        if len(parameters) >= bounded_limit:
             truncated = True
+            if requested:
+                # Keep looking so a requested name past the limit is not reported as missing.
+                continue
             break
         try:
             value = parameter.eval()
@@ -248,7 +280,7 @@ def get_operator_parameters(
             "default": _json_value(getattr(parameter, "default", None)),
             "mode": _bounded_text(getattr(parameter, "mode", ""), max_chars=64),
         }
-    missing = sorted(requested.difference(parameters))
+    missing = sorted(requested.difference(found))
     return {
         "operator": operator_summary(operator),
         "parameter_count": len(parameters),
@@ -592,8 +624,15 @@ def disconnect_operator_input(path: str, *, input_index: int = 0) -> dict[str, A
     }
 
 
-def get_dat_content(path: str, *, max_bytes: int = MAX_DAT_BYTES) -> dict[str, Any]:
-    """Read one DAT through a bounded Unicode text contract."""
+def _table_cells(operator: Any) -> list[list[str]]:
+    rows = getattr(operator, "rows", None)
+    if not callable(rows):
+        raise TouchDesignerOperationError("Table DAT does not expose its cells")
+    return [[str(getattr(cell, "val", cell)) for cell in row] for row in rows()]
+
+
+def _dat_snapshot(path: str, *, max_bytes: int = MAX_DAT_BYTES) -> tuple[dict[str, Any], Optional[list[list[str]]]]:
+    """The bounded read plus, for a table, its cells: ``DAT.text`` drops tabs and newlines inside cells."""
     operator = _resolve_operator(path)
     byte_limit = _bounded_int(max_bytes, field="max_bytes", minimum=1, maximum=MAX_DAT_BYTES)
     is_text = bool(getattr(operator, "isText", False))
@@ -606,15 +645,41 @@ def get_dat_content(path: str, *, max_bytes: int = MAX_DAT_BYTES) -> dict[str, A
     encoded = content.encode("utf-8")
     if len(encoded) > byte_limit:
         raise TouchDesignerOperationError(f"DAT content exceeds max_bytes ({len(encoded)} > {byte_limit})")
-    return {
+    cells = _table_cells(operator) if is_table else None
+    if cells is None:
+        revision = encoded
+    else:
+        revision = json.dumps(cells, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(revision) > 2 * MAX_DAT_BYTES:
+            raise TouchDesignerOperationError("Table DAT cells exceed the readable size")
+    summary = {
         "operator": operator_summary(operator),
         "kind": "table" if is_table else "text",
         "content": content,
         "bytes": len(encoded),
-        "sha256": hashlib.sha256(encoded).hexdigest(),
+        "sha256": hashlib.sha256(revision).hexdigest(),
         "rows": int(getattr(operator, "numRows", 0)),
         "columns": int(getattr(operator, "numCols", 0)),
     }
+    return summary, cells
+
+
+def get_dat_content(path: str, *, max_bytes: int = MAX_DAT_BYTES) -> dict[str, Any]:
+    """Read one DAT through a bounded Unicode text contract.
+
+    For a Table DAT, ``content`` is TouchDesigner's tab-delimited text, which drops tabs and
+    newlines inside cells; ``sha256`` covers every cell value, so an edit inside a cell changes it.
+    """
+    return _dat_snapshot(path, max_bytes=max_bytes)[0]
+
+
+def _restore_dat(operator: Any, content: str, cells: Optional[list[list[str]]]) -> None:
+    if cells is None:
+        operator.text = content
+        return
+    operator.clear()
+    for row in cells:
+        operator.appendRow(row)
 
 
 def set_dat_content(path: str, content: str, *, expected_sha256: Optional[str] = None) -> dict[str, Any]:
@@ -630,7 +695,7 @@ def set_dat_content(path: str, content: str, *, expected_sha256: Optional[str] =
     encoded = content.encode("utf-8")
     if len(encoded) > MAX_DAT_BYTES:
         raise TouchDesignerOperationError(f"content exceeds the {MAX_DAT_BYTES}-byte limit")
-    before = get_dat_content(path)
+    before, before_cells = _dat_snapshot(path)
     if expected_sha256 is not None:
         if not isinstance(expected_sha256, str):
             raise TouchDesignerOperationError("expected_sha256 must be one SHA-256 hex digest")
@@ -646,7 +711,7 @@ def set_dat_content(path: str, content: str, *, expected_sha256: Optional[str] =
             raise TouchDesignerOperationError("DAT did not preserve the requested Unicode content")
     except Exception as exc:
         try:
-            operator.text = before["content"]
+            _restore_dat(operator, before["content"], before_cells)
             restored = get_dat_content(path)
             if restored["sha256"] != before["sha256"]:
                 raise TouchDesignerOperationError("DAT rollback readback did not match the previous content")
@@ -778,7 +843,33 @@ def delete_operator(path: str) -> dict[str, Any]:
     return {"deleted": summary, "verified_deleted": True}
 
 
+def _move_aside(paths: list[Path]) -> list[tuple[Path, Path]]:
+    moved: list[tuple[Path, Path]] = []
+    try:
+        for path in paths:
+            if path.exists():
+                backup = path.with_name(f".{path.name}.{secrets.token_hex(6)}.meshy-dcc-save")
+                os.replace(path, backup)
+                moved.append((path, backup))
+    except OSError as exc:
+        _put_back(moved)
+        raise TouchDesignerOperationError(f"could not move the existing project aside: {exc}") from exc
+    return moved
+
+
+def _put_back(moved: list[tuple[Path, Path]]) -> None:
+    for original, backup in reversed(moved):
+        os.replace(backup, original)
+
+
 def save_project(path: str, *, overwrite: bool = False) -> dict[str, Any]:
+    """Save the project to ``path`` without any prompt on the host.
+
+    ``project.save("show.toe")`` writes ``show.toe`` and ``show.1.toe`` and makes ``show.1.toe``
+    the open project. It replaces an existing ``show.toe`` silently, but when ``show.1.toe``
+    exists it opens a confirmation dialog that blocks the main thread until someone answers it.
+    With ``overwrite`` both files are moved aside first and put back if the save fails.
+    """
     if type(overwrite) is not bool:
         raise TouchDesignerOperationError("overwrite must be a boolean")
     if not isinstance(path, str):
@@ -789,14 +880,44 @@ def save_project(path: str, *, overwrite: bool = False) -> dict[str, Any]:
     output_path = requested_path.resolve()
     if output_path.suffix.lower() != ".toe":
         raise TouchDesignerOperationError("project path must use the .toe extension")
-    if output_path.exists() and not overwrite:
-        raise TouchDesignerOperationError(f"project already exists: {output_path}")
+    if _VERSIONED_STEM.search(output_path.stem):
+        raise TouchDesignerOperationError(
+            "project file name must not end in a version number such as .1.toe: TouchDesigner saves "
+            "name.N.toe as name.toe and name.N+1.toe"
+        )
+    increment_path = output_path.with_name(f"{output_path.stem}.1{output_path.suffix}")
+    existing = [candidate for candidate in (output_path, increment_path) if candidate.exists()]
+    if existing and not overwrite:
+        raise TouchDesignerOperationError(f"project already exists: {existing[0]}")
+    for candidate in existing:
+        if not candidate.is_file():
+            raise TouchDesignerOperationError(f"project path is not a file: {candidate}")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     project = _td().project
-    saved = bool(project.save(str(output_path)))
-    if not saved or not output_path.is_file():
-        raise TouchDesignerOperationError(f"TouchDesigner did not save the project: {output_path}")
-    output_hash = _sha256_file(output_path)
+    moved = _move_aside(existing)
+    try:
+        saved = bool(project.save(str(output_path)))
+        if not saved or not output_path.is_file():
+            raise TouchDesignerOperationError(f"TouchDesigner did not save the project: {output_path}")
+        output_hash = _sha256_file(output_path)
+    except Exception as exc:
+        try:
+            for original, _backup in moved:
+                original.unlink(missing_ok=True)
+            _put_back(moved)
+        except OSError as restore_exc:
+            raise TouchDesignerOperationError(
+                f"TouchDesigner did not save the project and the previous file could not be put back: {restore_exc}"
+            ) from exc
+        if isinstance(exc, TouchDesignerOperationError):
+            raise
+        raise TouchDesignerOperationError(f"TouchDesigner did not save the project: {output_path}") from exc
+    for original, backup in moved:
+        if original.exists():
+            backup.unlink(missing_ok=True)
+        else:
+            # TouchDesigner did not write this one (no incremental copy); keep the user's file.
+            os.replace(backup, original)
     active_path = output_path
     active_name = str(getattr(project, "name", "")).strip()
     active_folder = str(getattr(project, "folder", "")).strip()
@@ -812,6 +933,7 @@ def save_project(path: str, *, overwrite: bool = False) -> dict[str, Any]:
         "path": str(output_path),
         "active_project_path": str(active_path),
         "incremented": active_path != output_path,
+        "replaced": [str(original) for original, _backup in moved],
         "bytes": output_path.stat().st_size,
         "sha256": output_hash,
     }

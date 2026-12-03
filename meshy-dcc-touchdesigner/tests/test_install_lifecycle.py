@@ -600,3 +600,85 @@ def test_development_site_packages_is_the_pure_library_folder():
         install_host.subprocess.run = original
     assert "sysconfig.get_paths()['purelib']" in seen["code"]
     assert "getsitepackages" not in seen["code"]
+
+
+def test_uninstall_keeps_a_bootstrap_log_moved_outside_its_folder(tmp_path, monkeypatch, capsys):
+    from meshy_dcc_touchdesigner import cli
+
+    host = _configure_preflight(tmp_path, monkeypatch)
+    assert cli.main(["install", "--yes", "--json", "--dcc-path", str(host), "--python", sys.executable]) == 0
+    capsys.readouterr()
+    default_log = tmp_path / ".meshy-dcc" / "logs" / "touchdesigner-bootstrap.jsonl"
+    default_log.parent.mkdir(parents=True)
+    default_log.write_text('{"success": true}\n', encoding="utf-8")
+    shared_log = tmp_path / "shared" / "host.log"
+    shared_log.parent.mkdir()
+    shared_log.write_text("lines another tool wrote\n", encoding="utf-8")
+    monkeypatch.setenv("MESHY_DCC_TOUCHDESIGNER_BOOTSTRAP_ERROR_LOG", str(shared_log))
+
+    assert cli.main(["uninstall", "--yes", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert shared_log.read_text(encoding="utf-8") == "lines another tool wrote\n"
+    assert default_log.exists() is False
+    assert report["steps"][0]["kept"][0]["path"] == str(shared_log)
+
+
+def test_status_and_verify_follow_the_root_the_receipt_recorded(tmp_path, monkeypatch, capsys):
+    from meshy_dcc_touchdesigner import cli, install_lifecycle
+
+    host = _configure_preflight(tmp_path, monkeypatch)
+    custom_root = tmp_path / "custom-integration"
+    monkeypatch.setenv("MESHY_DCC_TOUCHDESIGNER_INTEGRATION_ROOT", str(custom_root))
+    assert cli.main(["install", "--yes", "--json", "--dcc-path", str(host), "--python", sys.executable]) == 0
+    capsys.readouterr()
+    monkeypatch.delenv("MESHY_DCC_TOUCHDESIGNER_INTEGRATION_ROOT")
+
+    assert cli.main(["status", "--json"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["installation_state"] == "current"
+
+    monkeypatch.setattr(install_lifecycle, "python_import_check", lambda python: {"success": True})
+    monkeypatch.setattr(install_lifecycle, "wait_for_touchdesigner_ready", lambda timeout: {"success": True})
+    assert cli.main(["verify", "--json", "--timeout", "0"]) == 0
+    verify = json.loads(capsys.readouterr().out)
+    assert verify["verify"]["artifact"]["success"] is True
+    assert verify["verify"]["directly_usable"] is True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a Windows venv copies python.exe instead of linking it")
+def test_a_development_install_stays_inside_a_symlinked_virtual_environment(tmp_path, monkeypatch, capsys):
+    from meshy_dcc_touchdesigner import cli, install_lifecycle
+
+    venv = tmp_path / "dev venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", "--symlinks", str(venv)], check=True)
+    python = venv / "bin" / "python"
+    assert python.is_symlink()
+    site_packages = subprocess.run(
+        [str(python), "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    for name, version in (("meshy_dcc_core", "0.2.4"), ("meshy_dcc_touchdesigner", ADAPTER_VERSION)):
+        dist = Path(site_packages) / f"{name}-{version}.dist-info"
+        dist.mkdir(parents=True)
+        (dist / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: {name.replace('_', '-')}\nVersion: {version}\n", encoding="utf-8"
+        )
+    host = tmp_path / "TouchDesigner.2025.30000" / "bin" / "TouchDesigner.exe"
+    host.parent.mkdir(parents=True)
+    host.write_bytes(b"")
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+
+    assert cli.main(["install", "--yes", "--json", "--dcc-path", str(host), "--python", str(python)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["python"] == str(python)
+    assert Path(report["site_packages"]).is_relative_to(venv.resolve())
+
+    checked = []
+    monkeypatch.setattr(
+        install_lifecycle, "python_import_check", lambda path: checked.append(path) or {"success": False}
+    )
+    cli.main(["verify", "--json", "--timeout", "0"])
+    capsys.readouterr()
+    assert checked == [python]

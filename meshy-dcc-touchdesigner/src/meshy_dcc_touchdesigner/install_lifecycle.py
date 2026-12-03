@@ -5,8 +5,8 @@ Execute DAT inside each project. The installer therefore writes two files,
 ``bootstrap.py`` (puts the package's ``plugin/python`` on ``sys.path`` and
 starts the adapter) and ``execute_dat.py`` (the callbacks to paste into one
 Execute DAT), plus a receipt. Nothing else on the machine is touched, and
-uninstall removes exactly those files, the bootstrap log and any folder they
-leave empty.
+uninstall removes exactly those files, the bootstrap log in its default place
+and any folder they leave empty. A bootstrap log moved elsewhere is left alone.
 
     ~/.meshy-dcc/touchdesigner/bootstrap.py      (MESHY_DCC_TOUCHDESIGNER_INTEGRATION_ROOT moves this folder)
     ~/.meshy-dcc/touchdesigner/execute_dat.py
@@ -31,6 +31,7 @@ from .__version__ import __version__
 from .bootstrap import (
     bootstrap_error_path,
     bootstrap_error_summary,
+    default_bootstrap_error_path,
     render_bootstrap,
     render_execute_dat,
 )
@@ -72,6 +73,11 @@ def integration_root() -> Path:
 
 def receipt_path() -> Path:
     return meshy_dcc_home() / "receipts" / "touchdesigner.json"
+
+
+def installed_root() -> Path:
+    """The folder the receipt recorded, even if MESHY_DCC_TOUCHDESIGNER_INTEGRATION_ROOT changed since."""
+    return recorded_root(load_receipt(receipt_path())) or integration_root()
 
 
 def execute_dat_step(execute_dat: str, bootstrap_path: Path) -> dict[str, Any]:
@@ -195,7 +201,7 @@ def _status_next_steps(state: str, root: Path) -> list[dict[str, Any]]:
 
 
 def status_report() -> dict[str, Any]:
-    root = integration_root()
+    root = installed_root()
     inspection = inspect_install(root, receipt_path())
     state = inspection["installation_state"]
     return {
@@ -216,8 +222,7 @@ def status_report() -> dict[str, Any]:
 
 def uninstall_report(dry_run: bool) -> dict[str, Any]:
     receipt = receipt_path()
-    # The folder the receipt recorded, even if MESHY_DCC_TOUCHDESIGNER_INTEGRATION_ROOT changed since.
-    root = recorded_root(load_receipt(receipt)) or integration_root()
+    root = installed_root()
     inspection = inspect_install(root, receipt)
     if dry_run:
         step = {
@@ -228,8 +233,19 @@ def uninstall_report(dry_run: bool) -> dict[str, Any]:
         status = "planned"
         state = inspection["installation_state"]
     else:
-        log = bootstrap_error_path()
+        # Only the log in the default place, inside the folder this installer owns. A log moved
+        # with MESHY_DCC_TOUCHDESIGNER_BOOTSTRAP_ERROR_LOG may be a file shared with other tools.
+        log = default_bootstrap_error_path()
         step = uninstall_artifacts(root, receipt, extra_files=[log])
+        custom_log = bootstrap_error_path()
+        if custom_log != log and custom_log.exists():
+            step["kept"] = [
+                {
+                    "path": str(custom_log),
+                    "why": "A bootstrap log outside ~/.meshy-dcc/logs is not removed; delete it yourself if "
+                    "nothing else writes to it.",
+                }
+            ]
         if step["changed"]:
             # skills/ is the folder meshy_dcc_core creates for local skills inside TouchDesigner; kept if used.
             prune_empty([root / "skills", root, receipt.parent, log.parent, meshy_dcc_home()])
@@ -314,7 +330,7 @@ def wait_for_touchdesigner_ready(timeout: float) -> dict[str, Any]:
 
 
 def verify_report(python_value: Optional[Path], timeout: float) -> dict[str, Any]:
-    root = integration_root()
+    root = installed_root()
     inspection = inspect_install(root, receipt_path())
     bootstrap = bootstrap_error_summary()
     result: dict[str, Any] = {
@@ -336,7 +352,7 @@ def verify_report(python_value: Optional[Path], timeout: float) -> dict[str, Any
         receipt = inspection["receipt"]
         if python_value is not None or receipt.get("mode") == "python":
             configured_python = python_value or Path(str(receipt.get("python", "")))
-            result["import"] = python_import_check(configured_python.expanduser().resolve())
+            result["import"] = python_import_check(Path(os.path.abspath(configured_python.expanduser())))
         else:
             result["import"] = payload_import_check(str(receipt.get("adapter_path", "")))
         if not result["import"].get("success"):

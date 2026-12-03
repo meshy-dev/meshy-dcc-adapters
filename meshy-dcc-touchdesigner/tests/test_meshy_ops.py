@@ -606,3 +606,68 @@ def test_the_skill_scripts_wrap_results_and_errors(fake_td, model, tmp_path):
     refused = _script("import_model").main(path=str(tmp_path / "model.obj"))
     assert refused["success"] is False
     assert refused["context"]["code"] in {"unsupported_format", "file_not_found"}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        r"\\server\share\model.glb",
+        "//server/share/model.glb",
+        r"\\?\UNC\server\share\model.glb",
+        r"\\.\pipe\model.glb",
+        r"/\server\share\model.glb",
+    ],
+)
+def test_a_network_path_is_refused_before_the_file_system_is_touched(fake_td, monkeypatch, value):
+    from meshy_dcc_touchdesigner import meshy_ops
+    from meshy_dcc_touchdesigner.meshy_ops import MeshyModelError, import_meshy_model
+
+    def touched(*_args, **_kwargs):
+        raise AssertionError("the file system was accessed")
+
+    monkeypatch.setattr(meshy_ops.Path, "is_file", touched)
+    monkeypatch.setattr(meshy_ops.os.path, "realpath", touched)
+    with pytest.raises(MeshyModelError) as raised:
+        import_meshy_model(value)
+    assert raised.value.code == "network_path"
+
+
+def test_a_drive_mapped_to_a_network_share_is_refused_on_windows(fake_td, monkeypatch):
+    import os
+    import types
+
+    from meshy_dcc_touchdesigner.meshy_ops import MeshyModelError, import_meshy_model
+
+    asked = []
+
+    def drive_type(root):
+        asked.append(root)
+        return 4 if root == "Z:\\" else 3  # DRIVE_REMOTE, DRIVE_FIXED
+
+    kernel32 = types.SimpleNamespace(GetDriveTypeW=drive_type)
+    monkeypatch.setitem(sys.modules, "ctypes", types.SimpleNamespace(windll=types.SimpleNamespace(kernel32=kernel32)))
+    outcome = None
+    with pytest.MonkeyPatch.context() as windows:
+        windows.setattr(os, "name", "nt")
+        try:
+            import_meshy_model("Z:\\models\\model.glb")
+        except Exception as exc:  # judged after os.name is restored
+            outcome = exc
+    assert isinstance(outcome, MeshyModelError), repr(outcome)
+    assert outcome.code == "network_path"
+    assert asked == ["Z:\\"]
+
+
+def test_an_operator_pattern_is_refused_rather_than_matched(fake_td, monkeypatch, model):
+    import fnmatch
+
+    from meshy_dcc_touchdesigner.meshy_ops import MeshyModelError, import_meshy_model, inspect_meshy_model
+
+    def pattern_op(path):
+        return next((fake_td._ops[name] for name in sorted(fake_td._ops) if fnmatch.fnmatchcase(name, path)), None)
+
+    monkeypatch.setattr(fake_td, "op", pattern_op)
+    for call in (lambda: inspect_meshy_model("/project1/exist*"), lambda: import_meshy_model(str(model), "/proj*")):
+        with pytest.raises(MeshyModelError) as raised:
+            call()
+        assert raised.value.code == "invalid_path"
