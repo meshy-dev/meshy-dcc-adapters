@@ -9,11 +9,8 @@ decides first which files may reach it:
   absolute path, a parent folder, another drive or a URL, and a contained name
   that is a link out of the folder counts as outside;
 * a USDZ archive may hold only relative entries without ``..`` and no entries
-  stored as links, and the asset paths in its text layers (``.usda``, and
-  ``.usd`` files whose header is not the binary crate one) must stay inside
-  the archive. Packages nested in the archive are checked the same way. Binary
-  crate layers (``.usdc``, or ``.usd`` with a crate header) cannot be read
-  without a USD runtime and are not checked;
+  stored as links, and asset paths in its text layers must stay inside the
+  archive. This also applies to nested packages. Only text USDZ is supported;
 * PBR texture files must be existing local images.
 
 Nothing here runs or evaluates anything inside a model file.
@@ -39,7 +36,8 @@ FORMAT_HINTS = {
     ".fbx": "SketchUp has no built-in FBX importer.",
     ".gltf": "SketchUp imports glTF only as a single binary .glb file.",
 }
-IMPORT_ROUTE = "Download the model from Meshy as GLB or USDZ and import that file."
+IMPORT_ROUTE = "Download the model from Meshy as GLB (recommended) or text USDZ and import it."
+_BINARY_USD_ROUTE = "Download GLB (recommended) and import it instead."
 TEXTURE_EXTENSIONS = (".bmp", ".jpg", ".jpeg", ".png", ".tif", ".tiff")
 PBR_TEXTURE_CHANNELS = ("basecolor", "metallic", "roughness", "normal", "ao")
 _GLB_MAGIC = b"glTF"
@@ -175,7 +173,7 @@ def _check_contained_reference(model: Path, folder: Path, key: str, uri: str) ->
 
 
 def check_usdz(path: Path) -> None:
-    """Refuse a USDZ whose entries, or the asset paths of its text layers, leave the archive."""
+    """Validate a text USDZ archive before import."""
     try:
         with zipfile.ZipFile(path) as archive:
             _check_usdz_archive(path, archive, "", 0)
@@ -194,15 +192,21 @@ def _check_usdz_archive(model: Path, archive: zipfile.ZipFile, prefix: str, dept
         if stat.S_ISLNK(info.external_attr >> 16):
             raise _external(model, f"an archive entry '{prefix}{name}' stored as a link")
     for info in infos:
+        if info.is_dir():
+            continue
         lower = info.filename.lower()
         shown = prefix + info.filename
+        with archive.open(info) as stream:
+            header = stream.read(len(_USD_CRATE_MAGIC))
+        if header == _USD_CRATE_MAGIC:
+            raise ToolInputError(
+                "unsupported_format",
+                f"Binary USDZ is not supported. {_BINARY_USD_ROUTE}",
+                [_BINARY_USD_ROUTE],
+            )
         if lower.endswith(".usdz"):
             _check_nested_usdz(model, archive, info, shown, depth)
-        elif lower.endswith((".usda", ".usd")):
-            with archive.open(info) as stream:
-                header = stream.read(len(_USD_CRATE_MAGIC))
-            if lower.endswith(".usd") and header == _USD_CRATE_MAGIC:
-                continue  # a binary crate layer under the .usd name, like .usdc
+        elif lower.endswith((".usda", ".usd")) or header.startswith(b"#usda"):
             if info.file_size > _MAX_USDA_LAYER_BYTES:
                 raise _unreadable(model, f"the layer {shown} is too large to check")
             text = archive.read(info).decode("utf-8", errors="replace")

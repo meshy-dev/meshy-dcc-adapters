@@ -500,6 +500,19 @@ class MeshyCommandsTest < Minitest::Test
     assert_equal '/textures/brass_metal.png', pbr['metallic_texture']
   end
 
+  def test_meshy_inspect_counts_faces_after_a_large_edge_collection
+    group = model.entities.add_group
+    edge = FakeEdge.new
+    210_000.times { group.entities << edge }
+    group.entities << FakeMeshFace.new
+
+    result = @commands.execute('meshy.inspect_model', 'entity_ids' => [group.persistent_id])
+
+    assert_equal 210_000, result['edge_count']
+    assert_equal 1, result['face_count']
+    assert result['complete']
+  end
+
   # --- PBR material read and write --------------------------------------
 
   def test_classic_host_material_summary_degrades_without_raising

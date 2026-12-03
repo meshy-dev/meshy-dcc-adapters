@@ -28,17 +28,14 @@ A value that cannot be a build line (``999``) is never folded into a year
 
 Evidence level
 --------------
-The matrix is honest about how weak its evidence is. SketchUp is a licensed
-desktop application that cannot be installed on a hosted CI runner, so no
-host-level end-to-end run exists. Every range carries
-``evidence_level: "contract"`` and the matrix records the bound in
-``evidence_bound``. Contract-green is not host-green, and this module never
-lets a caller infer otherwise.
+Product-year ranges carry contract evidence. Desktop verification applies only
+to the recorded platform and complete build string.
 """
 
 from __future__ import annotations
 
 import json
+import platform
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -131,6 +128,14 @@ def product_year(value: str) -> Optional[int]:
 
 def format_version(version: Version) -> str:
     return "%d.%d.%d" % version
+
+
+def current_host_platform() -> Optional[str]:
+    os_name = {"Darwin": "macos", "Windows": "windows"}.get(platform.system())
+    arch = {"arm64": "arm64", "aarch64": "arm64", "amd64": "x64", "x86_64": "x64"}.get(
+        platform.machine().lower()
+    )
+    return f"{os_name}-{arch}" if os_name and arch else None
 
 
 def load_matrix(path: Optional[str] = None) -> Dict[str, Any]:
@@ -259,13 +264,15 @@ def evidence_bound(matrix: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     return dict((matrix or load_matrix()).get("evidence_bound") or {})
 
 
-def classify_host(version: str, matrix: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def classify_host(
+    version: str, matrix: Optional[Dict[str, Any]] = None, platform: Optional[str] = None
+) -> Dict[str, Any]:
     """Classify a discovered SketchUp version against the matrix.
 
     The result is machine readable and is embedded verbatim in the doctor and
     verify reports, so callers can branch on ``status`` instead of parsing prose.
-    ``evidence_level`` is always present: a consumer that sees ``supported``
-    must also be able to see that the claim rests on contract evidence only.
+    ``host`` evidence requires a matching platform and complete build string.
+    A desktop record for another platform or build is included as ``reference``.
     """
     matrix = matrix or load_matrix()
     parsed = normalize_version(version)
@@ -304,7 +311,6 @@ def classify_host(version: str, matrix: Optional[Dict[str, Any]] = None) -> Dict
             continue
         if minimum <= parsed <= maximum:
             verdict["status"] = SUPPORTED
-            verdict["evidence_level"] = entry.get("evidence_level") or "contract"
             verdict["range"] = {
                 "id": entry.get("id"),
                 "min_version": entry.get("min_version"),
@@ -312,6 +318,16 @@ def classify_host(version: str, matrix: Optional[Dict[str, Any]] = None) -> Dict
                 "evidence": entry.get("evidence"),
                 "evidence_level": entry.get("evidence_level"),
             }
+            host_evidence = entry.get("host_evidence")
+            if host_evidence:
+                if platform and (platform, version) == (
+                    host_evidence.get("platform"),
+                    host_evidence.get("version"),
+                ):
+                    verdict["evidence_level"] = "host"
+                    verdict["host_evidence"] = host_evidence
+                else:
+                    verdict["reference"] = host_evidence
             return verdict
 
     minimums = [

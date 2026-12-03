@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import shutil
 import sys
 from pathlib import Path
@@ -51,7 +52,7 @@ def no_live_gateway(monkeypatch):
     def not_ready(**_kwargs):
         return {"success": False, "message": "no live SketchUp sidecar"}
 
-    monkeypatch.setattr(install, "wait_for_sidecar_ready", not_ready)
+    monkeypatch.setattr(install, "_wait_for_sketchup_ready", not_ready)
 
 
 def run(*argv):
@@ -393,11 +394,17 @@ def test_windows_discovery_finds_both_install_layouts(tmp_path, monkeypatch, rel
     host.parent.mkdir(parents=True)
     host.write_bytes(b"MZ" + b"\0" * 64)
     monkeypatch.setattr(install.sys, "platform", "win32")
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(platform, "machine", lambda: "AMD64")
     monkeypatch.setenv("ProgramFiles", str(program_files))
     monkeypatch.delenv("ProgramFiles(x86)", raising=False)
-    monkeypatch.setattr(install, "_probe_sketchup_host", lambda _host, _year: "26.0.429")
+    monkeypatch.setattr(install, "_windows_file_version", lambda _host: "26.0.429.1")
+    monkeypatch.setattr(install, "discover_plugin_dirs", lambda: [tmp_path / "SketchUp 2026"])
 
-    assert install._discover_host_for_version(2026) == host.resolve()
+    discovered, = install.discover_host_installations()
+    assert discovered["host_path"] == str(host.resolve())
+    assert discovered["native_version"] == "26.0.429.1"
+    assert discovered["platform"] == "windows-x64"
 
 
 def test_an_install_folder_resolves_to_the_nested_windows_executable(tmp_path, monkeypatch):

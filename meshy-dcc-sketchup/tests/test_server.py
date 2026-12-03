@@ -1,6 +1,7 @@
 import re
 from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -68,3 +69,22 @@ def test_readiness_monitor_stops_after_first_success(monkeypatch):
 
     assert instance._readiness_stop.waits == 2
     assert readiness == [True]
+
+
+def test_ready_sidecar_publishes_the_install_probe_identity(monkeypatch):
+    monkeypatch.setenv("MESHY_DCC_SKETCHUP_VERSION", "27.0.300")
+    metadata = {}
+    loaded = []
+    instance = SketchupMcpServer(host_pid=123)
+    instance._handle = SimpleNamespace(update_gateway_metadata=metadata.update)
+    monkeypatch.setattr(instance, "load_skill", loaded.append)
+
+    instance._set_bridge_readiness(True)
+
+    assert loaded == ["sketchup-session"]
+    assert metadata == {
+        "dispatch_status": "ready",
+        "dcc_pid": "123",
+        "dcc_version": "27.0.300",
+        "adapter_version": meshy_dcc_sketchup.__version__,
+    }

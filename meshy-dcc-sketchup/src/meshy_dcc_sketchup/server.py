@@ -91,6 +91,19 @@ class SketchupMcpServer(DccServerBase):
             self._host_driver.stop()
 
     def _set_bridge_readiness(self, ready: bool) -> None:
+        handle = self._handle
+        if ready:
+            # The install verifier probes this skill directly over MCP.
+            self.load_skill("sketchup-session")
+        if handle is not None:
+            handle.update_gateway_metadata(
+                {
+                    "dispatch_status": "ready" if ready else "booting",
+                    "dcc_pid": str(self._config.host_pid),
+                    "dcc_version": self._version_string(),
+                    "adapter_version": __version__,
+                }
+            )
         self._readiness.mark_dispatcher_ready(
             ready,
             host_execution_bridge_ready=ready,

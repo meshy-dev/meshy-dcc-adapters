@@ -362,7 +362,7 @@ class RuntimeTest < Minitest::Test
     end
   end
 
-  def test_a_request_that_arrived_before_its_deadline_is_served_not_dropped
+  def test_a_large_request_that_arrived_before_its_deadline_is_served
     Dir.mktmpdir do |directory|
       client = nil
       begin
@@ -371,7 +371,7 @@ class RuntimeTest < Minitest::Test
         poll_until { pending_states.length == 1 }
         # The frame is already in the socket, but SketchUp was busy past the
         # deadline (a long command on the main thread) before reading it.
-        client.write(health_request('f' * 32))
+        client.write(health_request('f' * 32).chomp + (' ' * 80_000) + "\n")
         sleep(0.05)
         pending_states.first.io_deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) - 0.1
 

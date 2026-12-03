@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "host": "sketchup",
-  "matrix_version": "2026-12-02",
+  "matrix_version": "2026-12-03",
   "version_axis": "product_year",
   "notes": "Single source of truth for SketchUp host support. Read by meshy_dcc_sketchup.compat (host-side Python) and embedded verbatim in doctor/verify reports. A product year outside `supported_ranges` is rejected with an explicit error code; it is never silently downgraded to 'probably fine'. `version_axis` is `product_year`: SketchUp reports either '2026.0' or '26.0.575', and both normalise to product year 2026 (see compat.normalize_version).",
   "evidence_bound": {
     "level": "contract",
-    "host_level": "none",
-    "reason": "The bridge is a Ruby extension loaded inside the licensed SketchUp desktop application. This release has not been run against a real SketchUp yet, so no host-level end-to-end evidence exists.",
+    "host_level": "specific_builds",
+    "reason": "Desktop verification applies only when the platform and complete build string match the recorded values. Other supported installations have contract evidence.",
     "what_contract_evidence_proves": "The Ruby command layer honours its contract: bounded command map, parameter validation, typed coercion, single undo operation per mutation, and post-write read-back. Verified against a stubbed SketchUp API, not a real host.",
     "what_contract_evidence_does_not_prove": "That the commands were executed by a real SketchUp process, or that the SketchUp Ruby API on a given product year behaves as the stubs do. Contract green is not host green."
   },
@@ -69,6 +69,20 @@
       "status": "supported",
       "evidence_level": "contract",
       "evidence": "Same contract suite; no host run. The stubbed API surface in tests/ruby is pinned to SketchUp 2026, so this is the year whose API shape the contract tests actually mirror. The PBR material API (Sketchup::Material metallic-roughness channels) is used when the probe finds it; the contract tests stub it."
+    },
+    {
+      "id": "2027",
+      "min_version": "2027.0",
+      "max_version": "2027.9999",
+      "status": "supported",
+      "evidence_level": "contract",
+      "evidence": "SketchUp 2027 support uses the same API contract. Desktop evidence applies only to the recorded platform and complete build string.",
+      "host_evidence": {
+        "version": "27.0.300",
+        "platform": "macos-arm64",
+        "ruby_version": "3.4.9",
+        "evidence": "Installed the extension, launched the sidecar, probed the API, and imported and inspected GLB and text USDZ geometry and materials in SketchUp."
+      }
     }
   ],
   "api_surface": [
@@ -203,7 +217,7 @@
       ],
       "required": false,
       "role": "mutation",
-      "note": "SketchUp 2021.1+. Imports the Meshy model as a component definition without the interactive placement tool; without it, or without an importer for the format, meshy.import_model falls back to Model#import."
+      "note": "SketchUp 2021.1+. Imports GLB and text USDZ as component definitions. For binary USDZ, download GLB (recommended) and import it instead. Where a definition importer is unavailable, meshy.import_model falls back to Model#import."
     },
     {
       "owner": "Sketchup::Model",

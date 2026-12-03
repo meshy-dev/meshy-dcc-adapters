@@ -3,6 +3,7 @@ import os
 import sys
 from importlib.resources import files
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -557,7 +558,7 @@ def test_verify_rejects_pythonpath_shadow_modules_after_install(tmp_path, monkey
     monkeypatch.setenv("PYTHONPATH", pythonpath)
     monkeypatch.setattr(
         install,
-        "wait_for_sidecar_ready",
+        "_wait_for_sketchup_ready",
         lambda **_kwargs: (_ for _ in ()).throw(
             AssertionError("shadowed imports must fail before live readiness")
         ),
@@ -737,7 +738,7 @@ def test_verify_requires_a_real_host_probe_and_emits_executable_recovery(tmp_pat
         probe.update(kwargs)
         return {"success": False, "message": "no live SketchUp sidecar"}
 
-    monkeypatch.setattr(install, "wait_for_sidecar_ready", unavailable)
+    monkeypatch.setattr(install, "_wait_for_sketchup_ready", unavailable)
 
     report, code, _ = install.run(["verify", "--plugins-dir", str(plugins_dir), "--json"])
 
@@ -745,11 +746,63 @@ def test_verify_requires_a_real_host_probe_and_emits_executable_recovery(tmp_pat
     assert report["status"] == "failed"
     assert report["verify"]["directly_usable"] is False
     assert report["verify"]["failure_stage"] == "readiness"
-    assert probe["dcc_type"] == "sketchup"
-    assert probe["probe_tool"] == "sketchup_session__get_status"
+    assert probe == {"instance_id": None, "timeout_secs": 0.0}
     assert report["next_steps"]
     assert all("command" in step or "file_edit" in step for step in report["next_steps"])
     INSTALL_SOP_VALIDATOR.validate(report)
+
+
+def test_live_probe_accepts_the_mcp_content_types(monkeypatch):
+    entry = {"instance_id": "instance", "dispatch_ready": True, "host": "127.0.0.1", "port": 9000}
+    query = Mock(return_value={"entries": [entry]})
+    monkeypatch.setattr(install, "query_runtime_state", query)
+    connection = Mock()
+    monkeypatch.setattr(install, "HTTPConnection", Mock(return_value=connection))
+    connection.getresponse.return_value.status = 200
+
+    def read_reply(_size):
+        request = json.loads(connection.request.call_args.kwargs["body"])
+        return json.dumps(
+            {"id": request["id"], "result": {"structuredContent": {"success": True}}}
+        ).encode()
+
+    connection.getresponse.return_value.read.side_effect = read_reply
+
+    report = install._wait_for_sketchup_ready(instance_id="instance", timeout_secs=5)
+
+    query.assert_called_once_with(dcc_type="sketchup", include_dead=False)
+    assert connection.request.call_args.args == ("POST", "/mcp")
+    assert connection.request.call_args.kwargs["headers"]["Accept"] == (
+        "application/json, text/event-stream"
+    )
+    assert json.loads(connection.request.call_args.kwargs["body"])["params"]["name"] == (
+        "sketchup_session__get_status"
+    )
+    assert report["probe"]["result"]["structuredContent"]["success"] is True
+    connection.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    ("entries", "status"),
+    [
+        ([{"instance_id": "waiting", "dispatch_ready": False}], "timeout"),
+        ([{"instance_id": "first"}, {"instance_id": "second"}], "ambiguous"),
+        (
+            [{"instance_id": "remote", "dispatch_ready": True, "host": "192.0.2.1", "port": 9000}],
+            "probe_failed",
+        ),
+    ],
+)
+def test_live_probe_requires_one_ready_runtime(monkeypatch, entries, status):
+    monkeypatch.setattr(install, "query_runtime_state", lambda **_kwargs: {"entries": entries})
+    connection = Mock()
+    monkeypatch.setattr(install, "HTTPConnection", connection)
+
+    report = install._wait_for_sketchup_ready(instance_id=None, timeout_secs=0)
+
+    assert report["success"] is False
+    assert report["status"] == status
+    connection.assert_not_called()
 
 
 def test_verify_reports_usable_only_after_the_live_probe_succeeds(tmp_path, monkeypatch):
@@ -768,7 +821,7 @@ def test_verify_reports_usable_only_after_the_live_probe_succeeds(tmp_path, monk
     )
     monkeypatch.setattr(
         install,
-        "wait_for_sidecar_ready",
+        "_wait_for_sketchup_ready",
         lambda **_kwargs: readiness_success(plugins_dir),
     )
 
@@ -797,7 +850,7 @@ def test_verify_rejects_a_foreign_2024_instance_for_the_2026_profile(tmp_path, m
     )
     monkeypatch.setattr(
         install,
-        "wait_for_sidecar_ready",
+        "_wait_for_sketchup_ready",
         lambda **_kwargs: readiness_success(
             plugins_dir,
             year=2024,
@@ -842,7 +895,7 @@ def test_verify_rejects_noncanonical_or_unbounded_readiness_versions(
     readiness["entry"]["version"] = version
     readiness["entry"]["metadata"]["dcc_version"] = version
     readiness["probe"]["result"]["structuredContent"]["context"]["sketchup_version"] = version
-    monkeypatch.setattr(install, "wait_for_sidecar_ready", lambda **_kwargs: readiness)
+    monkeypatch.setattr(install, "_wait_for_sketchup_ready", lambda **_kwargs: readiness)
 
     verification = install.verify_install(plugins_dir, Path(report["python"]), 0.0)
 
@@ -882,7 +935,7 @@ def test_verify_rejects_readiness_that_does_not_match_selected_identity(
         host_pid=entry_pid,
         instance_id=entry_instance,
     )
-    monkeypatch.setattr(install, "wait_for_sidecar_ready", lambda **_kwargs: readiness)
+    monkeypatch.setattr(install, "_wait_for_sketchup_ready", lambda **_kwargs: readiness)
 
     verification = install.verify_install(
         plugins_dir,
@@ -918,7 +971,7 @@ def test_verify_rejects_a_host_process_path_outside_the_receipt(tmp_path, monkey
     )
     monkeypatch.setattr(
         install,
-        "wait_for_sidecar_ready",
+        "_wait_for_sketchup_ready",
         lambda **_kwargs: readiness_success(plugins_dir),
     )
     monkeypatch.setattr(
@@ -950,7 +1003,7 @@ def test_verify_rejects_success_without_the_real_ruby_payload(tmp_path, monkeypa
     )
     readiness = readiness_success(plugins_dir)
     readiness["probe"]["result"].pop("structuredContent")
-    monkeypatch.setattr(install, "wait_for_sidecar_ready", lambda **_kwargs: readiness)
+    monkeypatch.setattr(install, "_wait_for_sketchup_ready", lambda **_kwargs: readiness)
 
     verification = install.verify_install(plugins_dir, Path(report["python"]), 0.0)
 
@@ -1251,7 +1304,7 @@ def test_verify_surfaces_the_latest_ruby_bootstrap_error(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(
         install,
-        "wait_for_sidecar_ready",
+        "_wait_for_sketchup_ready",
         lambda **_kwargs: (_ for _ in ()).throw(
             AssertionError("readiness must not hide bootstrap")
         ),
@@ -1296,7 +1349,7 @@ def test_verify_ignores_a_bootstrap_error_written_before_this_install(tmp_path, 
     asked = []
     monkeypatch.setattr(
         install,
-        "wait_for_sidecar_ready",
+        "_wait_for_sketchup_ready",
         lambda **kwargs: asked.append(kwargs) or {"success": False, "message": "not running"},
     )
 
@@ -1334,7 +1387,7 @@ def test_verify_reports_a_bootstrap_error_whose_time_cannot_be_read(tmp_path, mo
     )
     monkeypatch.setattr(
         install,
-        "wait_for_sidecar_ready",
+        "_wait_for_sketchup_ready",
         lambda **_kwargs: (_ for _ in ()).throw(
             AssertionError("readiness must not hide bootstrap")
         ),

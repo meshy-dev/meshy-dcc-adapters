@@ -1,9 +1,10 @@
 tools:
   - name: import_model
     description: >-
-      Import one local Meshy GLB or USDZ into the active SketchUp model without the summary dialog,
+      Import one local Meshy GLB or text USDZ into the active SketchUp model without the summary dialog,
       place a definition the importer left unplaced, optionally bind PBR texture files (SketchUp
       2025+ for metallic, roughness, normal, ao), and read back entities, faces, sizes and materials.
+      For binary USDZ, download GLB (recommended) and import it instead.
       Refuses OBJ, FBX, URLs, GLB files that refer to files outside their folder, and USDZ archives
       whose entries or text-layer asset paths leave the archive.
     source_file: scripts/import_model.py
@@ -15,7 +16,7 @@ tools:
           type: string
           minLength: 1
           maxLength: 32767
-          description: Absolute path of the downloaded .glb or .usdz file.
+          description: Absolute path of the downloaded GLB or text USDZ file.
         pbr_textures:
           type: object
           additionalProperties: false

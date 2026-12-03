@@ -22,4 +22,6 @@ metadata:
 
 Inspect before mutating. File paths must be absolute. Import/export support is
 determined by the active SketchUp edition and installed importers/exporters.
+USDZ import supports text layers. For binary USDZ, download GLB (recommended)
+and import it instead.
 Existing output files are rejected unless `overwrite` is explicit.

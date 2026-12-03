@@ -121,8 +121,11 @@ def test_import_passes_the_resolved_glb_and_pbr_textures_to_sketchup(tmp_path, b
     assert result["context"]["verification"]["verified"] is True
 
 
-def test_import_accepts_usdz_with_contained_entries(tmp_path, bridge):
-    model = usdz(tmp_path / "lamp.usdz", ["lamp.usdc", "textures/base.png"])
+@pytest.mark.parametrize("layer_name", ["lamp.usda", "lamp.usdc"])
+def test_import_accepts_text_usdz_with_contained_entries(tmp_path, bridge, layer_name):
+    model = usdz_layers(
+        tmp_path / "lamp.usdz", {layer_name: "#usda 1.0\n", "textures/base.png": b"png"}
+    )
 
     result = load_tool("import_model")(path=str(model))
 
@@ -139,7 +142,7 @@ def test_obj_fbx_and_gltf_are_refused_with_the_glb_usdz_route(tmp_path, bridge, 
 
     assert result["success"] is False
     assert result["error"] == "unsupported_format"
-    assert "GLB or USDZ" in result["message"]
+    assert "GLB (recommended) or text USDZ" in result["message"]
     assert bridge.calls == []
 
 
@@ -281,8 +284,8 @@ def test_usdz_text_layer_asset_paths_outside_the_archive_are_refused(tmp_path, b
     assert bridge.calls == []
 
 
-@pytest.mark.parametrize("name", ["scene.usd", "scene.USD", "geom/scene.Usda"])
-def test_text_layers_named_usd_are_checked_by_their_header(tmp_path, bridge, name):
+@pytest.mark.parametrize("name", ["scene.usd", "scene.USD", "geom/scene.Usda", "scene.usdc"])
+def test_usdz_text_layers_are_checked_by_their_header(tmp_path, bridge, name):
     layer = "#usda 1.0\n(\n    subLayers = [@/etc/hosts@]\n)\n"
     model = usdz_layers(tmp_path / "lamp.usdz", {name: layer})
 
@@ -291,13 +294,27 @@ def test_text_layers_named_usd_are_checked_by_their_header(tmp_path, bridge, nam
     assert (result["success"], result["error"]) == (False, "external_reference"), name
 
 
-def test_a_binary_crate_layer_named_usd_is_passed_unparsed(tmp_path, bridge):
-    # The crate bytes hold an outside path: read as text it would be refused,
-    # so this passes only because the crate header is recognised.
-    crate = b"PXR-USDC" + b"\0" * 16 + b"@/etc/hosts@" + b"\0" * 64
-    model = usdz_layers(tmp_path / "lamp.usdz", {"scene.usd": crate})
+@pytest.mark.parametrize("name", ["scene.usdc", "scene.usd", "scene.usda", "scene.bin"])
+@pytest.mark.parametrize("location", ["root", "secondary", "nested"])
+def test_usdz_binary_crate_is_refused_before_import(tmp_path, bridge, name, location):
+    crate = b"PXR-USDC" + b"\0" * 80
+    layers = {"lamp.usda": "#usda 1.0\n"}
+    if location == "root":
+        layers = {name: crate}
+    elif location == "secondary":
+        layers[name] = crate
+    else:
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, "w") as archive:
+            archive.writestr(name, crate)
+        layers["parts/inner.usdz"] = inner.getvalue()
+    model = usdz_layers(tmp_path / "lamp.usdz", layers)
 
-    assert load_tool("import_model")(path=str(model))["success"] is True
+    result = load_tool("import_model")(path=str(model))
+
+    assert (result["success"], result["error"]) == (False, "unsupported_format")
+    assert "Download GLB (recommended)" in result["message"]
+    assert bridge.calls == []
 
 
 def test_usdz_entries_stored_as_symbolic_links_are_refused(tmp_path, bridge):

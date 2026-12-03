@@ -16,8 +16,10 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import time
 import uuid
 from datetime import datetime, timezone
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 from urllib.parse import urlsplit
@@ -33,12 +35,12 @@ from meshy_dcc_core.deployment import (
     INSTALL_EXIT_VERIFY,
     inspect_install_root,
     load_install_sop_schema,
+    query_runtime_state,
     safe_remove_tree,
-    wait_for_sidecar_ready,
 )
 
 from .__version__ import __version__
-from .compat import SUPPORTED, classify_host, unsupported_reason
+from .compat import SUPPORTED, classify_host, current_host_platform, unsupported_reason
 
 # Used only when core's Install SOP schema document cannot be read.
 FALLBACK_REPORT_SCHEMA_VERSION = 1
@@ -2218,12 +2220,7 @@ def verify_install(
         return result
     result["bootstrap"] = {"success": True, "path": str(bootstrap_path)}
 
-    readiness = wait_for_sidecar_ready(
-        dcc_type="sketchup",
-        instance_id=instance_id,
-        timeout_secs=timeout,
-        probe_tool="sketchup_session__get_status",
-    )
+    readiness = _wait_for_sketchup_ready(instance_id=instance_id, timeout_secs=timeout)
     result["readiness"] = readiness
     if not readiness.get("success"):
         result.update(
@@ -2246,6 +2243,92 @@ def verify_install(
         return result
     result["directly_usable"] = True
     return result
+
+
+def _wait_for_sketchup_ready(*, instance_id: Optional[str], timeout_secs: float) -> dict[str, Any]:
+    # The Ruby bridge is behind a regular Python tool server. The core's
+    # sidecar wait only selects dedicated dispatch proxies.
+    deadline = time.monotonic() + timeout_secs
+    selector = {"dcc_type": "sketchup", "instance_id": instance_id, "host_rpc": None}
+    while True:
+        entries = query_runtime_state(dcc_type="sketchup", include_dead=False)["entries"]
+        if instance_id is not None:
+            entries = [entry for entry in entries if entry["instance_id"] == instance_id]
+        if len(entries) > 1:
+            return {
+                "success": False,
+                "ready": False,
+                "status": "ambiguous",
+                "selector": selector,
+                "entries": entries,
+                "message": "Select one SketchUp instance to verify.",
+            }
+        if entries and entries[0]["dispatch_ready"]:
+            entry = entries[0]
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {
+                "success": False,
+                "ready": False,
+                "status": "timeout",
+                "selector": selector,
+                "entries": entries,
+                "message": "Timed out waiting for SketchUp dispatch readiness.",
+            }
+        time.sleep(min(0.25, remaining))
+    readiness = {
+        "success": True,
+        "ready": True,
+        "status": "ready",
+        "selector": selector,
+        "entry": entry,
+        "entries": entries,
+    }
+    host, port = entry["host"], entry["port"]
+    # The package's MCP server requires both media types for tools/call.
+    payload = {
+        "jsonrpc": "2.0",
+        "id": uuid.uuid4().hex,
+        "method": "tools/call",
+        "params": {"name": "sketchup_session__get_status", "arguments": {}},
+    }
+    if host not in ("127.0.0.1", "::1"):
+        return {
+            **readiness,
+            "success": False,
+            "ready": False,
+            "status": "probe_failed",
+            "message": "SketchUp sidecar must be on loopback",
+        }
+    connection = HTTPConnection(host, port, timeout=3)
+    try:
+        connection.request(
+            "POST",
+            "/mcp",
+            body=json.dumps(payload),
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            },
+        )
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ValueError(f"HTTP {response.status}")
+        reply = json.loads(response.read(65_536))
+        if not isinstance(reply, dict) or reply.get("id") != payload["id"]:
+            raise ValueError("invalid JSON-RPC response")
+        return {**readiness, "probe": {"result": reply.get("result")}}
+    except (OSError, HTTPException, ValueError) as exc:
+        return {
+            **readiness,
+            "success": False,
+            "ready": False,
+            "status": "probe_failed",
+            "message": f"SketchUp MCP probe failed: {exc}",
+        }
+    finally:
+        connection.close()
 
 
 def _readiness_identity_failure(
@@ -2667,6 +2750,7 @@ def discover_host_installations() -> list[dict[str, Any]]:
             "profile_year": version or None,
             "host_path": str(host) if host is not None else None,
             "native_version": None,
+            "platform": current_host_platform() if host is not None else None,
         }
         if host is not None:
             try:
