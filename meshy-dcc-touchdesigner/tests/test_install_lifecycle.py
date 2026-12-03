@@ -616,6 +616,8 @@ def test_uninstall_keeps_a_bootstrap_log_moved_outside_its_folder(tmp_path, monk
     shared_log.write_text("lines another tool wrote\n", encoding="utf-8")
     monkeypatch.setenv("MESHY_DCC_TOUCHDESIGNER_BOOTSTRAP_ERROR_LOG", str(shared_log))
 
+    assert cli.main(["uninstall", "--dry-run", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["steps"][0]["kept"][0]["path"] == str(shared_log)
     assert cli.main(["uninstall", "--yes", "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert shared_log.read_text(encoding="utf-8") == "lines another tool wrote\n"

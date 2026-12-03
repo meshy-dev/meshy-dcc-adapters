@@ -83,7 +83,10 @@ def _remote_drive(path: str) -> bool:
 
 
 def _network_path(path: str) -> bool:
-    """UNC (``\\\\server\\share``, ``//server/share``, ``\\\\?\\UNC\\``), device paths, or a mapped network drive."""
+    """UNC (``\\\\server\\share``, ``//server/share``, ``\\\\?\\UNC\\``), device paths, or a mapped network drive.
+
+    Mapped drives are recognised on Windows only; a share mounted under a POSIX folder is not.
+    """
     text = os.path.expanduser(path.strip())
     # The extended form of a local drive path (\\?\C:\...) is still local.
     extended = re.match(r"^[\\/]{2}[?.][\\/]([A-Za-z]:[\\/].*)$", text, re.DOTALL)
@@ -92,6 +95,31 @@ def _network_path(path: str) -> bool:
     if text[:2] in ("\\\\", "//", "\\/", "/\\"):
         return True
     return _remote_drive(text)
+
+
+def _link_reaches_network(path: str) -> bool:
+    """Whether a link on the way to ``path`` points at a network path, read without opening any target.
+
+    ``os.readlink`` reads a link (or Windows junction) itself; ``is_file()`` and ``realpath()`` would
+    open what it points at, which for a UNC target already contacts the remote host.
+    """
+    pending = list(Path(path).parts)
+    current = Path(pending.pop(0)) if pending else Path(path)
+    hops = 0
+    while pending:
+        current = current / pending.pop(0)
+        try:
+            target = os.readlink(current)
+        except (OSError, ValueError):
+            continue
+        hops += 1
+        if hops > 40 or _network_path(target):
+            return True
+        target_path = Path(target) if Path(target).is_absolute() else current.parent / target
+        parts = list(target_path.parts)
+        current = Path(parts[0])
+        pending = parts[1:] + pending
+    return False
 
 
 def _model_file(path: Any) -> Path:
@@ -113,6 +141,12 @@ def _model_file(path: Any) -> Path:
     given = Path(path).expanduser()
     if not given.is_absolute():
         raise MeshyModelError("invalid_path", f"path must be absolute: {path}")
+    if _link_reaches_network(str(given)):
+        raise MeshyModelError(
+            "network_path",
+            f"{given} is a link to a network share",
+            ["Copy the model to a local folder first, then pass that file's absolute path."],
+        )
     if not given.is_file():
         raise MeshyModelError("file_not_found", f"no model file at {given}")
     real = Path(os.path.realpath(given))

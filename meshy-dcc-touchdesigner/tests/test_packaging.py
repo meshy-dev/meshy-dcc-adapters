@@ -51,6 +51,14 @@ def _python_archive(path: Path, *, windows: bool = False) -> str:
             info.mode = 0o755 if name.endswith(("python3.11", ".exe")) else 0o644
             bundle.addfile(info, io.BytesIO(data))
         if not windows:
+            library = tarfile.TarInfo("python/lib/libpython3.11.dylib")
+            library.size = 3
+            library.mode = 0o755
+            bundle.addfile(library, io.BytesIO(b"lib"))
+            link = tarfile.TarInfo("python/lib/libpython3.dylib")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "libpython3.11.dylib"
+            bundle.addfile(link)
             alias = tarfile.TarInfo("python/bin/python3")
             alias.type = tarfile.SYMTYPE
             alias.linkname = "python3.11"
@@ -280,6 +288,7 @@ def test_modes_come_from_the_archive_not_the_build_machine(builder, tmp_path, mo
         }
     assert modes["bin/meshy-dcc-touchdesigner"] == (3, 0o755)
     assert modes["python/bin/python3.11"] == (3, 0o755)
+    assert modes["python/lib/libpython3.dylib"] == (3, 0o755)  # a link, copied as its executable target
     assert modes["plugin/python/meshy_dcc_core/_core.abi3.so"] == (3, 0o755)
     assert modes["python/lib/python3.11/os.py"] == (3, 0o644)
     assert modes["plugin/python/meshy_dcc_touchdesigner/__init__.py"] == (3, 0o644)

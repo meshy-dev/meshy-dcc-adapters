@@ -224,6 +224,19 @@ def uninstall_report(dry_run: bool) -> dict[str, Any]:
     receipt = receipt_path()
     root = installed_root()
     inspection = inspect_install(root, receipt)
+    # Only the log in the default place, inside the folder this installer owns. A log moved
+    # with MESHY_DCC_TOUCHDESIGNER_BOOTSTRAP_ERROR_LOG may be a file shared with other tools.
+    log = default_bootstrap_error_path()
+    custom_log = bootstrap_error_path()
+    kept = []
+    if custom_log != log and custom_log.exists():
+        kept.append(
+            {
+                "path": str(custom_log),
+                "why": "A bootstrap log outside ~/.meshy-dcc/logs is not removed; delete it yourself if "
+                "nothing else writes to it.",
+            }
+        )
     if dry_run:
         step = {
             "id": "remove-bootstrap",
@@ -233,24 +246,14 @@ def uninstall_report(dry_run: bool) -> dict[str, Any]:
         status = "planned"
         state = inspection["installation_state"]
     else:
-        # Only the log in the default place, inside the folder this installer owns. A log moved
-        # with MESHY_DCC_TOUCHDESIGNER_BOOTSTRAP_ERROR_LOG may be a file shared with other tools.
-        log = default_bootstrap_error_path()
         step = uninstall_artifacts(root, receipt, extra_files=[log])
-        custom_log = bootstrap_error_path()
-        if custom_log != log and custom_log.exists():
-            step["kept"] = [
-                {
-                    "path": str(custom_log),
-                    "why": "A bootstrap log outside ~/.meshy-dcc/logs is not removed; delete it yourself if "
-                    "nothing else writes to it.",
-                }
-            ]
         if step["changed"]:
             # skills/ is the folder meshy_dcc_core creates for local skills inside TouchDesigner; kept if used.
             prune_empty([root / "skills", root, receipt.parent, log.parent, meshy_dcc_home()])
         status = "ok"
         state = "fresh"
+    if kept:
+        step["kept"] = kept
     next_steps = []
     if step["changed"]:
         next_steps.append(

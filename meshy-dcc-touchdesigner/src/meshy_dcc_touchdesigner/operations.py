@@ -647,17 +647,21 @@ def _dat_snapshot(path: str, *, max_bytes: int = MAX_DAT_BYTES) -> tuple[dict[st
         raise TouchDesignerOperationError(f"DAT content exceeds max_bytes ({len(encoded)} > {byte_limit})")
     cells = _table_cells(operator) if is_table else None
     if cells is None:
-        revision = encoded
+        digest = hashlib.sha256(encoded)
     else:
-        revision = json.dumps(cells, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if len(revision) > 2 * MAX_DAT_BYTES:
-            raise TouchDesignerOperationError("Table DAT cells exceed the readable size")
+        # Every cell, length-prefixed, so a tab or newline inside a cell changes the hash.
+        digest = hashlib.sha256(b"table\0")
+        for row in cells:
+            digest.update(len(row).to_bytes(8, "big"))
+            for cell in row:
+                value = cell.encode("utf-8")
+                digest.update(len(value).to_bytes(8, "big") + value)
     summary = {
         "operator": operator_summary(operator),
         "kind": "table" if is_table else "text",
         "content": content,
         "bytes": len(encoded),
-        "sha256": hashlib.sha256(revision).hexdigest(),
+        "sha256": digest.hexdigest(),
         "rows": int(getattr(operator, "numRows", 0)),
         "columns": int(getattr(operator, "numCols", 0)),
     }
@@ -912,12 +916,20 @@ def save_project(path: str, *, overwrite: bool = False) -> dict[str, Any]:
         if isinstance(exc, TouchDesignerOperationError):
             raise
         raise TouchDesignerOperationError(f"TouchDesigner did not save the project: {output_path}") from exc
-    for original, backup in moved:
-        if original.exists():
-            backup.unlink(missing_ok=True)
-        else:
-            # TouchDesigner did not write this one (no incremental copy); keep the user's file.
-            os.replace(backup, original)
+    replaced: list[str] = []
+    try:
+        for original, backup in moved:
+            if original.exists():
+                backup.unlink(missing_ok=True)
+                replaced.append(str(original))
+            else:
+                # TouchDesigner did not write this one (no incremental copy); keep the user's file.
+                os.replace(backup, original)
+    except OSError as exc:
+        left = [str(backup) for _original, backup in moved if backup.exists()]
+        raise TouchDesignerOperationError(
+            f"The project was saved, but these earlier files are still under temporary names: {left} ({exc})"
+        ) from exc
     active_path = output_path
     active_name = str(getattr(project, "name", "")).strip()
     active_folder = str(getattr(project, "folder", "")).strip()
@@ -933,7 +945,7 @@ def save_project(path: str, *, overwrite: bool = False) -> dict[str, Any]:
         "path": str(output_path),
         "active_project_path": str(active_path),
         "incremented": active_path != output_path,
-        "replaced": [str(original) for original, _backup in moved],
+        "replaced": replaced,
         "bytes": output_path.stat().st_size,
         "sha256": output_hash,
     }

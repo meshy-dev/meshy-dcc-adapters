@@ -671,3 +671,22 @@ def test_an_operator_pattern_is_refused_rather_than_matched(fake_td, monkeypatch
         with pytest.raises(MeshyModelError) as raised:
             call()
         assert raised.value.code == "invalid_path"
+
+
+def test_a_local_link_to_a_network_share_is_refused_without_opening_it(fake_td, tmp_path, monkeypatch):
+    from meshy_dcc_touchdesigner import meshy_ops
+    from meshy_dcc_touchdesigner.meshy_ops import MeshyModelError, import_meshy_model
+
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "remote").symlink_to("//server/share")
+    (tmp_path / "link.glb").symlink_to(tmp_path / "models" / "remote" / "model.glb")
+
+    def opened(*_args, **_kwargs):
+        raise AssertionError("the link target was opened")
+
+    monkeypatch.setattr(meshy_ops.Path, "is_file", opened)
+    monkeypatch.setattr(meshy_ops.os.path, "realpath", opened)
+    for value in (tmp_path / "link.glb", tmp_path / "models" / "remote" / "model.glb"):
+        with pytest.raises(MeshyModelError) as raised:
+            import_meshy_model(str(value))
+        assert raised.value.code == "network_path"

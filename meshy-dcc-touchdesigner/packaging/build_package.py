@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import posixpath
 import shutil
 import stat
 import subprocess
@@ -130,11 +131,8 @@ def build(core_wheel: Path, platform: str, output_dir: Path, archive: "Path | No
         with tarfile.open(python_archive(platform, archive, work)) as bundle:
             # Modes come from the archive, not the build machine's file system (which on
             # Windows cannot hold the Unix execute bits a macOS package needs).
-            executables = {
-                member.name.removeprefix("./")
-                for member in bundle.getmembers()
-                if member.isfile() and member.mode & stat.S_IXUSR
-            }
+            members = {member.name.removeprefix("./"): member for member in bundle.getmembers()}
+            executables = {name for name, member in members.items() if _archive_executable(members, name)}
             bundle.extractall(work / "cpython", filter="data")
         with zipfile.ZipFile(core_wheel) as wheel:
             executables.update(
@@ -182,6 +180,23 @@ def build(core_wheel: Path, platform: str, output_dir: Path, archive: "Path | No
         zip_path = output_dir / f"{NAME}-{platform}.zip"
         write_zip(stage, zip_path, executables)
     return zip_path
+
+
+def _archive_executable(members: "dict[str, tarfile.TarInfo]", name: str) -> bool:
+    """Whether ``name`` is staged as an executable file; a link (copied as its target) takes its target's mode."""
+    for _hop in range(40):
+        member = members.get(name)
+        if member is None:
+            return False
+        if member.isfile():
+            return bool(member.mode & stat.S_IXUSR)
+        if member.issym():
+            name = posixpath.normpath(posixpath.join(posixpath.dirname(name), member.linkname))
+        elif member.islnk():
+            name = member.linkname.removeprefix("./")
+        else:
+            return False
+    return False
 
 
 def strip_build_paths(site: Path) -> None:

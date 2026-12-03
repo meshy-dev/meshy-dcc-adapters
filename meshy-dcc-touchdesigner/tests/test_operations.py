@@ -875,6 +875,7 @@ def test_an_incremented_copy_the_host_did_not_rewrite_is_kept(fake_td, tmp_path)
     fake_td.project = _TouchDesignerProject(increments=False)
 
     artifact = save_project(str(target), overwrite=True)
+    assert artifact["replaced"] == [str(target.resolve())]
     assert target.read_bytes() == b"project-1"
     assert target.with_name("show.1.toe").read_bytes() == b"older-copy"
     assert artifact["active_project_path"] == str(target.resolve())
