@@ -143,31 +143,45 @@ extension to a Python environment that has this package installed instead.
 
 ## Stopping SketchUp
 
-A SketchUp started by `meshy-dcc start-instance` advertises a safe stop.
-`meshy-dcc stop-instance` is refused with `unsaved_changes` while the model
-has unsaved changes; with `--discard-unsaved` SketchUp closes the model without
-saving and quits. On macOS several model windows can be open, and SketchUp's
-Ruby API shows only the focused one, so there a stop is refused with
-`unsaved_state_unknown` unless `--discard-unsaved` is given; with it, SketchUp
-is asked to close every model window without saving and then quit (the reply
-says this was requested; the instance's state afterwards shows the outcome).
-SketchUp quits once no model is focused (`Sketchup.active_model` is nil or
-false). If closing stops while a window may still be open, SketchUp is not
-quit, since it would stop at a save prompt. The reason is one of
-`focus_unchanged` (a closed model keeps the focus), `model_invalid` (the
-focused model is no longer valid), `model_not_closable` (what is focused cannot
-be closed) or `window_limit` (64 windows were closed and a model is still
-focused). The `sketchup-session` skill's `get_status` tool
-(`sketchup_session__get_status`) then returns
-`context.last_stop: {outcome: "windows_left_open", reason, windows_closed, at}`,
-where `windows_closed` counts the windows that went away. With no model
-focused, `get_status` still fails with "No active SketchUp model", and that
-error carries `context.last_stop` too. The next stop SketchUp accepts clears
-it.
-Before SketchUp 2024.0, closing a model can leave no window focused while
-others stay open, so there a discard stop is refused with
-`manual_close_required`: close the other windows by hand. A SketchUp the user
-opened is never stopped this way.
+A SketchUp started by `meshy-dcc start-instance` advertises a safe stop. A
+SketchUp the user opened is never stopped this way.
+
+- Without `--discard-unsaved`, `meshy-dcc stop-instance` is refused with
+  `unsaved_changes` while the focused model has unsaved changes; otherwise
+  SketchUp is asked to quit. On macOS several model windows can be open and
+  SketchUp's Ruby API shows only the focused one, so another window with
+  unsaved changes is left to SketchUp: it shows its save prompt and stays up
+  until the user answers it. Nothing is lost that way, and the reply says it
+  can happen (`save_prompt_possible: true`).
+- With `--discard-unsaved`, SketchUp closes the model without saving and quits.
+  On macOS it closes every model window it focuses in turn, without saving, and
+  quits once no model is focused (`Sketchup.active_model` is nil or false).
+  Before SketchUp 2024.0, closing a model can leave no window focused while
+  others stay open, so there a discard stop is refused with
+  `manual_close_required`: close the other windows by hand. If closing stops
+  while a window may still be open, SketchUp is not quit, since it would stop
+  at a save prompt.
+
+The reply leaves before SketchUp acts, so it only says what was requested. To
+tell whether SketchUp quit, check `meshy-dcc list`: an instance that quit is no
+longer listed. For one still listed, call the `sketchup-session` skill's
+`get_status` tool (`sketchup_session__get_status`) and read
+`context.last_stop`:
+
+- `{outcome: "quit_requested", discard_unsaved, at}`: SketchUp was asked to
+  quit and is still up, usually because a save prompt is open or the user
+  cancelled one. While a prompt is open, `get_status` may not answer until it
+  is closed (not yet checked on a real host).
+- `{outcome: "windows_left_open", reason, windows_closed, at}`: a discard stop
+  stopped closing windows early. `reason` is `focus_unchanged` (a closed model
+  keeps the focus), `model_invalid` (the focused model is no longer valid),
+  `model_not_closable` (what is focused cannot be closed) or `window_limit`
+  (64 windows were closed and a model is still focused); `windows_closed`
+  counts the windows that went away.
+
+With no model focused, `get_status` fails with "No active SketchUp model", and
+that error carries `context.last_stop` too. The next stop SketchUp accepts
+clears it.
 
 ## Skills and tools
 

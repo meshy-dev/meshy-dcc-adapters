@@ -22,6 +22,11 @@ _LOOPBACK_HOSTS = {"127.0.0.1"}
 STATUS_TIMEOUT_SECS = 8.0
 
 
+# Host data allowed to travel next to a host error to the caller. Anything else
+# the host sends stays in ``BridgeError.data`` and never reaches a result.
+HOST_ERROR_CONTEXT_KEYS = ("last_stop",)
+
+
 class BridgeError(RuntimeError):
     """Raised when the SketchUp host bridge rejects or cannot complete a call.
 
@@ -37,6 +42,11 @@ class BridgeError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.data = dict(data or {})
+
+    @property
+    def context(self) -> dict[str, Any]:
+        """The host data a caller may show next to the error: known keys only."""
+        return {key: self.data[key] for key in HOST_ERROR_CONTEXT_KEYS if key in self.data}
 
 
 @dataclass(frozen=True)
@@ -96,7 +106,7 @@ class SketchupBridge:
             result = self.call("bridge.health", timeout=STATUS_TIMEOUT_SECS)
         except (BridgeError, OSError, ValueError) as exc:
             return {
-                **getattr(exc, "data", {}),
+                **(exc.context if isinstance(exc, BridgeError) else {}),
                 "ready": False,
                 "bridge": self.endpoint,
                 "mode": "SketchUp Ruby extension + external Meshy DCC sidecar",

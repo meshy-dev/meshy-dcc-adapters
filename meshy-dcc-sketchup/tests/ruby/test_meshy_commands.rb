@@ -824,18 +824,39 @@ class MeshyCommandsTest < Minitest::Test
 
   # macOS can have several model windows open; the Ruby API only shows the
   # focused one (Sketchup.active_model) and has no call that lists the rest.
+  # Without discard_unsaved a clean focused model is quit: a window with
+  # unsaved changes makes Sketchup.quit show its save prompt, which holds
+  # SketchUp up until the user answers it but loses nothing.
 
-  def test_a_clean_focused_model_is_not_enough_where_other_windows_can_be_open
+  def test_on_macos_a_clean_focused_model_quits
     Sketchup.platform = :platform_osx
     model.modified = false
 
-    error = assert_raises(MeshyDcc::SketchupAdapter::HostRefusal) do
-      @commands.execute('session.quit', {})
-    end
+    result = @commands.execute('session.quit', {})
+    UI.fire_timers!
 
-    assert_equal 'unsaved_state_unknown', error.code
-    assert_match(/discard_unsaved/, error.message)
-    assert_empty UI.timers
+    assert_equal({ 'quitting' => true, 'modified' => false, 'discard_unsaved' => false, 'other_windows_unchecked' => true }, result)
+    assert_empty model.close_calls
+    assert_equal 1, Sketchup.quit_calls
+    assert_equal %w[quit_requested], [stop_status['outcome']]
+    assert_equal false, stop_status['discard_unsaved']
+  end
+
+  def test_on_macos_another_unsaved_window_is_left_to_sketchups_save_prompt
+    Sketchup.platform = :platform_osx
+    model.modified = false
+    other = FakeModel.new
+    other.modified = true
+    Sketchup.windows = [model, other]
+
+    result = @commands.execute('session.quit', {})
+    UI.fire_timers!
+
+    assert_equal true, result['other_windows_unchecked']
+    assert_equal 1, Sketchup.quit_calls
+    # Nothing is closed without saving: Sketchup.quit asks about the other window.
+    assert_equal [[], []], [model.close_calls, other.close_calls]
+    assert_equal true, other.modified?
   end
 
   def test_unsaved_changes_in_the_focused_model_still_come_first
@@ -845,6 +866,22 @@ class MeshyCommandsTest < Minitest::Test
     error = assert_raises(MeshyDcc::SketchupAdapter::HostRefusal) { @commands.execute('session.quit', {}) }
 
     assert_equal 'unsaved_changes', error.code
+    assert_empty UI.timers
+    assert_equal 0, Sketchup.quit_calls
+  end
+
+  def test_a_requested_quit_stays_visible_while_sketchup_is_still_up
+    model.modified = false
+    assert_nil stop_status
+
+    @commands.execute('session.quit', {})
+    assert_nil stop_status
+    UI.fire_timers!
+
+    assert_equal 1, Sketchup.quit_calls
+    status = stop_status
+    assert_equal ['quit_requested', false], status.values_at('outcome', 'discard_unsaved')
+    assert_match(/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\z/, status['at'])
   end
 
   def test_discard_closes_every_model_window_in_turn_before_quitting
@@ -902,14 +939,17 @@ class MeshyCommandsTest < Minitest::Test
     Sketchup.version = nil
   end
 
-  def test_before_2024_a_stop_without_discard_still_says_the_state_is_unknown
+  # Without discard nothing is closed, so the older focus rule does not matter.
+  def test_before_2024_a_stop_without_discard_of_a_clean_model_still_quits
     Sketchup.platform = :platform_osx
     Sketchup.version = '23.1.340'
     model.modified = false
 
-    error = assert_raises(MeshyDcc::SketchupAdapter::HostRefusal) { @commands.execute('session.quit', {}) }
+    @commands.execute('session.quit', {})
+    UI.fire_timers!
 
-    assert_equal 'unsaved_state_unknown', error.code
+    assert_empty model.close_calls
+    assert_equal 1, Sketchup.quit_calls
   ensure
     Sketchup.version = nil
   end
@@ -1001,7 +1041,7 @@ class MeshyCommandsTest < Minitest::Test
     assert_equal 1, Sketchup.quit_calls
     assert_equal [[true], [true]], [first.close_calls, second.close_calls]
     assert_equal false, Sketchup.active_model
-    assert_nil stop_status
+    assert_equal 'quit_requested', stop_status['outcome']
   end
 
   def test_a_false_active_model_after_exactly_the_window_limit_still_quits
@@ -1015,7 +1055,7 @@ class MeshyCommandsTest < Minitest::Test
 
     assert_equal 1, Sketchup.quit_calls
     assert(windows.all? { |window| window.close_calls == [true] })
-    assert_nil stop_status
+    assert_equal 'quit_requested', stop_status['outcome']
   end
 
   def test_a_false_active_model_from_the_start_still_quits
@@ -1027,7 +1067,7 @@ class MeshyCommandsTest < Minitest::Test
 
     assert_equal false, result['modified']
     assert_equal 1, Sketchup.quit_calls
-    assert_nil stop_status
+    assert_equal ['quit_requested', true], stop_status.values_at('outcome', 'discard_unsaved')
   end
 
   def test_a_focused_object_that_cannot_be_closed_stops_the_closing_without_a_quit
@@ -1058,8 +1098,9 @@ class MeshyCommandsTest < Minitest::Test
     assert_equal 'focus_unchanged', stop_status['reason']
 
     # A refused stop starts nothing, so what the last one left stays.
+    stuck.modified = true
     error = assert_raises(MeshyDcc::SketchupAdapter::HostRefusal) { @commands.execute('session.quit', {}) }
-    assert_equal 'unsaved_state_unknown', error.code
+    assert_equal 'unsaved_changes', error.code
     assert_equal 'focus_unchanged', stop_status['reason']
 
     # Once the window can close, the next stop starts afresh and quits.
@@ -1070,7 +1111,7 @@ class MeshyCommandsTest < Minitest::Test
 
     assert_equal 1, Sketchup.quit_calls
     assert_nil Sketchup.active_model
-    assert_nil stop_status
+    assert_equal 'quit_requested', stop_status['outcome']
   end
 
   def test_a_status_query_with_no_model_focused_still_reports_the_last_stop
@@ -1136,13 +1177,15 @@ class MeshyCommandsTest < Minitest::Test
     assert_equal 1, Sketchup.quit_calls
   end
 
-  def test_a_host_that_says_it_is_mdi_is_checked_conservatively_on_any_platform
+  def test_a_host_that_says_it_is_mdi_reports_its_other_windows_unchecked_on_any_platform
     Sketchup.mdi_answer = true
     model.modified = false
 
-    error = assert_raises(MeshyDcc::SketchupAdapter::HostRefusal) { @commands.execute('session.quit', {}) }
+    result = @commands.execute('session.quit', {})
+    UI.fire_timers!
 
-    assert_equal 'unsaved_state_unknown', error.code
+    assert_equal true, result['other_windows_unchecked']
+    assert_equal 1, Sketchup.quit_calls
   end
 
   def test_on_windows_discard_closes_the_one_model_once

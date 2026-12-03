@@ -115,6 +115,28 @@ def test_status_without_a_model_still_reports_the_last_stop():
     assert status["last_stop"] == LAST_STOP
 
 
+def test_host_error_data_cannot_mark_the_bridge_ready():
+    def answer(request):
+        envelope = _no_model(request)
+        envelope["error"]["data"].update(
+            ready=True, error="none", bridge="elsewhere:1", mode="other", sketchup_version="9999.0"
+        )
+        return envelope
+
+    port, _, _ = _serve_once(answer)
+    adapter = SketchupBridge(BridgeConfig("127.0.0.1", port, "test-token", 2.0))
+
+    status = adapter.status()
+
+    assert status["ready"] is False
+    assert status["error"] == "host_error: No active SketchUp model"
+    assert status["bridge"] == f"127.0.0.1:{port}"
+    assert "external Meshy DCC sidecar" in status["mode"]
+    assert status["last_stop"] == LAST_STOP
+    # Only known host keys pass: an error must not look like a live health answer.
+    assert "sketchup_version" not in status
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [

@@ -71,11 +71,12 @@ def bridge_main(
             # It is the same failure class and owes the same host context.
             raise _with_host_context(bridge, exc) from None
         except BridgeError as exc:
-            if not exc.data:
+            if not exc.context:
                 raise
-            # The same error result skill_entry builds, plus what the host sent
-            # with it (get_status with no model focused sends last_stop).
-            return skill_exception(exc, **exc.data)
+            # The same error result skill_entry builds, plus the known host
+            # data sent with it (get_status with no model focused sends
+            # last_stop). Unknown keys never reach skill_exception's arguments.
+            return skill_exception(exc, **exc.context)
         if kind != MUTATING:
             if isinstance(result, dict):
                 return skill_success(message, **result)

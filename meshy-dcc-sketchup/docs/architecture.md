@@ -32,30 +32,37 @@ The adapter has two process boundaries and one mandatory thread-affinity hop.
   carries exactly one newline-delimited request.
 - Responses echo the request ID; the sidecar rejects mismatches.
 - The extension launches one sidecar and terminates it on SketchUp shutdown.
-- `session.quit` is the only lifecycle call: it refuses an unsaved model with
-  `unsaved_changes` unless `discard_unsaved` is set, answers, and quits from a
-  one-shot UI timer so the answer leaves first. The Ruby API shows only the
-  focused model (`Sketchup.active_model`) and cannot list other model windows,
-  so where several can be open (macOS; `Sketchup.mdi?` from 2026.2) a stop
-  without `discard_unsaved` is refused with `unsaved_state_unknown`, and with
-  it every window SketchUp focuses in turn is closed without saving. Windows
-  are told apart by the live model object, not `Model#guid` (a copied file
-  shares it). `Model#close` focuses the next window only from 2024.0, so an
-  older multi-window host refuses the discard with `manual_close_required`.
-  SketchUp is quit only once no model is focused (`Sketchup.active_model` is
-  nil or false: the API documents false, `Model#close` mentions nil). When
-  closing stops early it stays up and records
-  `last_stop: {outcome: "windows_left_open", reason, windows_closed, at}`.
-  `reason` is `focus_unchanged` (a closed model keeps the focus),
-  `model_invalid` (the focused model is invalid), `model_not_closable` (what is
-  focused has no `close`) or `window_limit` (64 closed, a model still
-  focused); `windows_closed` counts the windows that went away; `at` is UTC
-  ISO 8601. `diagnostics.ping` returns it, so the `get_status` tool
-  (`bridge.health`) has it in `context.last_stop`. With no model focused,
-  `diagnostics.ping` is still refused (`host_error`, "No active SketchUp
-  model"), with `last_stop` in the error's `data`; the sidecar puts it in the
-  tool result's `context.last_stop` and in the not-ready status. The next
-  accepted `session.quit` clears it; a refused one leaves it.
+- `session.quit` is the only lifecycle call: it refuses a modified focused
+  model with `unsaved_changes` unless `discard_unsaved` is set, answers, and
+  quits from a one-shot UI timer so the answer leaves first. The Ruby API
+  shows only the focused model (`Sketchup.active_model`) and cannot list other
+  model windows. Where several can be open (macOS; `Sketchup.mdi?` from
+  2026.2) a stop without `discard_unsaved` still quits a clean focused model
+  and answers `other_windows_unchecked: true`: an unsaved window elsewhere
+  makes `Sketchup.quit` show its save prompt, which holds SketchUp up but loses
+  nothing, and the sidecar's 202 says so (`save_prompt_possible`). With
+  `discard_unsaved`, every window SketchUp focuses in turn is closed without
+  saving. Windows are told apart by the live model object, not `Model#guid` (a
+  copied file shares it). `Model#close` focuses the next window only from
+  2024.0, so an older multi-window host refuses the discard with
+  `manual_close_required`. SketchUp is quit only once no model is focused
+  (`Sketchup.active_model` is nil or false: the API documents false,
+  `Model#close` mentions nil).
+- `last_stop` records the last accepted stop for a SketchUp that is still up:
+  `{outcome: "quit_requested", discard_unsaved, at}` just before
+  `Sketchup.quit` (still there means a save prompt held the quit, or the user
+  cancelled it), or `{outcome: "windows_left_open", reason, windows_closed,
+  at}` when closing stopped early. `reason` is `focus_unchanged` (a closed
+  model keeps the focus), `model_invalid` (the focused model is invalid),
+  `model_not_closable` (what is focused has no `close`) or `window_limit` (64
+  closed, a model still focused); `windows_closed` counts the windows that
+  went away; `at` is UTC ISO 8601. `diagnostics.ping` returns it, so the
+  `get_status` tool (`bridge.health`) has it in `context.last_stop`. With no
+  model focused, `diagnostics.ping` is still refused (`host_error`, "No active
+  SketchUp model"), with `last_stop` in the error's `data`; the sidecar passes
+  only known keys of that data (`HOST_ERROR_CONTEXT_KEYS`) into the tool
+  result's `context` and the not-ready status, never over their own fields.
+  The next accepted `session.quit` clears it; a refused one leaves it.
 
 ## Mutation invariants
 

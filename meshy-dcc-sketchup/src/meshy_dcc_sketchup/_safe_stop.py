@@ -5,10 +5,13 @@ SketchUp knows whether its model has unsaved changes, so the Ruby side decides:
 ``discard_unsaved``, which the CLI sends only after the user agreed to lose
 unsaved work. With it, SketchUp closes the model without saving and quits.
 Where several model windows can be open (macOS), the Ruby API shows only the
-focused one, so a stop without ``discard_unsaved`` is refused with
-``unsaved_state_unknown``; with it, SketchUp is asked to close every window
-without saving. Before SketchUp 2024.0 closing a window may leave none focused,
-so there the discard is refused with ``manual_close_required``.
+focused one. Without ``discard_unsaved`` a clean focused model is quit anyway:
+another window with unsaved changes makes SketchUp show its save prompt, which
+holds it up until the user answers but loses nothing, and the 202 says so.
+With it, SketchUp is asked to close every window without saving. Before
+SketchUp 2024.0 closing a window may leave none focused, so there the discard
+is refused with ``manual_close_required``. A SketchUp that is still up after
+the stop shows why in ``get_status``'s ``context.last_stop``.
 Only a start-instance launch advertises ``safe_stop_url``; a SketchUp the user
 opened themselves is never stopped this way.
 """
@@ -32,15 +35,15 @@ UNSAVED_DETAIL = (
     "SketchUp has unsaved changes. Save what should be kept, then stop with "
     "--discard-unsaved once the user agrees to lose the rest."
 )
-UNKNOWN_DETAIL = (
-    "SketchUp can have other model windows open, and its Ruby API cannot list them "
-    "to check for unsaved changes. Save or close the other windows, then stop with "
-    "--discard-unsaved once the user agrees to lose any unsaved work in them."
-)
 MANUAL_DETAIL = (
     "This SketchUp is older than 2024.0: closing a model may leave no window focused while "
     "others stay open, so the other model windows cannot be closed unattended. Close the "
     "other model windows by hand, saving what should be kept, then quit SketchUp."
+)
+QUIT_REQUESTED_DETAIL = (
+    "SketchUp was asked to quit. If another model window has unsaved changes, SketchUp "
+    "shows its save prompt and stays up until the user answers it; whether it quit shows "
+    "in the instance's state afterwards."
 )
 REQUESTED_DETAIL = (
     "SketchUp was asked to close every model window without saving, then quit. The reply "
@@ -48,7 +51,6 @@ REQUESTED_DETAIL = (
 )
 REFUSALS = {
     "unsaved_changes": UNSAVED_DETAIL,
-    "unsaved_state_unknown": UNKNOWN_DETAIL,
     "manual_close_required": MANUAL_DETAIL,
 }
 
@@ -72,10 +74,14 @@ def handle_stop_request(body: dict, instance_id: Any, quit_host: Callable[[bool]
         return 409, {"stopping": False, "reason": "host_refused", "detail": str(exc)}
     result = result if isinstance(result, dict) else {}
     reply = {"stopping": True, "discarded_unsaved": bool(result.get("modified")) and discard}
-    if discard and result.get("other_windows_unchecked") is True:
-        # Requested, not done: SketchUp closes the windows after this reply.
-        reply["all_windows_close_requested"] = True
-        reply["detail"] = REQUESTED_DETAIL
+    if result.get("other_windows_unchecked") is True:
+        # Requested, not done: SketchUp acts after this reply leaves.
+        if discard:
+            reply["all_windows_close_requested"] = True
+            reply["detail"] = REQUESTED_DETAIL
+        else:
+            reply["save_prompt_possible"] = True
+            reply["detail"] = QUIT_REQUESTED_DETAIL
     return 202, reply
 
 

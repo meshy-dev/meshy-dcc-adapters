@@ -50,27 +50,57 @@ def test_unsaved_changes_refuse_the_stop():
     assert quit_host.calls == [False]
 
 
-def test_unknown_unsaved_state_in_other_windows_refuses_the_stop():
+def test_a_clean_stop_where_other_windows_can_be_open_warns_of_save_prompts():
+    """macOS: the focused model is clean; another window may still prompt."""
     quit_host = Recorder(
-        error=BridgeError("unsaved_state_unknown: other windows", code="unsaved_state_unknown")
+        result={
+            "quitting": True,
+            "modified": False,
+            "discard_unsaved": False,
+            "other_windows_unchecked": True,
+        }
     )
 
     status, reply = _safe_stop.handle_stop_request({"instance_id": "mine"}, "mine", quit_host)
 
-    assert (status, reply["stopping"], reply["reason"]) == (409, False, "unsaved_state_unknown")
-    assert "--discard-unsaved" in reply["detail"]
-    assert "windows" in reply["detail"]
+    assert (status, reply["stopping"], reply["discarded_unsaved"]) == (202, True, False)
+    assert reply["save_prompt_possible"] is True
+    assert "all_windows_close_requested" not in reply
+    assert "save prompt" in reply["detail"]
+    assert "afterwards" in reply["detail"]
+    assert quit_host.calls == [False]
 
 
-@pytest.mark.parametrize("code", ["unsaved_state_unknown", "manual_close_required"])
-def test_multi_window_refusals_explain_themselves(code):
-    quit_host = Recorder(error=BridgeError(f"{code}: windows", code=code))
+def test_a_clean_stop_with_one_model_needs_no_warning():
+    """Windows: one model, nothing else can prompt."""
+    quit_host = Recorder(
+        result={
+            "quitting": True,
+            "modified": False,
+            "discard_unsaved": False,
+            "other_windows_unchecked": False,
+        }
+    )
+
+    status, reply = _safe_stop.handle_stop_request({"instance_id": "mine"}, "mine", quit_host)
+
+    assert (status, reply) == (202, {"stopping": True, "discarded_unsaved": False})
+
+
+def test_unsaved_state_unknown_is_no_longer_a_refusal():
+    assert set(_safe_stop.REFUSALS) == {"unsaved_changes", "manual_close_required"}
+
+
+def test_an_old_host_discard_refusal_explains_itself():
+    quit_host = Recorder(
+        error=BridgeError("manual_close_required: windows", code="manual_close_required")
+    )
 
     status, reply = _safe_stop.handle_stop_request(
         {"instance_id": "mine", "discard_unsaved": True}, "mine", quit_host
     )
 
-    assert (status, reply["stopping"], reply["reason"]) == (409, False, code)
+    assert (status, reply["stopping"], reply["reason"]) == (409, False, "manual_close_required")
     assert "window" in reply["detail"]
 
 
@@ -93,6 +123,7 @@ def test_discard_on_a_multi_window_host_says_what_was_requested_not_what_happene
     # Only requested: SketchUp has not quit yet when this reply leaves.
     assert reply["all_windows_close_requested"] is True
     assert "other_windows_closed_without_saving" not in reply
+    assert "save_prompt_possible" not in reply
     assert "afterwards" in reply["detail"]
 
 

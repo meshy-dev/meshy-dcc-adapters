@@ -46,21 +46,24 @@ shares no names with one. Keep `LICENSE` and `NOTICE` intact.
   and the material has none; a passed texture that does not stick is a failed
   read-back.
 - The safe stop calls the Ruby `session.quit`: refused with `unsaved_changes`
-  while the model is modified unless `discard_unsaved`, then a one-shot timer
-  closes the model without saving and quits. The Ruby API cannot list model
-  windows (`Sketchup.active_model` is the focused one), so where several can
-  be open (macOS, or `Sketchup.mdi?` true from 2026.2) a stop without
-  `discard_unsaved` is refused with `unsaved_state_unknown`; with it, every
-  window SketchUp focuses is closed in turn, told apart by the live model
-  object (never `Model#guid`, which a copied file shares). Before 2024.0
-  `Model#close` may leave nothing focused, so there the discard is refused with
-  `manual_close_required`. The stop reply says the close was requested, not
-  done. `Sketchup.quit` runs only once no model is focused (`active_model`
-  nil or false, never only one of them); if closing stops early, SketchUp
-  stays up and `diagnostics.ping` reports `last_stop.outcome:
-  "windows_left_open"` (the `get_status` tool's `context.last_stop`), also in
-  the error's `data` when no model is focused. The next accepted stop clears
-  it. Keep that conservative until a real host proves otherwise.
+  while the focused model is modified unless `discard_unsaved`, then a one-shot
+  timer quits. The Ruby API cannot list model windows (`Sketchup.active_model`
+  is the focused one). Where several can be open (macOS, or `Sketchup.mdi?`
+  true from 2026.2), a stop without `discard_unsaved` quits a clean focused
+  model and leaves any other unsaved window to SketchUp's own save prompt
+  (held up, nothing lost; the 202 says `save_prompt_possible`). With
+  `discard_unsaved`, every window SketchUp focuses is closed in turn without
+  saving, told apart by the live model object (never `Model#guid`, which a
+  copied file shares). Before 2024.0 `Model#close` may leave nothing focused,
+  so there the discard is refused with `manual_close_required`. The stop
+  reply says what was requested, not done. `Sketchup.quit` runs only once no
+  model is focused (`active_model` nil or false, never only one of them); if
+  closing stops early, SketchUp stays up. `diagnostics.ping` reports
+  `last_stop` (`quit_requested` set just before `Sketchup.quit`, or
+  `windows_left_open`), which the `get_status` tool returns in
+  `context.last_stop`, also from the error's `data` when no model is focused;
+  only keys in `HOST_ERROR_CONTEXT_KEYS` pass. The next accepted stop clears
+  it. Keep the discard path conservative until a real host proves otherwise.
 - The bridge counts a connection as authenticated once its one request frame
   passes the token check. Unauthenticated connections have
   `AUTH_DEADLINE_SECS` (2 s) and their own `MAX_PENDING_CONNECTIONS` pool; get

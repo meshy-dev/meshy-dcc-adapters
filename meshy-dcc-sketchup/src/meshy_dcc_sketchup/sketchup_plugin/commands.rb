@@ -136,8 +136,9 @@ module MeshyDcc
           'host_thread_id' => Thread.current.object_id,
           'command_count' => @commands.length,
           'model_valid' => current.respond_to?(:valid?) ? current.valid? : false,
-          # How the last safe stop ended when it did not quit SketchUp; cleared
-          # when the next stop starts.
+          # The last safe stop, seen only while SketchUp is still up:
+          # quit_requested (Sketchup.quit was called) or windows_left_open.
+          # Cleared when the next stop starts.
           'last_stop' => @last_stop
         }
       end
@@ -347,30 +348,21 @@ module MeshyDcc
       # reply leaves before SketchUp starts shutting down.
       # Sketchup.active_model is the focused model only. On macOS several
       # model windows can be open, and the Ruby API has no call that lists
-      # them, so the others cannot be checked for unsaved changes before
-      # Sketchup.quit (which would stop at their save prompts). Such a host
-      # needs discard_unsaved; a host with one model is checked directly.
+      # them. Without discard_unsaved a clean focused model is quit anyway:
+      # an unsaved window elsewhere makes Sketchup.quit show its save prompt,
+      # which holds SketchUp up until the user answers but loses nothing
+      # (other_windows_unchecked tells the caller this can happen).
       def quit_session(params)
         require_keys(params, %w[discard_unsaved])
         discard = params.key?('discard_unsaved') ? boolean(params['discard_unsaved'], 'discard_unsaved') : false
         current = Sketchup.active_model
         modified = current ? current.modified? == true : false
         single = single_model_host?
-        unless discard
-          if modified
-            raise HostRefusal.new(
-              'unsaved_changes',
-              'The SketchUp model has unsaved changes. Save it, or stop with discard_unsaved once the user agrees to lose them.'
-            )
-          end
-          unless single
-            raise HostRefusal.new(
-              'unsaved_state_unknown',
-              'SketchUp can have other model windows open here, and its Ruby API cannot list them to check for ' \
-              'unsaved changes. Save or close the other windows, or stop with discard_unsaved once the user ' \
-              'agrees to lose unsaved work in every window.'
-            )
-          end
+        if !discard && modified
+          raise HostRefusal.new(
+            'unsaved_changes',
+            'The SketchUp model has unsaved changes. Save it, or stop with discard_unsaved once the user agrees to lose them.'
+          )
         end
         if discard && !single && !focus_moves_on_close?
           raise HostRefusal.new(
@@ -400,6 +392,9 @@ module MeshyDcc
             # stop at its save prompt, so stay up and say so instead.
             next record_windows_left_open(reason, closed) if reason
           end
+          # Read only if SketchUp is still up afterwards: held at a save
+          # prompt, or the user cancelled one.
+          record_quit_requested(discard)
           Sketchup.quit
         end
         { 'quitting' => true, 'modified' => modified, 'discard_unsaved' => discard, 'other_windows_unchecked' => !single }
@@ -457,6 +452,10 @@ module MeshyDcc
           current.close(true)
         end
         Sketchup.active_model ? ['window_limit', closed.length] : [nil, closed.length]
+      end
+
+      def record_quit_requested(discard)
+        @last_stop = { 'outcome' => 'quit_requested', 'discard_unsaved' => discard, 'at' => Time.now.utc.iso8601 }
       end
 
       def record_windows_left_open(reason, closed)
