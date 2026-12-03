@@ -284,12 +284,12 @@ def test_verify_reaches_target_import_and_typed_readiness(tmp_path, monkeypatch,
             stderr="",
         )
 
-    def ready(**kwargs):
-        readiness_calls.append(kwargs)
+    def ready(timeout):
+        readiness_calls.append(timeout)
         return {"success": True, "ready": True, "status": "ready"}
 
     monkeypatch.setattr(subprocess, "run", import_check)
-    monkeypatch.setattr(install_lifecycle, "wait_for_sidecar_ready", ready)
+    monkeypatch.setattr(install_lifecycle, "wait_for_touchdesigner_ready", ready)
 
     assert cli.main(["verify", "--json", "--timeout", "0.25"]) == 0
     report = json.loads(capsys.readouterr().out)
@@ -297,13 +297,7 @@ def test_verify_reaches_target_import_and_typed_readiness(tmp_path, monkeypatch,
     assert report["verify"]["artifact"]["success"] is True
     assert report["verify"]["import"]["success"] is True
     assert report["verify"]["readiness"]["success"] is True
-    assert readiness_calls == [
-        {
-            "dcc_type": "touchdesigner",
-            "timeout_secs": 0.25,
-            "probe_tool": "touchdesigner_scripting__get_project_info",
-        }
-    ]
+    assert readiness_calls == [0.25]
 
 
 def test_target_preflight_rejects_missing_site_packages(monkeypatch):

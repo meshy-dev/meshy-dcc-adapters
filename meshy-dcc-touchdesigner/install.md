@@ -78,7 +78,8 @@ in `next_steps` until TouchDesigner has run the bootstrap once.
 `status` checks the files against the receipt without starting anything.
 `verify` also checks the package's `plugin/python`, the last bootstrap record
 (`~/.meshy-dcc/logs/touchdesigner-bootstrap.jsonl`, written by TouchDesigner),
-and asks a running TouchDesigner for its project info through the gateway.
+and loads the scripting skill on the registered TouchDesigner instance to
+read its project info.
 Exit code `0` means directly usable; `40` names the failing stage in
 `verify.failure_stage` (`artifact`, `import`, `bootstrap` or `readiness`).
 Then `meshy-dcc list` shows the instance with `dcc_type: touchdesigner`.

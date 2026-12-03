@@ -8,6 +8,7 @@ fake package payload and a fake TouchDesigner app bundle.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import plistlib
@@ -316,32 +317,46 @@ def test_status_keeps_pointing_at_the_execute_dat_until_touchdesigner_ran_it(hom
 
 
 def test_verify_reaches_the_running_touchdesigner(home, payload, host, capsys, monkeypatch):
-    from meshy_dcc_touchdesigner import install_lifecycle
-
     assert _install(capsys, host)[0] == 0
+    registry = Path(os.environ["MESHY_DCC_REGISTRY_DIR"])
+    registry.mkdir(parents=True)
+    (registry / "services.json").write_text(
+        json.dumps(
+            [
+                {
+                    "dcc_type": "touchdesigner",
+                    "instance_id": "td-test",
+                    "pid": os.getpid(),
+                    "host": "127.0.0.1",
+                    "port": 43210,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
     probes = []
 
-    def ready(**kwargs):
-        probes.append(kwargs)
-        return {"success": True}
+    def probe(request, *, timeout):
+        assert request.get_header("Accept") == "application/json, text/event-stream"
+        payload = json.loads(request.data)
+        assert payload["method"] == "tools/call"
+        params = payload["params"]
+        probes.append((request.full_url, params["name"], params["arguments"]))
+        return io.BytesIO(b'{"jsonrpc":"2.0","id":"install-verify","result":{"isError":false}}')
 
-    monkeypatch.setattr(install_lifecycle, "wait_for_sidecar_ready", ready)
+    monkeypatch.setattr("urllib.request.urlopen", probe)
     code, report = _run(capsys, "verify", "--json", "--timeout", "1")
 
     assert code == 0
     assert report["verify"]["directly_usable"] is True
     assert report["verify"]["import"] == {"success": True, "adapter_path": str(payload)}
     assert probes == [
-        {"dcc_type": "touchdesigner", "timeout_secs": 1.0, "probe_tool": "touchdesigner_scripting__get_project_info"}
+        ("http://127.0.0.1:43210/mcp", "load_skill", {"skill_name": "touchdesigner-scripting"}),
+        ("http://127.0.0.1:43210/mcp", "touchdesigner_scripting__get_project_info", {}),
     ]
 
 
-def test_verify_says_which_stage_failed(home, payload, host, capsys, monkeypatch, tmp_path):
-    from meshy_dcc_touchdesigner import install_lifecycle
-
-    monkeypatch.setattr(
-        install_lifecycle, "wait_for_sidecar_ready", lambda **_: {"success": False, "message": "no instance"}
-    )
+def test_verify_says_which_stage_failed(home, payload, host, capsys, tmp_path):
     code, report = _run(capsys, "verify", "--json")
     assert (code, report["verify"]["failure_stage"]) == (40, "artifact")
 
@@ -350,7 +365,7 @@ def test_verify_says_which_stage_failed(home, payload, host, capsys, monkeypatch
     assert (code, report["verify"]["failure_stage"], report["verify"]["failure_reason"]) == (
         40,
         "readiness",
-        "no instance",
+        "No TouchDesigner instance is registered.",
     )
 
     (tmp_path / "pkg").rename(tmp_path / "deleted")
@@ -429,7 +444,7 @@ def test_every_report_satisfies_the_published_schema(home, payload, host, capsys
         pytest.skip("this meshy-dcc-core build has no Install SOP validator")
     from meshy_dcc_touchdesigner import install_lifecycle
 
-    monkeypatch.setattr(install_lifecycle, "wait_for_sidecar_ready", lambda **_: {"success": True})
+    monkeypatch.setattr(install_lifecycle, "wait_for_touchdesigner_ready", lambda _: {"success": True})
     for argv in (
         ("install", "--dcc-path", str(host), "--dry-run", "--json"),
         ("install", "--dcc-path", str(host), "--yes", "--json"),

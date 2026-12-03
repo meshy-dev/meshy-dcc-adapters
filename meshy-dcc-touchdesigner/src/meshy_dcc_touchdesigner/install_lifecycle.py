@@ -17,11 +17,15 @@ leave empty.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import time
+import urllib.request
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
-from meshy_dcc_core.install_lifecycle import wait_for_sidecar_ready
+from meshy_dcc_core.install_lifecycle import query_runtime_state
 
 from .__version__ import __version__
 from .bootstrap import (
@@ -257,6 +261,58 @@ def uninstall_report(dry_run: bool) -> dict[str, Any]:
     }
 
 
+def _probe_tool(url: str, tool: str, arguments: dict[str, Any], timeout: float) -> dict[str, Any]:
+    address = urlsplit(url)
+    if address.scheme != "http" or address.hostname not in {"127.0.0.1", "::1", "localhost"}:
+        return {"success": False, "message": "TouchDesigner registry entry has no local MCP endpoint."}
+    payload = {
+        "jsonrpc": "2.0",
+        "id": "install-verify",
+        "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments},
+    }
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=max(0.1, timeout)) as response:
+            reply = json.load(response)
+    except (OSError, ValueError) as exc:
+        return {"success": False, "message": f"TouchDesigner MCP probe for {tool} failed: {exc}"}
+    result = reply.get("result") if isinstance(reply, dict) else None
+    if not isinstance(result, dict) or reply.get("error") or result.get("isError") or result.get("success") is False:
+        return {"success": False, "message": f"TouchDesigner did not complete {tool}.", "response": reply}
+    return {"success": True, "tool_name": tool, "result": result}
+
+
+def wait_for_touchdesigner_ready(timeout: float) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while True:
+        state = query_runtime_state(dcc_type="touchdesigner", role="runtime", include_dead=False)
+        endpoints = [entry["mcp_url"] for entry in state["entries"] if entry.get("mcp_url")]
+        if len(endpoints) > 1:
+            return {"success": False, "message": "Multiple TouchDesigner instances are registered."}
+        if endpoints:
+            url = endpoints[0]
+            ready = _probe_tool(
+                url,
+                "load_skill",
+                {"skill_name": "touchdesigner-scripting"},
+                deadline - time.monotonic(),
+            )
+            if ready["success"]:
+                ready = _probe_tool(url, PROBE_TOOL, {}, deadline - time.monotonic())
+        else:
+            ready = {"success": False, "message": "No TouchDesigner instance is registered."}
+        remaining = deadline - time.monotonic()
+        if ready["success"] or remaining <= 0:
+            return ready
+        time.sleep(min(0.25, remaining))
+
+
 def verify_report(python_value: Optional[Path], timeout: float) -> dict[str, Any]:
     root = integration_root()
     inspection = inspect_install(root, receipt_path())
@@ -294,11 +350,7 @@ def verify_report(python_value: Optional[Path], timeout: float) -> dict[str, Any
                 failure_reason=bootstrap["last"].get("reason", "TouchDesigner bootstrap failed"),
             )
         else:
-            readiness = wait_for_sidecar_ready(
-                dcc_type="touchdesigner",
-                timeout_secs=max(0.0, timeout),
-                probe_tool=PROBE_TOOL,
-            )
+            readiness = wait_for_touchdesigner_ready(max(0.0, timeout))
             result["readiness"] = readiness
             if not readiness.get("success"):
                 result.update(
