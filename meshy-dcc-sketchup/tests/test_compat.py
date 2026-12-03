@@ -86,15 +86,43 @@ def test_sketchup_2027_profile_can_be_installed():
         assert verdict["evidence_level"] == "contract"
 
 
-@pytest.mark.parametrize("version", ["27.0.300", "2027.0.300"])
-def test_sketchup_2027_observed_build_has_host_evidence(version):
-    verdict = compat.classify_host(version)
+def test_sketchup_2027_observed_build_has_host_evidence():
+    verdict = compat.classify_host("27.0.300", platform="macos-arm64")
 
     assert verdict["status"] == compat.SUPPORTED
     assert verdict["evidence_level"] == "host"
     assert verdict["host_evidence"]["platform"] == "macos-arm64"
     assert verdict["host_evidence"]["ruby_version"] == "3.4.9"
     assert verdict["range"]["evidence_level"] == "contract"
+
+
+@pytest.mark.parametrize(
+    ("version", "platform"),
+    [
+        ("27.0.300", "windows-x64"),
+        ("27.0.300.1", "windows-x64"),
+        ("27.0.300.1", "macos-arm64"),
+        ("27.0.300", "macos-x64"),
+        ("2027.0.300", "macos-arm64"),
+    ],
+)
+def test_sketchup_2027_unverified_build_or_platform_has_contract_evidence(version, platform):
+    verdict = compat.classify_host(version, platform=platform)
+
+    assert verdict["status"] == compat.SUPPORTED
+    assert verdict["version"] == version
+    assert verdict["evidence_level"] == "contract"
+    assert "host_evidence" not in verdict
+    assert verdict["reference"]["version"] == "27.0.300"
+    assert verdict["reference"]["platform"] == "macos-arm64"
+
+
+def test_sketchup_2027_version_only_returns_a_desktop_reference():
+    verdict = compat.classify_host("27.0.300")
+
+    assert verdict["evidence_level"] == "contract"
+    assert verdict["reference"]["version"] == "27.0.300"
+    assert verdict["reference"]["platform"] == "macos-arm64"
 
 
 def test_unsupported_versions_are_rejected_explicitly():

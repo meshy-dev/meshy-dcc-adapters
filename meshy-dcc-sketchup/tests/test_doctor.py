@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import platform
 from pathlib import Path
 
 import pytest
@@ -61,13 +62,14 @@ def _isolate(monkeypatch, tmp_path):
 _INSTALLS: list = []
 
 
-def _installed(version: str, year: int | None = None) -> None:
+def _installed(version: str, year: int | None = None, platform: str = "windows-x64") -> None:
     _INSTALLS.append(
         {
             "plugins_dir": "C:/profile/SketchUp %s/SketchUp/Plugins" % (year or version),
             "profile_year": year if year is not None else compat.product_year(version),
             "host_path": "C:/Program Files/SketchUp/SketchUp.exe",
             "native_version": version,
+            "platform": platform,
         }
     )
 
@@ -251,6 +253,52 @@ def test_contract_block_exposes_the_evidence_level():
     assert contract["evidence_bound"]["host_level"] == "specific_builds"
     assert contract["mutating_tools"]
     assert contract["read_only_tools"]
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "expected"),
+    [
+        ("Darwin", "arm64", "host"),
+        ("Darwin", "x86_64", "contract"),
+        ("Windows", "AMD64", "contract"),
+    ],
+)
+def test_doctor_uses_the_platform_of_the_live_host(monkeypatch, system, machine, expected):
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    _live("27.0.300")
+    report = doctor.doctor_report()
+
+    assert report["checks"]["host_matrix"]["source"] == "live_host"
+    assert report["checks"]["contract"]["evidence_level"] == expected
+
+
+@pytest.mark.parametrize(
+    ("version", "installed_platform", "expected"),
+    [
+        ("27.0.300.1", "windows-x64", "contract"),
+        ("27.0.300", "windows-x64", "contract"),
+        ("27.0.300", "macos-arm64", "host"),
+    ],
+)
+def test_cli_json_uses_the_installed_host_build_and_platform(
+    monkeypatch, capsys, version, installed_platform, expected
+):
+    from meshy_dcc_sketchup import server
+
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
+    _installed(version, platform=installed_platform)
+
+    with pytest.raises(SystemExit) as caught:
+        server.main(["doctor", "--json"])
+
+    assert caught.value.code == doctor.EXIT_VERIFY
+    host = json.loads(capsys.readouterr().out)["checks"]["host_matrix"]
+    assert host["source"] == "installed_host"
+    assert host["version"] == version
+    assert host["matrix"]["status"] == compat.SUPPORTED
+    assert host["matrix"]["evidence_level"] == expected
 
 
 def test_cli_prints_json_and_exits_with_the_report_code(monkeypatch, capsys):

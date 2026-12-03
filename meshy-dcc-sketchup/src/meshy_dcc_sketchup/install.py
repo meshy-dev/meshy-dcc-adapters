@@ -40,7 +40,7 @@ from meshy_dcc_core.deployment import (
 )
 
 from .__version__ import __version__
-from .compat import SUPPORTED, classify_host, unsupported_reason
+from .compat import SUPPORTED, classify_host, current_host_platform, unsupported_reason
 
 # Used only when core's Install SOP schema document cannot be read.
 FALLBACK_REPORT_SCHEMA_VERSION = 1
@@ -2750,6 +2750,7 @@ def discover_host_installations() -> list[dict[str, Any]]:
             "profile_year": version or None,
             "host_path": str(host) if host is not None else None,
             "native_version": None,
+            "platform": current_host_platform() if host is not None else None,
         }
         if host is not None:
             try:

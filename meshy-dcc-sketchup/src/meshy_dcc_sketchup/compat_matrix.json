@@ -7,7 +7,7 @@
   "evidence_bound": {
     "level": "contract",
     "host_level": "specific_builds",
-    "reason": "The desktop verification is recorded against the SketchUp build and platform exercised. The remaining builds have contract evidence.",
+    "reason": "Desktop verification applies only when the platform and complete build string match the recorded values. Other supported installations have contract evidence.",
     "what_contract_evidence_proves": "The Ruby command layer honours its contract: bounded command map, parameter validation, typed coercion, single undo operation per mutation, and post-write read-back. Verified against a stubbed SketchUp API, not a real host.",
     "what_contract_evidence_does_not_prove": "That the commands were executed by a real SketchUp process, or that the SketchUp Ruby API on a given product year behaves as the stubs do. Contract green is not host green."
   },
@@ -76,7 +76,7 @@
       "max_version": "2027.9999",
       "status": "supported",
       "evidence_level": "contract",
-      "evidence": "SketchUp 2027 support uses the same API contract. Desktop evidence applies to the recorded build.",
+      "evidence": "SketchUp 2027 support uses the same API contract. Desktop evidence applies only to the recorded platform and complete build string.",
       "host_evidence": {
         "version": "27.0.300",
         "platform": "macos-arm64",

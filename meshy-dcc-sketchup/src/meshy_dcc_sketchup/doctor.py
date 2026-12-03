@@ -43,6 +43,7 @@ from .compat import (
     UNKNOWN,
     UNLISTED,
     classify_host,
+    current_host_platform,
     feature_api_surface,
     load_matrix,
     missing_required_api,
@@ -301,6 +302,7 @@ def doctor_report(verb: str = "doctor", timeout: float = 30.0) -> dict[str, Any]
     }
 
     version = str(runtime.get("sketchup_version") or "")
+    host_platform = current_host_platform() if version else None
     if not version:
         # Fall back to the newest installed host. This is an inference, so the
         # report says so: the version is labelled as unresolved and the run is
@@ -311,6 +313,7 @@ def doctor_report(verb: str = "doctor", timeout: float = 30.0) -> dict[str, Any]
             )
             if candidate:
                 version = str(candidate)
+                host_platform = item.get("platform")
                 break
 
     if not version:
@@ -330,7 +333,7 @@ def doctor_report(verb: str = "doctor", timeout: float = 30.0) -> dict[str, Any]
             ERROR_HOST_NOT_FOUND,
         )
 
-    verdict = classify_host(version)
+    verdict = classify_host(version, platform=host_platform)
     checks["host_matrix"] = {
         "success": verdict["status"] == SUPPORTED,
         "source": "live_host" if runtime.get("sketchup_version") else "installed_host",

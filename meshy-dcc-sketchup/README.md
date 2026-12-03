@@ -238,9 +238,12 @@ verify. Installed-but-not-running SketchUp exits `40` with
 `error_code` `sketchup_host_not_running` — an executable on disk is not evidence
 that the adapter works.
 
-SketchUp reports its version either as a product year (`2026.0`) or as a build
-line (`26.0.575`). Both name the same application, so `doctor` folds both onto
-the product year before classifying.
+`doctor` folds product years (`2026.0`) and build lines (`26.0.575`) onto the
+same axis when checking the supported ranges. Desktop evidence applies only
+when the platform, including architecture, and complete build string match
+the recorded run. For example, `macos-arm64` with build `27.0.300` has host
+evidence. Other installations in that range have contract evidence and show
+the desktop run under `checks.host_matrix.matrix.reference`.
 
 ### Write verification across the Ruby boundary
 
