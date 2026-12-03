@@ -26,6 +26,7 @@ from meshy_dcc_blender._compositor_compat import (
 from meshy_dcc_blender._node_graph_ops import (
     _collection_get,
     _create_node_in_tree,
+    _find_socket,
     _get_socket,
     _iter_collection,
     _link_info,
@@ -35,7 +36,7 @@ from meshy_dcc_blender._node_graph_ops import (
     _remove_node,
     _set_socket_value,
     _socket_info,
-    _socket_names,
+    _socket_unavailable,
     _socket_value,
 )
 
@@ -451,7 +452,8 @@ def setup_compositor_tree(scene_name: str | None = None, template: str = "defaul
         require_local_scene(scene)
         was_enabled = compositor_enabled(bpy, scene)
         previous_tree = compositor_tree(bpy, scene)
-        if modern and previous_tree is not None and not clear:
+        # Only the default template edits the existing group in place.
+        if modern and previous_tree is not None and not clear and wanted == "default":
             require_single_user_tree(previous_tree)
         removed = len(_iter_collection(previous_tree.nodes)) if clear and previous_tree is not None else 0
         if modern and (previous_tree is None or clear):
@@ -669,7 +671,7 @@ def create_compositor_node(
             node.label = str(name)
         if node_location is not None:
             node.location = node_location
-        record = _node_info(node)
+        record = _node_info(node, available_only=True)
         if owned_tree is not None:
             scene.compositing_node_group = owned_tree
         return skill_success(
@@ -754,18 +756,12 @@ def connect_compositor_nodes(
             return skill_error(f"Node not found: {from_node}", f"No compositor node named '{from_node}'.")
         if target_node is None:
             return skill_error(f"Node not found: {to_node}", f"No compositor node named '{to_node}'.")
-        source = _get_socket(source_node.outputs, str(from_socket))
-        target = _get_socket(target_node.inputs, str(to_socket))
-        if source is None:
-            return skill_error(
-                f"Output socket not found: {from_socket}",
-                f"Available outputs: {', '.join(_socket_names(source_node.outputs))}",
-            )
-        if target is None:
-            return skill_error(
-                f"Input socket not found: {to_socket}",
-                f"Available inputs: {', '.join(_socket_names(target_node.inputs))}",
-            )
+        source, error = _find_socket(source_node.outputs, str(from_socket), "Output", available_only=True)
+        if error:
+            return error
+        target, error = _find_socket(target_node.inputs, str(to_socket), "Input", available_only=True)
+        if error:
+            return error
         link = _link_info(node_tree.links.new(source, target))
         return skill_success(
             f"Connected {from_node}.{from_socket} to {to_node}.{to_socket}",
@@ -845,12 +841,9 @@ def set_compositor_node_value(
         node = _collection_get(node_tree.nodes, str(node_name))
         if node is None:
             return skill_error(f"Node not found: {node_name}", f"No compositor node named '{node_name}'.")
-        target = _get_socket(node.inputs, str(socket))
-        if target is None:
-            return skill_error(
-                f"Input socket not found: {socket}",
-                f"Available inputs: {', '.join(_socket_names(node.inputs))}",
-            )
+        target, error = _find_socket(node.inputs, str(socket), "Input", available_only=True)
+        if error:
+            return error
         normalized = _set_socket_value(target, value)
         return skill_success(
             f"Set {socket} on {node_name}",
@@ -883,7 +876,13 @@ def get_compositor_node_value(
         if node is None:
             return skill_error(f"Node not found: {node_name}", f"No compositor node named '{node_name}'.")
         if socket:
-            target = _get_socket(node.inputs, str(socket)) or _get_socket(node.outputs, str(socket))
+            # Prefer the socket the node's current mode uses when names repeat.
+            target = (
+                _get_socket(node.inputs, str(socket), available_only=True)
+                or _get_socket(node.outputs, str(socket), available_only=True)
+                or _get_socket(node.inputs, str(socket))
+                or _get_socket(node.outputs, str(socket))
+            )
             if target is None:
                 return skill_error(f"Socket not found: {socket}", "The node has no matching input or output socket.")
             return skill_success(
@@ -898,8 +897,8 @@ def get_compositor_node_value(
             f"Read socket values for {node_name}",
             node_tree_ref=resolved,
             node_name=node_name,
-            inputs=[_socket_info(item) for item in _iter_collection(node.inputs)],
-            outputs=[_socket_info(item) for item in _iter_collection(node.outputs)],
+            inputs=[_socket_info(item) for item in _iter_collection(node.inputs) if not _socket_unavailable(item)],
+            outputs=[_socket_info(item) for item in _iter_collection(node.outputs) if not _socket_unavailable(item)],
             prompt="Use list_compositor_node_types before adding nodes to the graph.",
         )
     except ImportError:

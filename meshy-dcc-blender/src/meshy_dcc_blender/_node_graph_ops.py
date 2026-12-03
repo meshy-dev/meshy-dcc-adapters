@@ -74,6 +74,12 @@ def _socket_value(socket: Any) -> Any:
     return value
 
 
+def _socket_unavailable(socket: Any) -> bool:
+    # Sockets of an inactive node mode (for example the float inputs of a Color
+    # Mix node) stay in the collection flagged unavailable; links to them do nothing.
+    return getattr(socket, "is_unavailable", False) is True
+
+
 def _socket_info(socket: Any) -> dict[str, Any]:
     return {
         "name": _socket_name(socket),
@@ -81,6 +87,7 @@ def _socket_info(socket: Any) -> dict[str, Any]:
         "type": getattr(socket, "type", None),
         "value": _socket_value(socket),
         "is_linked": bool(getattr(socket, "is_linked", False)),
+        "is_unavailable": _socket_unavailable(socket),
     }
 
 
@@ -93,7 +100,9 @@ def _socket_items(sockets: Any) -> list[Any]:
     return _iter_collection(sockets)
 
 
-def _socket_names(sockets: Any) -> list[str]:
+def _socket_names(sockets: Any, *, available_only: bool = False) -> list[str]:
+    if available_only:
+        return [_socket_name(socket) for socket in _socket_items(sockets) if not _socket_unavailable(socket)]
     if hasattr(sockets, "keys"):
         try:
             return [str(name) for name in sockets.keys()]
@@ -102,19 +111,35 @@ def _socket_names(sockets: Any) -> list[str]:
     return [_socket_name(socket) for socket in _socket_items(sockets)]
 
 
-def _get_socket(sockets: Any, name: str) -> Any | None:
+def _get_socket(sockets: Any, name: str, *, available_only: bool = False) -> Any | None:
     getter = getattr(sockets, "get", None)
     if callable(getter):
         socket = getter(name)
-        if socket is not None:
+        if socket is not None and not (available_only and _socket_unavailable(socket)):
             return socket
     for socket in _socket_items(sockets):
+        if available_only and _socket_unavailable(socket):
+            continue
         if _socket_name(socket) == name or _socket_identifier(socket) == name:
             return socket
     return None
 
 
-def _node_info(node: Any, include_sockets: bool = True) -> dict[str, Any]:
+def _find_socket(sockets: Any, name: str, direction: str, *, available_only: bool) -> tuple[Any | None, dict | None]:
+    """Resolve a socket for a write by name or identifier, or return the error to report."""
+    socket = _get_socket(sockets, name, available_only=available_only)
+    if socket is not None:
+        return socket, None
+    available = f"Available {direction.lower()}s: {', '.join(_socket_names(sockets, available_only=available_only))}"
+    if available_only and _get_socket(sockets, name) is not None:
+        return None, skill_error(
+            f"{direction} socket unavailable: {name}",
+            f"The node's current mode disables this socket. {available}",
+        )
+    return None, skill_error(f"{direction} socket not found: {name}", available)
+
+
+def _node_info(node: Any, include_sockets: bool = True, *, available_only: bool = False) -> dict[str, Any]:
     info = {
         "name": getattr(node, "name", None),
         "type": getattr(node, "type", None),
@@ -123,8 +148,11 @@ def _node_info(node: Any, include_sockets: bool = True) -> dict[str, Any]:
         "location": list(getattr(node, "location", []) or []),
     }
     if include_sockets:
-        info["inputs"] = [_socket_info(socket) for socket in _socket_items(getattr(node, "inputs", []))]
-        info["outputs"] = [_socket_info(socket) for socket in _socket_items(getattr(node, "outputs", []))]
+        for key in ("inputs", "outputs"):
+            sockets = _socket_items(getattr(node, key, []))
+            info[key] = [
+                _socket_info(socket) for socket in sockets if not (available_only and _socket_unavailable(socket))
+            ]
     return info
 
 
@@ -818,17 +846,13 @@ def connect_nodes(
             return skill_error(f"Node not found: {from_node}", f"No source node named '{from_node}'.")
         if target is None:
             return skill_error(f"Node not found: {to_node}", f"No target node named '{to_node}'.")
-        source_socket = _get_socket(source.outputs, from_socket)
-        target_socket = _get_socket(target.inputs, to_socket)
-        if source_socket is None:
-            return skill_error(
-                f"Output socket not found: {from_socket}",
-                f"Available outputs: {', '.join(_socket_names(source.outputs))}",
-            )
-        if target_socket is None:
-            return skill_error(
-                f"Input socket not found: {to_socket}", f"Available inputs: {', '.join(_socket_names(target.inputs))}"
-            )
+        available_only = resolved.get("kind") == "compositor"
+        source_socket, error = _find_socket(source.outputs, from_socket, "Output", available_only=available_only)
+        if error:
+            return error
+        target_socket, error = _find_socket(target.inputs, to_socket, "Input", available_only=available_only)
+        if error:
+            return error
         link = node_tree.links.new(source_socket, target_socket)
         return skill_success(
             f"Connected {from_node}.{from_socket} to {to_node}.{to_socket}",
@@ -898,11 +922,9 @@ def set_node_input(node_tree_ref: Mapping[str, Any], node_name: str, socket: str
         node = _collection_get(node_tree.nodes, node_name)
         if node is None:
             return skill_error(f"Node not found: {node_name}", f"No node named '{node_name}'.")
-        target = _get_socket(node.inputs, socket)
-        if target is None:
-            return skill_error(
-                f"Input socket not found: {socket}", f"Available inputs: {', '.join(_socket_names(node.inputs))}"
-            )
+        target, error = _find_socket(node.inputs, socket, "Input", available_only=resolved.get("kind") == "compositor")
+        if error:
+            return error
         normalized = _set_socket_value(target, value)
         return skill_success(
             f"Set {socket} on {node_name}",

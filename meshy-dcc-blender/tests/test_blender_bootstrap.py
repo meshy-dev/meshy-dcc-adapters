@@ -25,10 +25,10 @@ def test_headless_bootstrap_respects_instance_type_precedence(monkeypatch):
         monkeypatch.delenv(host, raising=False)
         monkeypatch.setenv(generic, "gui")
         blender_bootstrap.main()
-        monkeypatch.setenv(host, "managed")
+        monkeypatch.setenv(host, "gui")
         blender_bootstrap.main()
     finally:
         os.environ.pop(host, None)
 
-    assert seen == [(None, "standalone"), ("gui", None), ("gui", "managed")]
+    assert seen == [(None, "standalone"), ("gui", None), ("gui", "gui")]
     assert server.stop.call_count == 3

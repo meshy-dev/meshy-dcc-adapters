@@ -79,6 +79,11 @@ Scene operations accept an optional `scene_name` and default to the active scene
 - Reads of a 5.0–5.2 group do not enable rendering. The result key `use_nodes`
   reports the effective enabled state for compatibility.
 - In-place writes reject linked/override data and groups with multiple users.
+  `setup_compositor_tree(template="empty")` only enables compositing, so it
+  accepts a shared group.
+- Node results list only the sockets the node's current mode uses. On a Color
+  Mix node use `A_Color`/`B_Color` (or `A`/`B`); connections and values for
+  disabled sockets such as `A_Float` are rejected.
   `clear_compositor_tree` and `setup_compositor_tree(clear=true)` replace only the
   selected scene's group binding. The old group is retained even when unused.
 - Catalogue entries report host-resolved `id`, `legacy_id` when renamed, and RNA

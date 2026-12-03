@@ -86,11 +86,21 @@ class FakeObject:
         self._selected = bool(state)
 
 
+def _collection(name, objects=(), hide_render=False):
+    return SimpleNamespace(name=name, objects=objects, hide_render=hide_render)
+
+
+def _layer(collection, children=(), exclude=False):
+    return SimpleNamespace(collection=collection, children=list(children), exclude=exclude)
+
+
 def _bpy_with_scene(objects):
     bpy = make_mock_bpy()
     bpy.data.objects = FakeObjects(objects)
     bpy.context.scene = FakeScene()
     bpy.context.view_layer.objects.active = None
+    # Every object sits in the render-enabled scene collection by default.
+    bpy.context.view_layer.layer_collection = _layer(_collection("Scene Collection", bpy.data.objects))
     return bpy
 
 
@@ -665,3 +675,54 @@ def test_usd_requests_and_verifies_bound_materials(tmp_path, materials):
         assert result["success"], result
         assert result["context"]["material_expectations_complete"] is False
         assert "Render modifiers" in str(result["context"]["warnings"])
+
+
+def test_usd_material_check_follows_collection_render_visibility(tmp_path):
+    def textured(name, material=None):
+        obj = FakeObject(name)
+        obj.material_slots = [SimpleNamespace(material=SimpleNamespace(name=material))] if material else []
+        obj.data.polygons = [SimpleNamespace(material_index=0)]
+        return obj
+
+    clay, nested_clay, plain = textured("Clay", "Clay"), textured("Nested", "NestedClay"), textured("Plain")
+    bpy = _bpy_with_scene([clay, nested_clay, plain])
+    bpy.context.view_layer.objects = [clay, nested_clay, plain]
+    render_off = _layer(_collection("RenderOff", [clay], hide_render=True), [_layer(_collection("Child", [nested_clay]))])
+    render_on = _layer(_collection("RenderOn", [plain]))
+    root = _layer(_collection("Scene Collection", []), [render_off, render_on])
+    bpy.context.view_layer.layer_collection = root
+    operator = bpy.ops.wm.usd_export
+    operator.get_rna_type.return_value.properties = [
+        SimpleNamespace(identifier=name) for name in ("export_materials", "generate_preview_surface", "evaluation_mode")
+    ]
+    operator.side_effect = _write_file_operator("#usda 1.0\n")
+    target = tmp_path / "scene.usda"
+
+    def export():
+        return load_and_call("blender-interchange/scripts/export_usd.py", bpy, path=str(target))
+
+    # Viewport-visible meshes in a render-disabled collection (and its children)
+    # are not part of a default render-mode export, so zero materials is correct.
+    result = export()
+    assert result["success"], result
+    assert result["context"].get("expected_material_count", 0) == 0
+
+    # A second link through a render-enabled collection makes Blender export it.
+    render_on.collection.objects.append(clay)
+    result = export()
+    assert not result["success"], result
+    assert result["context"]["material_names"] == ["Clay"], result
+    render_on.collection.objects.remove(clay)
+
+    # An excluded layer collection does not enable render export.
+    root.children.append(_layer(_collection("Excluded", [clay]), exclude=True))
+    assert export()["success"]
+
+    # When the layer tree cannot be read, report incomplete expectations instead
+    # of failing a written file.
+    bpy.context.view_layer.layer_collection = None
+    result = export()
+    assert result["success"], result
+    assert result["context"]["material_expectations_complete"] is False
+    assert result["context"]["expected_material_count"] == 0
+    assert "visibility" in str(result["context"]["warnings"])

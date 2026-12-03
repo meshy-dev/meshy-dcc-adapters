@@ -185,9 +185,60 @@ def _write_basic_obj(bpy: Any, path: Path, object_names: Sequence[str] | None = 
             vertex_offset += len(vertices)
 
 
+def _object_key(obj: Any) -> str:
+    # Linked-library objects can share a local object's name.
+    key = getattr(obj, "name_full", None)
+    return key if isinstance(key, str) else obj.name
+
+
+def _render_enabled_objects(view_layer: Any) -> set[str] | None:
+    """Return the objects a render depsgraph of ``view_layer`` includes, or None if unreadable.
+
+    Blender enables an object for render when any non-excluded layer-collection
+    path reaches it without a render-disabled collection on the way. Restrictions
+    are inherited by child collections, and the object's own ``hide_render`` is
+    checked separately.
+    """
+    try:
+        enabled = set()
+        pending = [view_layer.layer_collection]
+        while pending:
+            layer = pending.pop()
+            collection = layer.collection
+            excluded, hidden = layer.exclude, collection.hide_render
+            if not isinstance(excluded, bool) or not isinstance(hidden, bool):
+                return None
+            if excluded or hidden:
+                continue
+            enabled.update(_object_key(obj) for obj in collection.objects)
+            pending.extend(layer.children)
+        return enabled
+    except Exception:
+        return None
+
+
+def _render_exported(obj: Any, enabled: set[str] | None, from_collection: bool) -> bool | None:
+    """Whether a render-mode USD export writes ``obj`` itself; None when unknown."""
+    if getattr(obj, "hide_render", False) is True:
+        return False
+    if getattr(obj, "instance_type", None) in {"VERTS", "FACES"} and getattr(obj, "show_instancer_for_render", True) is False:
+        return False
+    if enabled is None:
+        return None
+    if _object_key(obj) not in enabled:
+        # A collection export builds its own depsgraph from that collection.
+        return None if from_collection else False
+    if from_collection:
+        visible_get = getattr(obj, "visible_get", None)
+        if not callable(visible_get) or visible_get() is not True:
+            return None
+    return True
+
+
 def _bound_usd_materials(
     bpy: Any, options: dict, selected: bool, selected_names: list[str], evaluation_mode: str
-) -> tuple[list[str], bool]:
+) -> tuple[list[str], list[str]]:
+    """Return material names Blender is certain to export, plus why other expectations are unknown."""
     collection_name = options.get("collection")
     if collection_name:
         collection = bpy.data.collections.get(collection_name)
@@ -201,27 +252,34 @@ def _bound_usd_materials(
             objects = [obj for obj in objects if collection is not None and obj.name in collection.all_objects]
 
     names = set()
-    unknown_materials = False
+    unknown = set()
     depsgraph = None
     render = evaluation_mode == "RENDER"
     evaluation_flag = "show_render" if render else "show_viewport"
+    enabled = _render_enabled_objects(bpy.context.view_layer) if render else None
     for obj in objects:
-        if obj is None or getattr(obj, "hide_render" if render else "hide_viewport", False):
-            continue
-        visible_get = getattr(obj, "visible_get", None)
-        if not render and callable(visible_get) and not visible_get():
-            continue
-        if obj.type not in {"MESH", "META", "FONT", "CURVE", "CURVES"}:
+        if obj is None or obj.type not in {"MESH", "META", "FONT", "CURVE", "CURVES"}:
             continue
         if obj.type in {"MESH", "META", "FONT"} and options.get("export_meshes") is False:
             continue
         if obj.type in {"CURVE", "CURVES"} and options.get("export_curves") is False:
             continue
+        if render:
+            exported = _render_exported(obj, enabled, bool(collection_name))
+            if exported is None:
+                unknown.add("visibility")
+                continue
+            if not exported:
+                continue
+        else:
+            visible_get = getattr(obj, "visible_get", None)
+            if getattr(obj, "hide_viewport", False) or (callable(visible_get) and not visible_get()):
+                continue
         has_modifiers = any(getattr(modifier, evaluation_flag, False) for modifier in getattr(obj, "modifiers", []))
         if has_modifiers:
             # Render export builds its own depsgraph, which can produce different geometry.
             if render:
-                unknown_materials = True
+                unknown.add("modifiers")
                 continue
             if depsgraph is None:
                 depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -236,7 +294,7 @@ def _bound_usd_materials(
         indices = {poly.material_index for poly in getattr(obj.data, "polygons", [])}
         if len(indices) > 1:
             names.update(slots[i].name for i in indices if 0 <= i < len(slots) and slots[i] is not None)
-    return sorted(names), unknown_materials
+    return sorted(names), sorted(unknown)
 
 
 
@@ -323,7 +381,7 @@ def _export_by_format(
         return [], [], error, {}
     warnings = []
     expected_materials = []
-    unknown_materials = False
+    unknown_materials = []
     try:
         if format == "fbx":
             _call_with_options(
@@ -405,8 +463,12 @@ def _export_by_format(
             warnings.append("USD material verification unavailable for this file in the running Blender build.")
         elif material_count < len(expected_materials):
             warnings.append(f"USD export wrote {material_count} of {len(expected_materials)} material(s).")
-        if unknown_materials:
+        if "modifiers" in unknown_materials:
             warnings.append("Render modifiers may change material assignments. Full USD material comparison is unavailable.")
+        if "visibility" in unknown_materials:
+            warnings.append(
+                "Render visibility of some objects could not be determined; their materials were not compared."
+            )
     return written, warnings, None, material_check
 
 

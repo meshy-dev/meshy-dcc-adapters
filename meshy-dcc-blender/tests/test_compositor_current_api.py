@@ -133,3 +133,127 @@ def test_current_shared_compositor_group_cannot_be_cleared_in_place():
     result = _call("clear_compositor_tree", bpy)
     assert result["success"], result
     assert local.use_fake_user
+
+
+def _mix_socket(node, name, identifier, unavailable, value=0.0):
+    socket = FakeSocket(name, value)
+    socket.identifier = identifier
+    socket.is_unavailable = unavailable
+    socket._node = node
+    return socket
+
+
+def _with_color_mix_sockets(tree):
+    """Make new ShaderNodeMix nodes carry Blender's full socket set in RGBA mode."""
+    new_node = tree.nodes.new
+
+    def new(type):  # noqa: A002
+        node = new_node(type)
+        if type == "ShaderNodeMix":
+            inputs = [("Factor", "Factor_Float", False), ("Factor", "Factor_Vector", True)]
+            for data_type, active in (("Float", False), ("Vector", False), ("Color", True), ("Rotation", False)):
+                inputs += [("A", f"A_{data_type}", not active), ("B", f"B_{data_type}", not active)]
+            node.inputs = FakeSocketCollection(_mix_socket(node, *entry) for entry in inputs)
+            node.outputs = FakeSocketCollection(
+                _mix_socket(node, "Result", f"Result_{data_type}", data_type != "Color")
+                for data_type in ("Float", "Vector", "Color", "Rotation")
+            )
+        return node
+
+    tree.nodes.new = new
+
+
+def test_current_color_mix_lists_and_accepts_only_available_sockets():
+    bpy, scene = _modern_bpy()
+    assert _call("setup_compositor_tree", bpy)["success"]
+    tree = scene.compositing_node_group
+    _with_color_mix_sockets(tree)
+    assert _call("create_compositor_node", bpy, node_type="blur", name="Blur")["success"]
+
+    created = _call("create_compositor_node", bpy, node_type="mix color", name="Mix")
+
+    assert created["success"], created
+    node = created["context"]["node"]
+    assert [item["identifier"] for item in node["inputs"]] == ["Factor_Float", "A_Color", "B_Color"]
+    assert [item["identifier"] for item in node["outputs"]] == ["Result_Color"]
+    listed = _call("get_compositor_node_value", bpy, node_name="Mix")
+    assert [item["identifier"] for item in listed["context"]["inputs"]] == ["Factor_Float", "A_Color", "B_Color"]
+    generic = load_and_call(
+        "blender-shader-nodes/scripts/list_node_sockets.py", bpy, node_tree_ref={"kind": "compositor"}, node_name="Mix"
+    )
+    flagged = {item["identifier"]: item["is_unavailable"] for item in generic["context"]["inputs"]}
+    assert flagged["A_Float"] is True and flagged["A_Color"] is False
+
+    links_before = len(tree.links)
+    ref = {"kind": "compositor"}
+    for script, kwargs in (
+        ("connect_compositor_nodes", {"from_node": "Blur", "from_socket": "Image", "to_node": "Mix", "to_socket": "A_Float"}),
+        ("connect_compositor_nodes", {"from_node": "Mix", "from_socket": "Result_Float", "to_node": "Blur", "to_socket": "Image"}),
+        ("set_compositor_node_value", {"node_name": "Mix", "socket": "Factor_Vector", "value": [1.0, 1.0, 1.0]}),
+    ):
+        rejected = _call(script, bpy, **kwargs)
+        assert not rejected["success"], rejected
+        assert "unavailable" in rejected["message"].lower(), rejected
+    for script, kwargs in (
+        ("connect_nodes", {"node_tree_ref": ref, "from_node": "Blur", "from_socket": "Image", "to_node": "Mix", "to_socket": "A_Float"}),
+        ("set_node_input", {"node_tree_ref": ref, "node_name": "Mix", "socket": "A_Float", "value": 1.0}),
+    ):
+        rejected = load_and_call(f"blender-shader-nodes/scripts/{script}.py", bpy, **kwargs)
+        assert not rejected["success"], rejected
+        assert "unavailable" in rejected["message"].lower(), rejected
+    assert len(tree.links) == links_before
+
+    linked = _call(
+        "connect_compositor_nodes", bpy, from_node="Blur", from_socket="Image", to_node="Mix", to_socket="A_Color"
+    )
+    assert linked["success"], linked
+    assert linked["context"]["link"]["to_socket_identifier"] == "A_Color"
+    by_name = _call("connect_compositor_nodes", bpy, from_node="Mix", from_socket="Result", to_node="Blur", to_socket="Image")
+    assert by_name["context"]["link"]["from_socket_identifier"] == "Result_Color"
+    factor = _call("set_compositor_node_value", bpy, node_name="Mix", socket="Factor", value=0.25)
+    assert factor["success"], factor
+    assert tree.nodes.get("Mix").inputs.get("Factor_Float").default_value == 0.25
+
+
+def test_current_empty_template_enables_a_shared_group_without_editing_it():
+    bpy, scene = _modern_bpy()
+    tree = bpy.data.node_groups.new("Shared", "CompositorNodeTree")
+    tree.users = 2
+    scene.compositing_node_group = tree
+
+    result = _call("setup_compositor_tree", bpy, template="empty")
+
+    assert result["success"], result
+    assert scene.compositing_node_group is tree
+    assert scene.render.use_compositing
+    assert len(tree.nodes) == 0 and len(tree.links) == 0 and tree.interface.items_tree == []
+
+
+def test_current_in_place_writes_reject_shared_and_linked_groups():
+    for owner in ("users", "library"):
+        bpy, scene = _modern_bpy()
+        tree = bpy.data.node_groups.new("Shared", "CompositorNodeTree")
+        blur = tree.nodes.new("CompositorNodeBlur")
+        viewer = tree.nodes.new("CompositorNodeViewer")
+        scene.compositing_node_group = tree
+        scene.render.use_compositing = True
+        if owner == "users":
+            tree.users = 2
+        else:
+            tree.library = SimpleNamespace(filepath="//shared.blend")
+        snapshot = (list(tree.nodes), list(tree.links), list(tree.interface.items_tree), blur.inputs.get("Size X").default_value)
+
+        for script, kwargs in (
+            ("setup_compositor_tree", {}),
+            ("create_compositor_node", {"node_type": "blur"}),
+            ("delete_compositor_node", {"node_name": blur.name}),
+            ("connect_compositor_nodes", {"from_node": blur.name, "from_socket": "Image", "to_node": viewer.name, "to_socket": "Image"}),
+            ("set_compositor_node_value", {"node_name": blur.name, "socket": "Size X", "value": 4.0}),
+        ):
+            result = _call(script, bpy, **kwargs)
+            assert not result["success"], (owner, script, result)
+            expected = "multiple users" if owner == "users" else "linked/override"
+            assert expected in str(result).lower(), (owner, script, result)
+
+        assert scene.compositing_node_group is tree
+        assert (list(tree.nodes), list(tree.links), list(tree.interface.items_tree), blur.inputs.get("Size X").default_value) == snapshot
