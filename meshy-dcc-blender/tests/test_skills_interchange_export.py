@@ -86,8 +86,8 @@ class FakeObject:
         self._selected = bool(state)
 
 
-def _collection(name, objects=(), hide_render=False):
-    return SimpleNamespace(name=name, objects=objects, hide_render=hide_render)
+def _collection(name, objects=(), hide_render=False, children=()):
+    return SimpleNamespace(name=name, objects=objects, hide_render=hide_render, children=children)
 
 
 def _layer(collection, children=(), exclude=False):
@@ -726,3 +726,92 @@ def test_usd_material_check_follows_collection_render_visibility(tmp_path):
     assert result["context"]["material_expectations_complete"] is False
     assert result["context"]["expected_material_count"] == 0
     assert "visibility" in str(result["context"]["warnings"])
+
+
+def test_usd_checks_materials_in_a_reincluded_child_collection(tmp_path):
+    parent_mesh = FakeObject("ParentMesh")
+    child_mesh = FakeObject("ChildMesh")
+    for obj, name in [(parent_mesh, "ParentClay"), (child_mesh, "ChildClay")]:
+        obj.material_slots = [SimpleNamespace(material=SimpleNamespace(name=name))]
+        obj.data.polygons = [SimpleNamespace(material_index=0)]
+    bpy = _bpy_with_scene([parent_mesh, child_mesh])
+    bpy.context.view_layer.objects = [child_mesh]
+    child = _layer(_collection("Child", [child_mesh]))
+    parent = _layer(_collection("Parent", [parent_mesh]), [child], exclude=True)
+    bpy.context.view_layer.layer_collection = _layer(_collection("Scene Collection"), [parent])
+    operator = bpy.ops.wm.usd_export
+    operator.get_rna_type.return_value.properties = [SimpleNamespace(identifier="export_materials")]
+    operator.side_effect = _write_file_operator('#usda 1.0\ndef Mesh "ChildMesh" {}\n')
+
+    result = load_and_call("blender-interchange/scripts/export_usd.py", bpy, path=str(tmp_path / "scene.usda"))
+
+    assert not result["success"], result
+    assert result["context"]["material_names"] == ["ChildClay"]
+    assert result["context"]["material_expectations_complete"] is True
+
+
+def test_usd_render_checks_viewport_hidden_materials_in_a_named_collection(tmp_path):
+    cube = FakeObject("Cube")
+    cube.hide_viewport = True
+    cube.visible_get = lambda: False
+    cube.material_slots = [SimpleNamespace(material=SimpleNamespace(name="Clay"))]
+    cube.data.polygons = [SimpleNamespace(material_index=0)]
+    bpy = _bpy_with_scene([cube])
+    collection = _collection("Props", [cube])
+    collection.all_objects = collection.objects
+    bpy.data.collections = {collection.name: collection}
+    bpy.context.view_layer.layer_collection = _layer(_collection("Scene Collection"), [_layer(collection)])
+    operator = bpy.ops.wm.usd_export
+    operator.get_rna_type.return_value.properties = [
+        SimpleNamespace(identifier=name) for name in ("export_materials", "evaluation_mode", "collection")
+    ]
+    operator.side_effect = _write_file_operator('#usda 1.0\ndef Material "Clay" {}\n')
+
+    result = load_and_call(
+        "blender-interchange/scripts/export_usd.py", bpy, path=str(tmp_path / "scene.usda"),
+        options={"collection": collection.name, "evaluation_mode": "RENDER"},
+    )
+
+    assert result["success"], result
+    assert result["context"]["material_names"] == ["Clay"]
+    assert result["context"]["exported_material_count"] == 1
+    assert result["context"]["material_expectations_complete"] is True
+    assert not result["context"]["warnings"]
+
+
+@pytest.mark.parametrize(
+    ("restriction", "outside_link", "materials"),
+    [("hide_render", True, []), ("exclude", False, []), ("exclude", True, ["Clay"])],
+)
+def test_usd_named_collection_requires_render_paths_in_collection_and_view_layer(
+    tmp_path, restriction, outside_link, materials
+):
+    cube = FakeObject("Cube")
+    cube.hide_viewport = True
+    cube.visible_get = lambda: False
+    cube.material_slots = [SimpleNamespace(material=SimpleNamespace(name="Clay"))]
+    cube.data.polygons = [SimpleNamespace(material_index=0)]
+    bpy = _bpy_with_scene([cube])
+    nested = _collection("Nested", [cube], hide_render=restriction == "hide_render")
+    props = _collection("Props", children=[nested])
+    props.all_objects = [cube]
+    bpy.data.collections = {props.name: props}
+    props_layer = _layer(props, [_layer(nested, exclude=restriction == "exclude")])
+    outside = _layer(_collection("Outside", [cube] if outside_link else []))
+    bpy.context.view_layer.layer_collection = _layer(_collection("Scene Collection"), [props_layer, outside])
+    operator = bpy.ops.wm.usd_export
+    operator.get_rna_type.return_value.properties = [
+        SimpleNamespace(identifier=name) for name in ("export_materials", "evaluation_mode", "collection")
+    ]
+    prims = "".join(f'def Material "{name}" {{}}\n' for name in materials)
+    operator.side_effect = _write_file_operator("#usda 1.0\n" + prims)
+
+    result = load_and_call(
+        "blender-interchange/scripts/export_usd.py", bpy, path=str(tmp_path / "scene.usda"),
+        options={"collection": props.name, "evaluation_mode": "RENDER"},
+    )
+
+    assert result["success"], result
+    assert result["context"].get("material_names", []) == materials
+    assert result["context"].get("expected_material_count", 0) == len(materials)
+    assert not result["context"]["warnings"]

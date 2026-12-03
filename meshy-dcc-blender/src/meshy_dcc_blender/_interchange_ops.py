@@ -191,15 +191,34 @@ def _object_key(obj: Any) -> str:
     return key if isinstance(key, str) else obj.name
 
 
-def _render_enabled_objects(view_layer: Any) -> set[str] | None:
-    """Return the objects a render depsgraph of ``view_layer`` includes, or None if unreadable.
+def _render_enabled_collection_objects(collection: Any) -> set[str] | None:
+    """Find render-enabled links below the named collection itself."""
+    enabled = set()
+    pending = [collection]
+    while pending:
+        current = pending.pop()
+        hidden = current.hide_render
+        if not isinstance(hidden, bool):
+            return None
+        if not hidden:
+            enabled.update(_object_key(obj) for obj in current.objects)
+            pending.extend(current.children)
+    return enabled
 
-    Blender enables an object for render when any non-excluded layer-collection
-    path reaches it without a render-disabled collection on the way. Restrictions
-    are inherited by child collections, and the object's own ``hide_render`` is
-    checked separately.
+
+def _render_enabled_objects(view_layer: Any, export_collection: Any = None) -> set[str] | None:
+    """Return render-enabled objects in the export scope, or None if unreadable.
+
+    A collection's render restriction applies to its entire branch. An excluded
+    layer collection can have re-included children.
     """
     try:
+        collection_keys = None
+        if export_collection is not None:
+            # Named exports filter the active view layer by render-enabled links below the named collection.
+            collection_keys = _render_enabled_collection_objects(export_collection)
+            if not collection_keys:
+                return collection_keys
         enabled = set()
         pending = [view_layer.layer_collection]
         while pending:
@@ -208,16 +227,18 @@ def _render_enabled_objects(view_layer: Any) -> set[str] | None:
             excluded, hidden = layer.exclude, collection.hide_render
             if not isinstance(excluded, bool) or not isinstance(hidden, bool):
                 return None
-            if excluded or hidden:
+            if hidden:
                 continue
-            enabled.update(_object_key(obj) for obj in collection.objects)
+            if not excluded:
+                keys = map(_object_key, collection.objects)
+                enabled.update(key for key in keys if collection_keys is None or key in collection_keys)
             pending.extend(layer.children)
         return enabled
     except Exception:
         return None
 
 
-def _render_exported(obj: Any, enabled: set[str] | None, from_collection: bool) -> bool | None:
+def _render_exported(obj: Any, enabled: set[str] | None) -> bool | None:
     """Whether a render-mode USD export writes ``obj`` itself; None when unknown."""
     if getattr(obj, "hide_render", False) is True:
         return False
@@ -225,14 +246,7 @@ def _render_exported(obj: Any, enabled: set[str] | None, from_collection: bool) 
         return False
     if enabled is None:
         return None
-    if _object_key(obj) not in enabled:
-        # A collection export builds its own depsgraph from that collection.
-        return None if from_collection else False
-    if from_collection:
-        visible_get = getattr(obj, "visible_get", None)
-        if not callable(visible_get) or visible_get() is not True:
-            return None
-    return True
+    return _object_key(obj) in enabled
 
 
 def _bound_usd_materials(
@@ -240,6 +254,7 @@ def _bound_usd_materials(
 ) -> tuple[list[str], list[str]]:
     """Return material names Blender is certain to export, plus why other expectations are unknown."""
     collection_name = options.get("collection")
+    collection = None
     if collection_name:
         collection = bpy.data.collections.get(collection_name)
         objects = collection.all_objects if collection is not None else []
@@ -256,7 +271,7 @@ def _bound_usd_materials(
     depsgraph = None
     render = evaluation_mode == "RENDER"
     evaluation_flag = "show_render" if render else "show_viewport"
-    enabled = _render_enabled_objects(bpy.context.view_layer) if render else None
+    enabled = _render_enabled_objects(bpy.context.view_layer, collection) if render else None
     for obj in objects:
         if obj is None or obj.type not in {"MESH", "META", "FONT", "CURVE", "CURVES"}:
             continue
@@ -265,7 +280,7 @@ def _bound_usd_materials(
         if obj.type in {"CURVE", "CURVES"} and options.get("export_curves") is False:
             continue
         if render:
-            exported = _render_exported(obj, enabled, bool(collection_name))
+            exported = _render_exported(obj, enabled)
             if exported is None:
                 unknown.add("visibility")
                 continue
