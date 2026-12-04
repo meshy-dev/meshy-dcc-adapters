@@ -7,14 +7,20 @@ import threading
 from contextvars import ContextVar, copy_context
 from typing import Any
 
-from meshy_dcc_core.bridge import BridgeRpcError
-from meshy_dcc_core.skill import skill_error, skill_success
+from meshy_dcc_core.bridge import BridgeRpcError, BridgeTimeoutError
+from meshy_dcc_core.skill import skill_error, skill_exception, skill_success
 from meshy_dcc_core.skills_helper import check_dcc_cancelled, current_job_id
 
 from meshy_dcc_godot.bridge import BRIDGE_MESSAGE_TOO_LARGE, call_host
 from meshy_dcc_godot.screenshot import finalize_screenshot, finalize_screenshot_batch
 
 current_action_name: ContextVar[str] = ContextVar("godot_capability_action", default="")
+
+_GODOT_RPC_ERRORS = {
+    -32000: "godot_editor_error",
+    -32001: "godot_runtime_unavailable",
+    -32002: "godot_runtime_error",
+}
 
 
 class _TypedActionCommitGuard:
@@ -61,6 +67,8 @@ def dispatch(action_name: str, params: dict[str, Any]) -> Any:
         else:
             result = call_host(f"capability.{action_name}", params)
     except BridgeRpcError as exc:
+        if exc.code in _GODOT_RPC_ERRORS:
+            return skill_error(exc.message, _GODOT_RPC_ERRORS[exc.code], code=exc.code)
         if exc.code != BRIDGE_MESSAGE_TOO_LARGE:
             raise
         data = exc.data if isinstance(exc.data, dict) else {}
@@ -75,6 +83,8 @@ def dispatch(action_name: str, params: dict[str, Any]) -> Any:
             max_bytes=data.get("max_bytes"),
             outcome=data.get("outcome", "unknown"),
         )
+    except BridgeTimeoutError as exc:
+        return skill_exception(exc, include_traceback=False)
     if (
         action_name == "get_scene_tree"
         and "scene_path" in params
