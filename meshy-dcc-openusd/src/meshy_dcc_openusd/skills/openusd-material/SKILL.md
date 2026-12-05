@@ -9,7 +9,7 @@ allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:
     dcc: openusd
-    version: "0.1.0"
+    version: "0.1.1"
     layer: domain
     search-hint: "openusd usd material shader PBR metallic roughness emissive clearcoat previewSurface texture UV normal map sRGB raw bind UsdShade suggest unbound dangling binding fix"
     tags: "openusd, usd, material, shader, pbr, metallic, roughness, emissive, preview-surface, binding, suggest, unbound, dangling"
