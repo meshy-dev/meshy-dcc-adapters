@@ -30,6 +30,7 @@ project root and keeps all project setup files inside that directory. Setup
 rejects a `.meshy-dcc` entry that is a symbolic link, a Windows reparse point
 such as a junction, or a file. The launch plan and `.gitignore` must also be
 inside that directory and free of symbolic links or Windows reparse points.
+Keep the project directory unchanged while installation is running.
 
 `start-instance` runs `meshy-dcc-openusd serve --project <project>`. The
 project becomes the first workspace root and the working directory; the
