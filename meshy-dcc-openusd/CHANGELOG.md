@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1 (2026-12-06)
+
+- Preserve existing project launch plans owned by another connector or whose
+  owner cannot be identified. OpenUSD reinstallations still update their own plans.
+
 ## 0.1.0 (2026-12-05)
 
 First Meshy release. Versions restart at 0.1.0 and are unrelated to the

@@ -10,7 +10,7 @@ allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:
     dcc: openusd
-    version: "0.1.0"
+    version: "0.1.1"
     layer: domain
     search-hint: "openusd usd timeline otio opentimelineio edit clip track timecode round trip parity"
     tags: "openusd, usd, timeline, otio, opentimelineio, edit, clip, track, timecode"

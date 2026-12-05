@@ -9,7 +9,7 @@ allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:
     dcc: openusd
-    version: "0.1.0"
+    version: "0.1.1"
     layer: domain
     search-hint: "openusd usd camera light distant sphere dome HDRI transform visibility hide show"
     tags: "openusd, usd, camera, light, distant-light, sphere-light, dome-light, hdri, transform, visibility"

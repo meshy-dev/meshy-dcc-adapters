@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import List, Optional, Sequence
 
 from meshy_dcc_openusd.meshy_import import ROOTS_ENV
@@ -45,15 +46,36 @@ def install_project(argv: Sequence[str]) -> int:
             "executable": str(sidecar),
             "argv": ["{executable}", "serve", "--project", "{project}"],
         }
-        folder = project / LAUNCH_PLAN.parent
+        plan_path = project / LAUNCH_PLAN
+        if plan_path.exists() or plan_path.is_symlink():
+            existing = None
+            if not plan_path.is_symlink() and plan_path.is_file():
+                try:
+                    existing = json.loads(plan_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    pass
+            owner = existing.get("dcc_type") if isinstance(existing, dict) else None
+            if not isinstance(owner, str) or not owner.strip():
+                raise ValueError(
+                    f"Cannot install OpenUSD: cannot identify the owner of {plan_path}. "
+                    "Choose a separate project directory for OpenUSD."
+                )
+            if owner.lower() != plan["dcc_type"]:
+                raise ValueError(
+                    f"Cannot install OpenUSD: {plan_path} belongs to {owner!r}. "
+                    "Choose a separate project directory for OpenUSD."
+                )
+
+        folder = plan_path.parent
         folder.mkdir(exist_ok=True)
         ignore = folder / ".gitignore"
         if not ignore.exists():
             ignore.write_text("*\n", encoding="utf-8")
-        staged = folder / (LAUNCH_PLAN.name + ".tmp")
-        staged.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
-        os.replace(str(staged), str(project / LAUNCH_PLAN))
-        report.update(ok=True, launch_plan=str(project / LAUNCH_PLAN))
+        with TemporaryDirectory(dir=folder) as staging:
+            staged = Path(staging) / plan_path.name
+            staged.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+            os.replace(staged, plan_path)
+        report.update(ok=True, launch_plan=str(plan_path))
     except (OSError, ValueError) as exc:
         report["error"] = str(exc)
     print(json.dumps(report, sort_keys=True))

@@ -21,6 +21,10 @@ checks that `pxr` imports and writes `<project>/.meshy-dcc/launch-plan.json`
 project and the package directory is written, and there is no host path to
 find.
 
+Meshy DCC uses one launch plan per project directory. Reinstalling OpenUSD
+updates its own plan. If the existing plan belongs to another connector or its
+owner cannot be identified, use a separate project directory for OpenUSD.
+
 `start-instance` runs `meshy-dcc-openusd serve --project <project>`. The
 project becomes the first workspace root and the working directory; the
 `meshy-openusd` tools write stages, assets and packages only inside the roots.

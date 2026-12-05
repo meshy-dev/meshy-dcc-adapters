@@ -46,6 +46,60 @@ def test_install_project_writes_the_launch_plan(tmp_path, capsys, monkeypatch):
 
 
 @pytest.mark.parametrize(
+    ("contents", "owner"),
+    [
+        (b'{"schema_version": 1, "dcc_type": "godot", "executable": "/Godot", "argv": ["{executable}"]}\n', "godot"),
+        (b"{broken json", "cannot identify"),
+        (b"[]", "cannot identify"),
+    ],
+)
+def test_install_project_preserves_a_plan_it_does_not_own(tmp_path, capsys, monkeypatch, contents, owner):
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=True))
+    plan_file = tmp_path / "usd-project" / project.LAUNCH_PLAN
+    plan_file.parent.mkdir(parents=True)
+    plan_file.write_bytes(contents)
+
+    code, report, _, _ = _install(tmp_path, capsys, make_project=False)
+
+    assert plan_file.read_bytes() == contents
+    assert code == 1 and report["ok"] is False
+    assert owner in report["error"]
+    assert "separate project directory" in report["error"]
+    assert list(plan_file.parent.iterdir()) == [plan_file]
+
+
+def test_install_project_preserves_a_dangling_plan_symlink(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=True))
+    plan_file = tmp_path / "usd-project" / project.LAUNCH_PLAN
+    plan_file.parent.mkdir(parents=True)
+    target = tmp_path / "missing-plan.json"
+    try:
+        plan_file.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"symlinks are unavailable: {exc}")
+
+    code, report, _, _ = _install(tmp_path, capsys, make_project=False)
+
+    assert code == 1 and "cannot identify" in report["error"]
+    assert plan_file.readlink() == target
+    assert not target.exists()
+
+
+def test_install_project_updates_its_existing_plan(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=True))
+    plan_file = tmp_path / "usd-project" / project.LAUNCH_PLAN
+    plan_file.parent.mkdir(parents=True)
+    plan_file.write_text('{"dcc_type": "OpenUSD", "executable": "/old/meshy-dcc-openusd"}', encoding="utf-8")
+
+    code, report, _, sidecar = _install(tmp_path, capsys, make_project=False)
+
+    assert code == 0 and report["ok"] is True, report
+    plan = json.loads(plan_file.read_text(encoding="utf-8"))
+    assert plan["dcc_type"] == "openusd"
+    assert plan["executable"] == str(sidecar)
+
+
+@pytest.mark.parametrize(
     ("kwargs", "message"),
     [
         ({"make_project": False}, "project is not a directory"),
