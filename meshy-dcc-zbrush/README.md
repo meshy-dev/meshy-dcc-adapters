@@ -13,7 +13,7 @@ Supports ZBrush 2026.1 to 2026.2 on macOS (Apple Silicon) and Windows x64.
 
 - ZBrush 2026.1 or newer (its Python SDK and `-script` command line) on macOS
   arm64 or Windows x64.
-- `meshy-dcc-core >= 0.2.0, < 0.3.0`. The Meshy DCC package bundles CPython
+- `meshy-dcc-core >= 0.2.0, < 0.4.0`. The Meshy DCC package bundles CPython
   3.11 and Core, so no Python install is needed.
 
 ## With Meshy DCC

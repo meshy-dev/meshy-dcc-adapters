@@ -3,7 +3,7 @@ name: godot-particle
 description: >-
   Domain skill — Add GPUParticles2D or GPUParticles3D. Configure a ParticleProcessMaterial. Set particle color gradient points. Apply a deterministic particle preset. Return particle system properties.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

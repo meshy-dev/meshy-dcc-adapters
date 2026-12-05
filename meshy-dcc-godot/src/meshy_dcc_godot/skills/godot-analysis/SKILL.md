@@ -3,7 +3,7 @@ name: godot-analysis
 description: >-
   Domain skill — Count nodes and high-cost scene features. Map edited-scene signal flow. Find project resources with no text references. Return project file, scene, script, and resource counts.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

@@ -92,7 +92,7 @@ versions, different `sys.path`, and different site-packages:
 | Wrapper (service side) | the `meshy-dcc-freecad` CLI, server, and `doctor`, plus the process that launches `FreeCADCmd` | **3.7+** (`requires-python = ">=3.7"`) | the Meshy DCC package's CPython 3.11, or the environment you install the wheel into |
 | Host (FreeCAD side) | `src/meshy_dcc_freecad/freecad_driver.py` and every skill script | **3.10+** — the interpreter FreeCAD is built against and ships (3.11 in FreeCAD 1.0 and 1.1) | your FreeCAD installation |
 
-- `meshy-dcc-core` 0.2.x in the **wrapper** environment.
+- `meshy-dcc-core` 0.2.x or 0.3.x in the **wrapper** environment.
 - A FreeCAD version covered by the compatibility matrix below, with either a working
   `FreeCADCmd`/`freecadcmd` or an explicitly configured compatible executable Python
   interpreter and installed native FreeCAD library for the opt-in `python-module`

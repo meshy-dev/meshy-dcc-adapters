@@ -5,7 +5,7 @@ description: >-
   need active tool path, subtool inventory, or selection index. Not for sculpting,
   export, or subtool mutation — use zbrush-subtool or zbrush-interchange.
 license: MIT
-compatibility: "ZBrush 2026.1+; meshy-dcc-core 0.2.x"
+compatibility: "ZBrush 2026.1+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: Bash Read
 metadata:
   meshy-dcc:

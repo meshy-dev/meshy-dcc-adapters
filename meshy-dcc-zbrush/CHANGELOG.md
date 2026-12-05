@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.4 (2026-12-05)
+
+- Discover built-in ZBrush commands, serialize main-thread sidecar calls and add bounded macOS dialog recovery.
+- Rebuild with meshy-dcc-core 0.3.0.
+
 ## 0.1.3 (2026-11-09)
 
 - A call whose connection resets, closes or times out after the request was

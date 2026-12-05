@@ -5,7 +5,7 @@ description: >-
   through typed host operations. Use for session discovery and interchange;
   use sketchup-modeling for geometry changes. Never executes arbitrary Ruby.
 license: MIT
-compatibility: "SketchUp 2021+; external sidecar Python 3.9+; meshy-dcc-core 0.2.x"
+compatibility: "SketchUp 2021+; external sidecar Python 3.9+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: Python
 metadata:
   meshy-dcc:

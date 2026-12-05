@@ -6,7 +6,7 @@ description: >-
   has produced a solve; use freecad-analysis itself when all you need are the
   raw stress and displacement numbers.
 license: MIT
-compatibility: "Python 3.7+; FreeCAD 1.0.x or 1.1.x (see compat_matrix.json); meshy-dcc-core 0.2.x; orchestration only, no additional host binaries beyond those freecad-analysis needs"
+compatibility: "Python 3.7+; FreeCAD 1.0.x or 1.1.x (see compat_matrix.json); meshy-dcc-core 0.2.x or 0.3.x; orchestration only, no additional host binaries beyond those freecad-analysis needs"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

@@ -7,7 +7,7 @@ description: >-
   reference arcs to external assets. Create portable UsdGeom.Mesh polygon
   topology and UsdGeom.Points primitives for particles and point-based FX.
 license: MIT
-compatibility: "Python 3.9+; meshy-dcc-core 0.2.x; usd-core (pxr) OpenUSD runtime, text fallback without it"
+compatibility: "Python 3.9+; meshy-dcc-core 0.2.x or 0.3.x; usd-core (pxr) OpenUSD runtime, text fallback without it"
 allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:

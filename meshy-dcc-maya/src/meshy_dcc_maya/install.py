@@ -79,7 +79,7 @@ MIN_CORE_VERSION = "0.2.0"
 # minor, so a Core minor could silently break the Install SOP contract (0.20.34 changed the
 # Install SOP schema version). This adapter declares one canonical Core range across PyPI
 # metadata, docs, and the runtime requirement, so the bound is tightened here too.
-MAX_CORE_VERSION = "0.3.0"
+MAX_CORE_VERSION = "0.4.0"
 CORE_VERSION_REQUIREMENT = "meshy-dcc-core>=%s,<%s" % (MIN_CORE_VERSION, MAX_CORE_VERSION)
 MIN_MAYA_VERSION = 2020
 MAX_MAYA_VERSION = 2027

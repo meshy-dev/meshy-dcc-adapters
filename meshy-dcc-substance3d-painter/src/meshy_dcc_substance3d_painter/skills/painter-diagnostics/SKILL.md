@@ -2,7 +2,7 @@
 name: painter-diagnostics
 description: Read-only readiness diagnostics for a running Substance 3D Painter adapter.
 license: MIT
-compatibility: "Substance 3D Painter 8.1+ (Python 3.9+); meshy-dcc-core 0.2.x"
+compatibility: "Substance 3D Painter 8.1+ (Python 3.9+); meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: Python
 metadata:
   meshy-dcc:

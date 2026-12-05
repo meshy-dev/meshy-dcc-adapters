@@ -3,7 +3,7 @@ name: godot-scene-3d
 description: >-
   Domain skill — Add a primitive MeshInstance3D. Add or configure a Camera3D. Add or configure a 3D light. Add or configure a WorldEnvironment. Add and configure a GridMap. Create or update a StandardMaterial3D override.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

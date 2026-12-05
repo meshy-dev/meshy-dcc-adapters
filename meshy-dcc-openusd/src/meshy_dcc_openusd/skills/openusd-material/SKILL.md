@@ -4,7 +4,7 @@ description: >-
   Domain skill for USD material authoring. Create UsdShadeMaterial prims,
   attach PBR UsdPreviewSurface shaders, and bind materials to geometry prims.
 license: MIT
-compatibility: "Python 3.9+; meshy-dcc-core 0.2.x; requires pxr (usd-core) OpenUSD runtime"
+compatibility: "Python 3.9+; meshy-dcc-core 0.2.x or 0.3.x; requires pxr (usd-core) OpenUSD runtime"
 allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:

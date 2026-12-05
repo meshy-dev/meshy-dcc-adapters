@@ -6,7 +6,7 @@ description: >-
   an end-to-end tested game foundation. Not for isolated scene edits — use
   godot-scene. Not for standalone GDScript files — use godot-project.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

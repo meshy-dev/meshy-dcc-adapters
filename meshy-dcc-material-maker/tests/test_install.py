@@ -19,8 +19,8 @@ def test_core_range_is_the_same_everywhere():
     ).read_text(encoding="utf-8")
 
     assert install.MIN_CORE_VERSION == "0.2.0"
-    assert '"meshy-dcc-core>=0.2.0,<0.3.0"' in pyproject
-    assert "meshy-dcc-core>=0.2.0,<0.3.0" in skill
+    assert '"meshy-dcc-core>=0.2.0,<0.4.0"' in pyproject
+    assert "meshy-dcc-core>=0.2.0,<0.4.0" in skill
 
 
 def test_standard_doctor_json_reports_missing_executable_as_preflight_failure(tmp_path, capsys):

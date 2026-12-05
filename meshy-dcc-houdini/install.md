@@ -9,7 +9,7 @@ Houdini session.
 - SideFX Houdini 20.5 or newer (FX, Core, Indie or Apprentice) on macOS Apple
   Silicon or Windows x64. Startup uses `pythonX.Ylibs/uiready.py`, which
   Houdini runs in interactive sessions; 20.5 and 21 ship Python 3.11.
-- The `meshy-dcc` CLI. `meshy-dcc-core >= 0.2.0,<0.3.0` ships inside the
+- The `meshy-dcc` CLI. `meshy-dcc-core >= 0.2.0,<0.4.0` ships inside the
   package; nothing is installed into Houdini's Python.
 - Write access to the Houdini user preferences directory. The installer never
   touches the Houdini application directory.

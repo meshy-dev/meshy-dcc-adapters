@@ -4,7 +4,7 @@ description: >-
   Domain skill for creating cameras and lights in an OpenUSD stage. Create
   UsdGeomCamera, DistantLight, SphereLight, HDR DomeLight, and set transforms or visibility on prims.
 license: MIT
-compatibility: "Python 3.9+; meshy-dcc-core 0.2.x; requires pxr (usd-core) OpenUSD runtime"
+compatibility: "Python 3.9+; meshy-dcc-core 0.2.x or 0.3.x; requires pxr (usd-core) OpenUSD runtime"
 allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:

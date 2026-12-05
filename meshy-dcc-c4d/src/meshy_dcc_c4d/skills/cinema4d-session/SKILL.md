@@ -4,7 +4,7 @@ description: >-
   Discover licensed c4dpy and create, inspect, validate, or copy durable Cinema 4D
   documents through a bounded headless process. No arbitrary Python execution.
 license: MIT
-compatibility: "Cinema 4D R23+ with licensed c4dpy; meshy-dcc-core 0.2.x"
+compatibility: "Cinema 4D R23+ with licensed c4dpy; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

@@ -4,7 +4,7 @@ description: >-
   Create and transform typed Cinema 4D primitives, import geometry, export documents,
   and render images through an isolated c4dpy process. No arbitrary Python execution.
 license: MIT
-compatibility: "Cinema 4D R23+ with licensed c4dpy; meshy-dcc-core 0.2.x"
+compatibility: "Cinema 4D R23+ with licensed c4dpy; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

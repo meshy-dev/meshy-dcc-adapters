@@ -31,10 +31,10 @@ def test_core_install_contract_floor_is_projected_everywhere():
     assert floor == "0.2.0"
 
     for path in (ROOT / "pyproject.toml", ROOT / "README.md", ROOT / "install.md"):
-        assert f"meshy-dcc-core>={floor},<0.3.0" in path.read_text(encoding="utf-8")
+        assert f"meshy-dcc-core>={floor},<0.4.0" in path.read_text(encoding="utf-8")
 
     for skill_path in sorted((ROOT / "src" / "meshy_dcc_sketchup" / "skills").glob("*/SKILL.md")):
-        assert "meshy-dcc-core 0.2.x" in skill_path.read_text(encoding="utf-8")
+        assert "meshy-dcc-core 0.2.x or 0.3.x" in skill_path.read_text(encoding="utf-8")
 
 
 def test_install_reports_use_the_published_core_schema_and_constants():

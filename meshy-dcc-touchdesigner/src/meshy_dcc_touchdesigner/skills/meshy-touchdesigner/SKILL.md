@@ -6,7 +6,7 @@ description: >-
   component, then read back the geometry, the PBR materials with every
   texture-map binding, and each texture's resolution.
 license: MIT
-compatibility: "TouchDesigner 2025 (Python 3.11); meshy-dcc-core 0.2.x"
+compatibility: "TouchDesigner 2025 (Python 3.11); meshy-dcc-core 0.2.x or 0.3.x"
 metadata:
   meshy-dcc:
     dcc: touchdesigner

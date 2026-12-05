@@ -7,7 +7,7 @@ description: >-
   changed in the required direction. Use after freecad-sketch has produced a
   fully constrained profile.
 license: MIT
-compatibility: "Python 3.7+; FreeCAD 1.0.x or 1.1.x (see compat_matrix.json); meshy-dcc-core 0.2.x"
+compatibility: "Python 3.7+; FreeCAD 1.0.x or 1.1.x (see compat_matrix.json); meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

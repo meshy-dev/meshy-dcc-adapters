@@ -1817,7 +1817,7 @@ name: {skill_name}
 description: >-
   Domain skill — {descriptions}
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:
@@ -1842,7 +1842,7 @@ description: >-
   font, signing, and hosting failures. Use for export planning and release
   preflight, not for editing gameplay or scene content.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

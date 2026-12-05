@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.4 (2026-12-05)
+
+- Fix UV mode switching, verify imported USD materials and support the Blender 5 compositor.
+- Rebuild with meshy-dcc-core 0.3.0.
+
 ## 0.1.3 (2026-11-09)
 
 - Readiness turns green only after a probe has actually run on Blender's

@@ -7,7 +7,7 @@ description: >-
   only when the user has switched it on in Studio, run Luau. Use session first
   to see which place this instance serves.
 license: MIT
-compatibility: "Roblox Studio with the Meshy DCC plugin; meshy-dcc-core 0.2.x"
+compatibility: "Roblox Studio with the Meshy DCC plugin; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

@@ -5,7 +5,7 @@ description: >-
   Use after an asset-provider skill returns a local ZIP package. Not for searching
   remote stores; use a provider skill such as godot-asset-store.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

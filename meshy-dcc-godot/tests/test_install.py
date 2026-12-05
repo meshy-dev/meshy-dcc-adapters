@@ -459,6 +459,21 @@ def test_preflight_checks_the_selected_python_floor_before_writing(
     assert not (tmp_path / "addons" / "meshy_dcc_godot").exists()
 
 
+def test_python_probe_accepts_core_0_3_and_rejects_0_4(monkeypatch: pytest.MonkeyPatch):
+    core = "0.3.0"
+
+    def run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        payload = json.dumps({"python": "3.11.15", "core": core})
+        return subprocess.CompletedProcess(command, 0, payload, "")
+
+    monkeypatch.setattr(install_module.subprocess, "run", run)
+
+    assert install_module._probe_python(Path("python"))["core"] == "0.3.0"
+    core = "0.4.0"
+    with pytest.raises(ValueError, match="meshy-dcc-core"):
+        install_module._probe_python(Path("python"))
+
+
 def test_failed_receipt_commit_rolls_back_addon_and_project_settings(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],

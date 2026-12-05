@@ -5,7 +5,7 @@ description: >-
   translate/rotate/scale samples on Xformable prims as well as arbitrary
   attribute time samples.
 license: MIT
-compatibility: "Python 3.9+; meshy-dcc-core 0.2.x; requires pxr (usd-core) OpenUSD runtime"
+compatibility: "Python 3.9+; meshy-dcc-core 0.2.x or 0.3.x; requires pxr (usd-core) OpenUSD runtime"
 allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:

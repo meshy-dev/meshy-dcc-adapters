@@ -5,7 +5,7 @@ description: >-
   into a USD stage time axis, export a stage back to OTIO, and assert
   round-trip parity.
 license: MIT
-compatibility: "Python 3.9+; meshy-dcc-core 0.2.x; requires pxr (usd-core) OpenUSD runtime; requires opentimelineio (not bundled in the Meshy DCC package)"
+compatibility: "Python 3.9+; meshy-dcc-core 0.2.x or 0.3.x; requires pxr (usd-core) OpenUSD runtime; requires opentimelineio (not bundled in the Meshy DCC package)"
 allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:

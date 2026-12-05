@@ -8,7 +8,7 @@ The installer plans by default and uses stable exit codes: `0` success, `10` pre
 
 - Unity Editor 2018.4.25f1 or newer (including supported Tuanjie `2022.3.*t*` releases)
 - The .NET 4.x Equivalent scripting runtime when using Unity 2018.4
-- Python 3.9 or newer with `meshy-dcc-core>=0.2.0,<0.3.0`
+- Python 3.9 or newer with `meshy-dcc-core>=0.2.0,<0.4.0`
 - A Unity project containing `Assets/` and `ProjectSettings/ProjectVersion.txt`
 
 The installer supports Windows, macOS, and Linux. Use `--dcc-path` when Unity Hub is in a

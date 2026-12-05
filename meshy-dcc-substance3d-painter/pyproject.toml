@@ -23,7 +23,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Multimedia :: Graphics :: 3D Modeling",
 ]
-dependencies = ["meshy-dcc-core>=0.2.0,<0.3.0"]
+dependencies = ["meshy-dcc-core>=0.2.0,<0.4.0"]
 
 [project.scripts]
 meshy-dcc-substance3d-painter = "meshy_dcc_substance3d_painter.install_cli:main"

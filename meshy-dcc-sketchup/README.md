@@ -5,8 +5,8 @@ SketchUp with an external Python sidecar, and exposes typed tools without
 arbitrary Ruby execution. The `meshy-sketchup` skill imports Meshy GLB and
 USDZ models and reads back their geometry and PBR materials.
 
-This release is verified against a stubbed SketchUp Ruby API (contract
-tests); it has not been run on a real SketchUp yet. See
+The connector has contract tests against a stubbed SketchUp Ruby API and has
+been verified on SketchUp 2027.0 (build 27.0.300) on Apple Silicon. See
 [Host support](#host-support-doctor).
 
 ## Capabilities
@@ -89,7 +89,7 @@ mutation is only proven once the Ruby side has read the target back. See
 - SketchUp Desktop 2021 or newer on Windows or macOS.
 - The release package brings its own Python 3.11 for the sidecar; a
   development install needs Python 3.9 or newer.
-- `meshy-dcc-core>=0.2.0,<0.3.0` (bundled in the release package).
+- `meshy-dcc-core>=0.2.0,<0.4.0` (bundled in the release package).
 - PBR materials need SketchUp 2025 or newer. SketchUp has no built-in OBJ or
   FBX importer; Meshy models come in as GLB or USDZ.
 

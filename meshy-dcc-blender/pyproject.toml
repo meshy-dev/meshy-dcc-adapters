@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "meshy-dcc-blender"
-version = "0.1.3"
+version = "0.1.4"
 description = "Blender addon for the DCC Model Context Protocol (MCP) ecosystem — embeds a Streamable HTTP MCP server directly inside Blender"
 authors = [{ name = "Long Hao", email = "hal.long@outlook.com" }]
 readme = "README.md"
@@ -29,13 +29,13 @@ classifiers = [
 dependencies = [
     # v0.20.0: native UI Control is provided by standalone dcc-cua 0.4.0+.
     #
-    # The upper bound is pinned to the 0.20.x series: ``<1.0.0`` admitted any
+    # The upper bound limits this to supported Core minor releases. ``<1.0.0`` admitted any
     # future minor, so a Core minor release could silently break this adapter's
     # CI (0.20.34 changed the Install SOP schema revision). Failing at
     # dependency resolution is louder and cheaper than failing the whole test
     # matrix. Runtime installs into a user's Blender stay permissive via
     # MIN_CORE_VERSION in install.py.
-    "meshy-dcc-core>=0.2.0,<0.3.0",
+    "meshy-dcc-core>=0.2.0,<0.4.0",
 ]
 
 [project.optional-dependencies]

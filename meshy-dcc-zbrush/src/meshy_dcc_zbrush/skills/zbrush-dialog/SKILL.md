@@ -8,7 +8,7 @@ description: >-
   opened a confirmation note. Not for modelling, export, or general UI automation — use the typed
   ZBrush skills or the shared ui-control skill for those.
 license: MIT
-compatibility: "ZBrush 2026.1+; meshy-dcc-core 0.2.x; macOS, sidecar mode"
+compatibility: "ZBrush 2026.1+; meshy-dcc-core 0.2.x or 0.3.x; macOS, sidecar mode"
 allowed-tools: Bash Read
 metadata:
   meshy-dcc:

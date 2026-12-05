@@ -6,7 +6,7 @@ description: >-
   install, compile, build, and gameplay verification. Not for clearing logs or
   arbitrary Editor access.
 license: MIT
-compatibility: "Unity 2018.4.25f1+ (.NET 4.x); meshy-dcc-core 0.2.x"
+compatibility: "Unity 2018.4.25f1+ (.NET 4.x); meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

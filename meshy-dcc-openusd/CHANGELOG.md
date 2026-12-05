@@ -1,12 +1,13 @@
 # Changelog
 
-## 0.1.0 (Unreleased)
+## 0.1.0 (2026-12-05)
 
 First Meshy release. Versions restart at 0.1.0 and are unrelated to the
 adapter this one was forked from.
 
+- Built with meshy-dcc-core 0.3.0.
 - Meshy-owned adapter: the Python package is `meshy_dcc_openusd`, environment
-  variables are `MESHY_DCC_OPENUSD_*`, and it runs on `meshy_dcc_core` 0.2.x.
+  variables are `MESHY_DCC_OPENUSD_*`, and it runs on `meshy_dcc_core` 0.2.x or 0.3.x.
 - New `meshy-openusd` skill. `import_model` copies a Meshy `.usdz` (or a
   `.usd`/`.usda`/`.usdc`, packaged into one USDZ with its textures) into the
   project's `assets/` and references it from the stage; `inspect_model` reads

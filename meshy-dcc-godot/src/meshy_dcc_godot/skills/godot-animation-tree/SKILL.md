@@ -3,7 +3,7 @@ name: godot-animation-tree
 description: >-
   Domain skill — Create and configure an AnimationTree node. Return AnimationTree parameters and tree type. Set an AnimationTree parameter. Add a state-machine animation node. Remove a state-machine node. Add a state-machine transition. Remove a state-machine transition. Add or replace an AnimationNode in a blend tree.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

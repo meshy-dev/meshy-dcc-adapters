@@ -8,7 +8,7 @@ Not verified on a real ZBrush yet; experimental.
   found at `/Applications/Maxon ZBrush 20*/ZBrush.app` (also under
   `~/Applications`) and `C:\Program Files\Maxon ZBrush 20*\ZBrush.exe`; pass
   `--dcc-path` for any other location or when several versions are installed.
-- `meshy-dcc-core >= 0.2.0, < 0.3.0`. The Meshy DCC package carries CPython
+- `meshy-dcc-core >= 0.2.0, < 0.4.0`. The Meshy DCC package carries CPython
   3.11 with Core and this adapter; ZBrush's embedded Python cannot run the
   sidecar (its interpreter is ZBrush itself).
 

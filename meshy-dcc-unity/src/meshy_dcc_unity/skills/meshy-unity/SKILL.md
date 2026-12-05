@@ -6,7 +6,7 @@ description: >-
   URP Lit material, read back objects and renderer materials, and save or open
   scenes. Use session to check the Editor before and after.
 license: MIT
-compatibility: "Unity 2018.4.25f1+ (.NET 4.x); meshy-dcc-core 0.2.x"
+compatibility: "Unity 2018.4.25f1+ (.NET 4.x); meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

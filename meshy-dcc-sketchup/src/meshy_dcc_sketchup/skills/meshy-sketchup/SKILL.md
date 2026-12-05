@@ -8,7 +8,7 @@ description: >-
   components, their size, face and edge counts, and every material with its
   PBR channels. GLB is recommended for binary USDZ, OBJ, and FBX.
 license: MIT
-compatibility: "SketchUp 2021+ (PBR on 2025+); external sidecar Python 3.9+; meshy-dcc-core 0.2.x"
+compatibility: "SketchUp 2021+ (PBR on 2025+); external sidecar Python 3.9+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: Python
 metadata:
   meshy-dcc:

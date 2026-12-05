@@ -7,7 +7,7 @@ description: >-
   session to check the editor, the open level and unsaved maps and assets
   before and after.
 license: MIT
-compatibility: "Unreal Engine 5.0+; meshy-dcc-core 0.2.x"
+compatibility: "Unreal Engine 5.0+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

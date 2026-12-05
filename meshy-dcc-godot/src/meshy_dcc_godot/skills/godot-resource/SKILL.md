@@ -3,7 +3,7 @@ name: godot-resource
 description: >-
   Domain skill — Load and serialize a resource property summary. Set properties and save a project resource. Instantiate and save a typed Resource. Generate or return a cached resource preview. Register a project autoload singleton. Remove a project autoload singleton.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

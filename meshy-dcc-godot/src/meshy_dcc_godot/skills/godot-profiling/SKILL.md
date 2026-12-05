@@ -3,7 +3,7 @@ name: godot-profiling
 description: >-
   Domain skill — Return runtime Performance monitor values. Return editor process memory and frame summary.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

@@ -3,7 +3,7 @@ name: godot-tilemap
 description: >-
   Domain skill — Set one TileMapLayer cell. Fill a rectangle of TileMapLayer cells. Read one TileMapLayer cell. Clear TileMapLayer cells. Return TileMapLayer and TileSet information. Return used TileMapLayer coordinates.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

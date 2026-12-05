@@ -15,7 +15,7 @@ no upstream and shares no names with one. Keep `LICENSE` and `NOTICE` intact.
   (`src/meshy_dcc_houdini/houdini_package.py`, standard library only). The
   registration writes one Houdini package file into the user preferences;
   nothing goes into the Houdini installation.
-- The core range is `>=0.2.0,<0.3.0` in `pyproject.toml`,
+- The core range is `>=0.2.0,<0.4.0` in `pyproject.toml`,
   `packaging/build_package.py`, `src/meshy_dcc_houdini/_installer.py` and the
   skills' `compatibility`; keep them in step.
 - Startup uses `pythonX.Ylibs/uiready.py` only. Do not ship `123.py` or

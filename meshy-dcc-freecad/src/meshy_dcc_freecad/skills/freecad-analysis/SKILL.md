@@ -6,7 +6,7 @@ description: >-
   survive this load"; load freecad-session and freecad-modeling first to create
   and repair the geometry.
 license: MIT
-compatibility: "Python 3.7+; FreeCAD 1.0.x or 1.1.x (see compat_matrix.json); meshy-dcc-core 0.2.x; FreeCAD FEM workbench with the CalculiX (ccx) solver and the Gmsh mesher"
+compatibility: "Python 3.7+; FreeCAD 1.0.x or 1.1.x (see compat_matrix.json); meshy-dcc-core 0.2.x or 0.3.x; FreeCAD FEM workbench with the CalculiX (ccx) solver and the Gmsh mesher"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

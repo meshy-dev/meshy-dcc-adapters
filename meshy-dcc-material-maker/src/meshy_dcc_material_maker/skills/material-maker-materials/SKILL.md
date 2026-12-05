@@ -9,7 +9,7 @@ description: >-
   window: before editing a graph, ask whether it is open in Material Maker
   and have the user close it; open_in_material_maker shows the result.
 license: MIT
-compatibility: "Python 3.9+; Material Maker 1.7.0+; meshy-dcc-core>=0.2.0,<0.3.0"
+compatibility: "Python 3.9+; Material Maker 1.7.0+; meshy-dcc-core>=0.2.0,<0.4.0"
 allowed-tools: "python"
 metadata:
   meshy-dcc:
