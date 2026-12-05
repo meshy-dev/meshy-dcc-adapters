@@ -12,7 +12,7 @@ allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:
     dcc: openusd
-    version: "0.1.1"
+    version: "0.1.2"
     layer: domain
     search-hint: "openusd usd stage create list prim define xform reference mesh polygon uv texcoord texture indexed faceVarying points particles fx asset scene.usda broken unresolved fix repair"
     tags: "openusd, usd, stage, prims, references, mesh, polygon, points, particles, fx, fix, unresolved, repair"

@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import List, Optional, Sequence
@@ -46,40 +47,90 @@ def install_project(argv: Sequence[str]) -> int:
             "executable": str(sidecar),
             "argv": ["{executable}", "serve", "--project", "{project}"],
         }
-        plan_path = project / LAUNCH_PLAN
-        if plan_path.exists() or plan_path.is_symlink():
-            existing = None
-            if not plan_path.is_symlink() and plan_path.is_file():
-                try:
-                    existing = json.loads(plan_path.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    pass
-            owner = existing.get("dcc_type") if isinstance(existing, dict) else None
-            if not isinstance(owner, str) or not owner.strip():
-                raise ValueError(
-                    f"Cannot install OpenUSD: cannot identify the owner of {plan_path}. "
-                    "Choose a separate project directory for OpenUSD."
-                )
-            if owner.lower() != plan["dcc_type"]:
-                raise ValueError(
-                    f"Cannot install OpenUSD: {plan_path} belongs to {owner!r}. "
-                    "Choose a separate project directory for OpenUSD."
-                )
-
+        project_root = project.resolve(strict=True)
+        plan_path = project_root / LAUNCH_PLAN
         folder = plan_path.parent
-        folder.mkdir(exist_ok=True)
         ignore = folder / ".gitignore"
-        if not ignore.exists():
-            ignore.write_text("*\n", encoding="utf-8")
+        if _project_entry(folder, directory=True) is not None:
+            _project_entry(ignore)
+            _check_plan_owner(plan_path)
+        else:
+            _require_project_directory(project_root)
+            folder.mkdir(exist_ok=True)
+
+        _require_project_directory(folder)
         with TemporaryDirectory(dir=folder) as staging:
-            staged = Path(staging) / plan_path.name
-            staged.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+            staging_dir = Path(staging)
+            _require_project_directory(folder)
+            _require_project_directory(staging_dir)
+            staged = staging_dir / plan_path.name
+            with staged.open("x", encoding="utf-8") as stream:
+                stream.write(json.dumps(plan, indent=2) + "\n")
+
+            _require_project_directory(folder)
+            _check_plan_owner(plan_path)
+            if _project_entry(ignore) is None:
+                with ignore.open("x", encoding="utf-8") as stream:
+                    stream.write("*\n")
+            _require_project_directory(folder)
+            _require_project_directory(staging_dir)
             os.replace(staged, plan_path)
-        report.update(ok=True, launch_plan=str(plan_path))
+        report.update(ok=True, launch_plan=str(project / LAUNCH_PLAN))
     except (OSError, ValueError) as exc:
         report["error"] = str(exc)
     print(json.dumps(report, sort_keys=True))
     return 0 if report["ok"] else 1
+
+
+def _project_entry(path: Path, *, directory: bool = False) -> Optional[os.stat_result]:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError(f"{path} is a symbolic link")
+    if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError(f"{path} is a Windows reparse point")
+    if directory and not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f"{path} is not a directory")
+    # All callers use paths beneath the resolved project root. A different
+    # resolved path means an ancestor or this entry redirects the operation.
+    try:
+        resolved = path.resolve(strict=True)
+    except RuntimeError as exc:
+        raise ValueError(f"{path} could not be resolved: {exc}") from exc
+    if resolved != path:
+        raise ValueError(f"{path} resolves to a different path: {resolved}")
+    return info
+
+
+def _require_project_directory(path: Path) -> None:
+    if _project_entry(path, directory=True) is None:
+        raise ValueError(f"Cannot install OpenUSD: {path} is no longer a directory.")
+
+
+def _check_plan_owner(path: Path) -> None:
+    existing = None
+    reason = ""
+    try:
+        info = _project_entry(path)
+        if info is None:
+            return
+        if stat.S_ISREG(info.st_mode):
+            existing = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        reason = f" ({exc})"
+    owner = existing.get("dcc_type") if isinstance(existing, dict) else None
+    if not isinstance(owner, str) or not owner.strip():
+        raise ValueError(
+            f"Cannot install OpenUSD: cannot identify the owner of {path}{reason}. "
+            "Choose a separate project directory for OpenUSD."
+        )
+    if owner.lower() != "openusd":
+        raise ValueError(
+            f"Cannot install OpenUSD: {path} belongs to {owner!r}. "
+            "Choose a separate project directory for OpenUSD."
+        )
 
 
 def enter_project(project: Path) -> Path:

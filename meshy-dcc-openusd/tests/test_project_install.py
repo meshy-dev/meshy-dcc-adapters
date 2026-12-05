@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,15 @@ def _install(tmp_path: Path, capsys, *, make_project: bool = True, make_sidecar:
         sidecar.write_text("#!/bin/sh\n", encoding="utf-8")
     code = cli.main(["install-project", str(proj), "--sidecar", str(sidecar)])
     return code, json.loads(capsys.readouterr().out), proj, sidecar
+
+
+def _make_symlink(link, target, *, directory=False):
+    relative_target = Path(os.path.relpath(target, link.parent))
+    try:
+        link.symlink_to(relative_target, target_is_directory=directory)
+    except OSError as exc:
+        pytest.skip(f"symlinks are unavailable: {exc}")
+    return relative_target
 
 
 def test_install_project_writes_the_launch_plan(tmp_path, capsys, monkeypatch):
@@ -73,15 +83,12 @@ def test_install_project_preserves_a_dangling_plan_symlink(tmp_path, capsys, mon
     plan_file = tmp_path / "usd-project" / project.LAUNCH_PLAN
     plan_file.parent.mkdir(parents=True)
     target = tmp_path / "missing-plan.json"
-    try:
-        plan_file.symlink_to(target)
-    except OSError as exc:
-        pytest.skip(f"symlinks are unavailable: {exc}")
+    link_target = _make_symlink(plan_file, target)
 
     code, report, _, _ = _install(tmp_path, capsys, make_project=False)
 
     assert code == 1 and "cannot identify" in report["error"]
-    assert plan_file.readlink() == target
+    assert plan_file.readlink() == link_target
     assert not target.exists()
 
 
@@ -97,6 +104,90 @@ def test_install_project_updates_its_existing_plan(tmp_path, capsys, monkeypatch
     plan = json.loads(plan_file.read_text(encoding="utf-8"))
     assert plan["dcc_type"] == "openusd"
     assert plan["executable"] == str(sidecar)
+
+
+@pytest.mark.parametrize(
+    ("entry", "reason"),
+    [("symlink", "symbolic link"), ("dangling", "symbolic link"), ("file", "not a directory")],
+)
+def test_install_project_rejects_an_unsafe_setup_directory(tmp_path, capsys, monkeypatch, entry, reason):
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=True))
+    folder = tmp_path / "usd-project" / project.LAUNCH_PLAN.parent
+    folder.parent.mkdir()
+    outside = tmp_path / "outside"
+    if entry == "file":
+        folder.write_text("existing file", encoding="utf-8")
+    else:
+        if entry == "symlink":
+            outside.mkdir()
+            (outside / ".gitignore").write_text("existing ignore", encoding="utf-8")
+        link_target = _make_symlink(folder, outside, directory=True)
+
+    monkeypatch.setattr(project, "TemporaryDirectory", lambda **_: pytest.fail("unexpected staging"))
+    code, report, _, _ = _install(tmp_path, capsys, make_project=False)
+
+    assert code == 1 and report["ok"] is False
+    assert folder.name in report["error"] and reason in report["error"]
+    if entry == "file":
+        assert folder.read_text(encoding="utf-8") == "existing file"
+    else:
+        assert folder.readlink() == link_target
+        if entry == "symlink":
+            assert list(outside.iterdir()) == [outside / ".gitignore"]
+        else:
+            assert not outside.exists()
+
+
+def test_install_project_rejects_a_linked_gitignore(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=True))
+    folder = tmp_path / "usd-project" / project.LAUNCH_PLAN.parent
+    folder.mkdir(parents=True)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("existing file", encoding="utf-8")
+    ignore = folder / ".gitignore"
+    link_target = _make_symlink(ignore, outside)
+
+    monkeypatch.setattr(project, "TemporaryDirectory", lambda **_: pytest.fail("unexpected staging"))
+    code, report, _, _ = _install(tmp_path, capsys, make_project=False)
+
+    assert code == 1 and report["ok"] is False
+    assert ".gitignore" in report["error"] and "symbolic link" in report["error"]
+    assert ignore.readlink() == link_target and list(folder.iterdir()) == [ignore]
+    assert outside.read_text(encoding="utf-8") == "existing file"
+
+
+def test_install_project_accepts_a_linked_project_root(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=True))
+    target = tmp_path / "real-project"
+    target.mkdir()
+    _make_symlink(tmp_path / "usd-project", target, directory=True)
+
+    code, report, _, _ = _install(tmp_path, capsys, make_project=False)
+
+    assert code == 0 and report["ok"] is True, report
+    assert (target / project.LAUNCH_PLAN).is_file()
+    assert (target / project.LAUNCH_PLAN.parent / ".gitignore").is_file()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows directory junctions")
+def test_install_project_rejects_a_setup_junction(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("meshy_dcc_openusd.runtime._RUNTIME_INFO", RuntimeInfo(has_pxr=True))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / ".gitignore").write_text("existing ignore", encoding="utf-8")
+    junction = tmp_path / "usd-project" / project.LAUNCH_PLAN.parent
+    junction.parent.mkdir()
+    subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(junction), str(outside)], check=True, capture_output=True)
+
+    monkeypatch.setattr(project, "TemporaryDirectory", lambda **_: pytest.fail("unexpected staging"))
+    try:
+        code, report, _, _ = _install(tmp_path, capsys, make_project=False)
+
+        assert code == 1 and report["ok"] is False
+        assert junction.name in report["error"] and "reparse point" in report["error"]
+        assert list(outside.iterdir()) == [outside / ".gitignore"]
+    finally:
+        junction.rmdir()
 
 
 @pytest.mark.parametrize(
