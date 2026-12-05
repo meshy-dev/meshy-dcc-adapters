@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2 (2026-12-06)
+
+- Keep OpenUSD setup files inside the selected project directory. Setup accepts
+  linked project roots and requires a regular `.meshy-dcc` directory, with no
+  symbolic links or junctions in the setup paths.
+
 ## 0.1.1 (2026-12-06)
 
 - Preserve existing project launch plans owned by another connector or whose

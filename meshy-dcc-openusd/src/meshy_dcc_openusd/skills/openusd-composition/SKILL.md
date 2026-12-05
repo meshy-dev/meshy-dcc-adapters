@@ -9,7 +9,7 @@ allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:
     dcc: openusd
-    version: "0.1.1"
+    version: "0.1.2"
     layer: domain
     search-hint: "openusd usd composition sublayer payload variant set selection reference layer"
     tags: "openusd, usd, composition, sublayer, payload, variant, variant-set"
