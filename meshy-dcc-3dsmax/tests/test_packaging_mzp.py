@@ -1289,12 +1289,21 @@ def test_runtime_and_bootstrap_dependency_range_matches_project_metadata():
 
     assert cli.MIN_CORE_VERSION == "0.2.0"
     assert cli.MIN_SERVER_VERSION == "0.2.0"
-    assert cli.MAX_CORE_VERSION == "0.3.0"
-    assert cli.MAX_SERVER_VERSION == "0.3.0"
+    assert cli.MAX_CORE_VERSION == "0.4.0"
+    assert cli.MAX_SERVER_VERSION == "0.4.0"
     for template in (install_template, startup_template):
         assert "min_core_version='0.2.0'" in template
         assert "min_server_version = '0.2.0'" in template
-        assert "max_server_version = '0.3.0'" in template
+        assert "max_core_version = '0.4.0'" in template
+        assert "max_server_version = '0.4.0'" in template
+
+
+def test_lifecycle_accepts_core_and_server_0_3():
+    from meshy_dcc_3dsmax import install_cli as cli
+
+    cli._validate_compatibility(
+        {"python_version": "3.7.9", "host_version": "2022", "core_version": "0.3.0", "server_version": "0.3.0"}
+    )
 
 
 @pytest.mark.parametrize(
@@ -1323,7 +1332,7 @@ def test_runtime_and_bootstrap_dependency_range_matches_project_metadata():
                 "python_version": "3.7.9",
                 "host_version": "2022",
                 "core_version": "0.2.0",
-                "server_version": "0.3.0",
+                "server_version": "0.4.0",
             },
             "server_version_unsupported",
         ),

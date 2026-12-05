@@ -541,21 +541,3 @@ def test_receipt_schema_version_is_a_separate_contract():
     receipt describes the installed package and owns its own revision.
     """
     assert _installer.RECEIPT_SCHEMA_VERSION == 1
-
-
-def test_core_dependency_stays_pinned_below_the_next_minor():
-    """``<1.0.0`` admits any future Core minor, which is how 0.20.34 shipped unannounced.
-
-    Both bounds are derived from ``MIN_CORE_VERSION`` rather than spelled out, so a
-    legitimate Core bump only moves that constant instead of turning this assertion red.
-    """
-    import re
-
-    pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
-    floor = _installer._version_tuple(_installer.MIN_CORE_VERSION)
-    assert floor is not None
-    core = re.search(r'"meshy-dcc-core>=(?P<lower>[0-9.]+),<(?P<upper>[0-9.]+)"', pyproject)
-
-    assert core is not None
-    assert core.group("lower") == _installer.MIN_CORE_VERSION
-    assert core.group("upper") == "{}.{}.0".format(floor[0], floor[1] + 1)

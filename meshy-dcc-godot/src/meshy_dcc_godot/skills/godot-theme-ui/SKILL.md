@@ -3,7 +3,7 @@ name: godot-theme-ui
 description: >-
   Domain skill — Create and save a Theme resource. Set a Theme color item. Set a Theme constant item. Set a Theme font-size item. Create and set a StyleBoxFlat item. Return Theme item lists for a type.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

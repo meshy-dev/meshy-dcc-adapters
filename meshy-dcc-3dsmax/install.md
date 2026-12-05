@@ -16,9 +16,8 @@ Core catalog.
   Autodesk 3ds Max is Windows-only.
 - Autodesk 3ds Max 2017 or later with Python 3 and `pymxs`.
 - The target `3dsmaxpy.exe` or embedded `Python\python.exe`.
-- `meshy-dcc-core>=0.20.24` and `meshy-dcc-server>=0.20.22`. The lifecycle CLI
-  installs these through the adapter dependency set and verifies the Core
-  version in the target interpreter before reporting success.
+- `meshy-dcc-core>=0.2.0,<0.4.0` and `meshy-dcc-server>=0.2.0,<0.4.0`.
+  The lifecycle CLI checks both versions in the target interpreter.
 - Permission to write the user's 3ds Max `userStartupScripts` directory.
 
 Installing files is not proof that 3ds Max tools are callable. A directly

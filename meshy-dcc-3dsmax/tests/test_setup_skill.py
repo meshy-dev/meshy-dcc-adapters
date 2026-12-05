@@ -41,9 +41,9 @@ def test_startup_script_enforces_the_public_core_and_server_range(tmp_path):
     text = setup.build_startup_script(source="local", repo_root=repo)
 
     assert "min_core_version = '0.2.0'" in text
-    assert "max_core_version = '0.3.0'" in text
+    assert "max_core_version = '0.4.0'" in text
     assert "min_server_version = '0.2.0'" in text
-    assert "max_server_version = '0.3.0'" in text
+    assert "max_server_version = '0.4.0'" in text
     assert "*.dist-info/METADATA" in text
     assert "from email.parser import Parser" in text
     assert "getattr(meshy_dcc_core, '__version__'" not in text

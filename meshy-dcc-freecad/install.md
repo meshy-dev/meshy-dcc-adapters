@@ -30,7 +30,7 @@ treats the project as its only allowed root.
 - Python 3.7 or newer for the adapter service. This is the **wrapper** side
   only; FreeCAD runs its own, newer interpreter — see
   [Host Python interpreter](#host-python-interpreter).
-- `meshy-dcc-core>=0.2.0,<0.3.0` in the same Python environment.
+- `meshy-dcc-core>=0.2.0,<0.4.0` in the same Python environment.
 - A FreeCAD version listed in the compatibility matrix below, with a working
   `FreeCADCmd`/`freecadcmd` executable.
 - Existing directories for every entry in `MESHY_DCC_FREECAD_ALLOWED_ROOTS`.

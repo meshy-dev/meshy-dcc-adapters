@@ -3,7 +3,7 @@ name: godot-navigation
 description: >-
   Domain skill — Add or configure a navigation region. Add or configure a navigation agent. Bake a NavigationMesh in the editor. Set navigation layers on a node. Return navigation node configuration. Query a 2D or 3D navigation path.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

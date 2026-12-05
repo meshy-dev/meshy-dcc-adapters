@@ -6,7 +6,7 @@ description: >-
   report. Use when reducing packaged engine size before export; keep runtime
   validation and risky binary post-processing explicit.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x; Python 3.9+"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x; Python 3.9+"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

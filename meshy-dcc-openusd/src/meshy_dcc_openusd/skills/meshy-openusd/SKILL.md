@@ -7,7 +7,7 @@ description: >-
   texture, then validate the stage and package it as one self-contained USDZ.
   GLB/glTF is not imported; the error names the USDZ route.
 license: MIT
-compatibility: "Python 3.9+; meshy-dcc-core 0.2.x; requires pxr (usd-core) OpenUSD runtime"
+compatibility: "Python 3.9+; meshy-dcc-core 0.2.x or 0.3.x; requires pxr (usd-core) OpenUSD runtime"
 allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:

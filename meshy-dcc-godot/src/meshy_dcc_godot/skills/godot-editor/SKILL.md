@@ -3,7 +3,7 @@ name: godot-editor
 description: >-
   Domain skill — Return errors captured by the Meshy DCC editor plugin. Capture the selected editor viewport to a PNG. Capture game pixels on the runtime thread and encode the PNG in the adapter. Run one @tool method with an observational budget and optional caller-driven chunks. Clear errors captured by the Meshy DCC editor plugin. Return node signals and their connections. Reload the Meshy DCC editor plugin. Rescan project files and reload changed scripts. Return recent Meshy DCC editor and runtime messages.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

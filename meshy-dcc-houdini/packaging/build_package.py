@@ -47,7 +47,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HOUDINI_FILES = Path(__file__).resolve().parent / "houdini"
 MIN_CORE_VERSION = "0.2.0"
-MAX_CORE_VERSION_EXCLUSIVE = "0.3.0"
+MAX_CORE_VERSION_EXCLUSIVE = "0.4.0"
 PYTHON_VERSION = "3.11"
 # Houdini 20.5 and 21 ship Python 3.11; later releases may move up. Houdini only
 # runs the uiready.py of its own Python version, so every candidate gets one.

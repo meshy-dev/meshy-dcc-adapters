@@ -24,7 +24,7 @@ Skill authoring helpers::
 Requirements:
     - Unreal Engine 5.0+
     - Python Editor Script Plugin for Python-backed skills
-    - meshy-dcc-core 0.2.x
+    - meshy-dcc-core 0.2.x or 0.3.x
 """
 
 from __future__ import annotations

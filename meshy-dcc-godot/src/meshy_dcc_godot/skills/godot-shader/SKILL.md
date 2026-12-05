@@ -3,7 +3,7 @@ name: godot-shader
 description: >-
   Domain skill — Create a bounded .gdshader resource. Read a project shader file. Replace or search/replace shader source. Assign a ShaderMaterial to a CanvasItem or GeometryInstance3D. Set one ShaderMaterial parameter. Return shader parameters on a node material.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

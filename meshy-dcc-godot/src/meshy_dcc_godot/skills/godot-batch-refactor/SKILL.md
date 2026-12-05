@@ -3,7 +3,7 @@ name: godot-batch-refactor
 description: >-
   Domain skill — Find edited-scene nodes by class. Return scene signal connections. Set a property on matching edited-scene nodes. Search project text for a node path or name. Return dependencies for a scene resource. Update matching nodes across project scenes. Find project references to a script or resource. Detect circular PackedScene dependencies.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

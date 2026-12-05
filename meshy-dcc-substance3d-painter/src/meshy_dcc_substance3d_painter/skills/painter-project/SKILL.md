@@ -6,7 +6,7 @@ description: >-
   PBR layers, masks and generators, baking mesh maps, importing resources, or exporting.
   Not for arbitrary JavaScript execution.
 license: MIT
-compatibility: "Substance 3D Painter 8.1+ (Python 3.9+); meshy-dcc-core 0.2.x"
+compatibility: "Substance 3D Painter 8.1+ (Python 3.9+); meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: Python
 metadata:
   meshy-dcc:

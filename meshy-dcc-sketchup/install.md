@@ -8,7 +8,7 @@ default and uses stable exit codes: `0` success, `10` preflight, `20` acquire, `
 
 - SketchUp Desktop 2021 or newer on Windows or macOS (PBR materials need 2025 or newer).
 - The release package, which brings CPython 3.11 with `meshy-dcc-sketchup` and
-  `meshy-dcc-core>=0.2.0,<0.3.0`; or, for development, a Python 3.9+ environment with both.
+  `meshy-dcc-core>=0.2.0,<0.4.0`; or, for development, a Python 3.9+ environment with both.
 - A versioned per-user SketchUp profile created by starting the selected SketchUp version once.
 
 SketchUp Desktop is supported on Windows and macOS. Linux is not a supported SketchUp host

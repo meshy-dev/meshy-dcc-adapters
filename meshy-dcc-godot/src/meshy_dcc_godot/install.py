@@ -84,7 +84,7 @@ from .__version__ import __version__
 
 MIN_GODOT_VERSION = (4, 4, 0)
 MIN_CORE_VERSION = (0, 2, 0)
-MAX_CORE_VERSION = (0, 3, 0)
+MAX_CORE_VERSION = (0, 4, 0)
 GODOT_EXECUTABLE_ENV = "MESHY_DCC_GODOT_EXECUTABLE"
 ADDON_RELATIVE_PATH = Path("addons") / "meshy_dcc_godot"
 # Read by `meshy-dcc start-instance`, and by the EditorPlugin to find the sidecar.
@@ -681,7 +681,7 @@ def _probe_python(path: Path) -> dict[str, str]:
     if python_version < (3, 9, 0):
         raise ValueError(f"Python 3.9 or newer is required; found {payload['python']}")
     if core_version is None or not MIN_CORE_VERSION <= core_version < MAX_CORE_VERSION:
-        raise ValueError("meshy-dcc-core 0.2.x is required in the selected Python")
+        raise ValueError("meshy-dcc-core 0.2.x or 0.3.x is required in the selected Python")
     return {"python": str(payload["python"]), "core": str(payload["core"])}
 
 

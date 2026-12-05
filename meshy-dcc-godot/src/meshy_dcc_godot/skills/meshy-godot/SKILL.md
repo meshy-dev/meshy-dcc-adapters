@@ -6,7 +6,7 @@ description: >-
   and read back meshes, PBR materials and transforms. Use session to check the
   editor, import readiness and unsaved scenes and scripts before and after.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

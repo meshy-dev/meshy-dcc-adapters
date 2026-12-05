@@ -5,7 +5,7 @@ description: >-
   folders with scene.usda, assets, materials, lights, packages, and snapshots.
   Use before authoring a new OpenUSD stage or when resuming a portable project.
 license: MIT
-compatibility: "Python 3.9+; meshy-dcc-core 0.2.x; usd-core (pxr) OpenUSD runtime, text fallback without it"
+compatibility: "Python 3.9+; meshy-dcc-core 0.2.x or 0.3.x; usd-core (pxr) OpenUSD runtime, text fallback without it"
 allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:

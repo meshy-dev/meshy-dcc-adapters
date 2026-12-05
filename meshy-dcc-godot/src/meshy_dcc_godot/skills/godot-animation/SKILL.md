@@ -3,7 +3,7 @@ name: godot-animation
 description: >-
   Domain skill — List AnimationPlayer libraries and animations. Create an animation in an AnimationPlayer. Add a typed animation track. Insert an animation key with optional easing. Return animation tracks and keys. Remove an animation from a library.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

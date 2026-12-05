@@ -20,6 +20,9 @@ inside one app. Install them with `meshy-dcc install --dcc-type <app>` or from
 | [`meshy-dcc-freecad/`](meshy-dcc-freecad/) | FreeCAD | 1.0 – 1.1 |
 | [`meshy-dcc-openscad/`](meshy-dcc-openscad/) | OpenSCAD | 2021.01; 2026.09 – 2026.10 snapshots |
 | [`meshy-dcc-material-maker/`](meshy-dcc-material-maker/) | Material Maker | 1.7 |
+| [`meshy-dcc-openusd/`](meshy-dcc-openusd/) | OpenUSD | 26.8 bundled (installable soon) |
+| [`meshy-dcc-touchdesigner/`](meshy-dcc-touchdesigner/) | TouchDesigner | 2025 with Python 3.11 (installable soon) |
+| [`meshy-dcc-sketchup/`](meshy-dcc-sketchup/) | SketchUp | 2021 and newer (installable soon) |
 
 On macOS (Apple Silicon) and Windows x64. `meshy-dcc-c4d/` (Cinema 4D) is not
 released yet.

@@ -5,7 +5,7 @@ description: >-
   operations. Use for color and texture look development after entity discovery;
   use sketchup-modeling for geometry changes.
 license: MIT
-compatibility: "SketchUp 2021+; external sidecar Python 3.9+; meshy-dcc-core 0.2.x"
+compatibility: "SketchUp 2021+; external sidecar Python 3.9+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: Python
 metadata:
   meshy-dcc:

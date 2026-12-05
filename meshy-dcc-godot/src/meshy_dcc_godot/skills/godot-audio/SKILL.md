@@ -3,7 +3,7 @@ name: godot-audio
 description: >-
   Domain skill — Add an audio stream player node. Add an audio bus. Add an AudioEffect to a bus. Configure volume, mute, solo, or bypass. Return buses and effects. Return audio-node configuration.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

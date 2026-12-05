@@ -5,7 +5,7 @@ description: >-
   need OBJ export from the active subtool. Not for in-scene sculpt edits — use
   zbrush-subtool first to pick the correct subtool.
 license: MIT
-compatibility: "ZBrush 2026.1+; meshy-dcc-core 0.2.x"
+compatibility: "ZBrush 2026.1+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:

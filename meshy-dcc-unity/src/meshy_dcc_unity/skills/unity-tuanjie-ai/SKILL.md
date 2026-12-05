@@ -6,7 +6,7 @@ description: >-
   material, audio, video, terrain, and session-asset tasks. Not for other Unity
   project or scene operations.
 license: MIT
-compatibility: "Tuanjie with cn.tuanjie.codely.bridge and a native CustomTool provider; meshy-dcc-core 0.2.x"
+compatibility: "Tuanjie with cn.tuanjie.codely.bridge and a native CustomTool provider; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

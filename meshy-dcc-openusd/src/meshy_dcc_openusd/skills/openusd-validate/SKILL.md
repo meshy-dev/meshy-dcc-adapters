@@ -4,7 +4,7 @@ description: >-
   Infrastructure skill for validating OpenUSD stage invariants and packaging a
   stage into a USDZ-style archive. Use after authoring or before handoff.
 license: MIT
-compatibility: "Python 3.9+; meshy-dcc-core 0.2.x; usd-core (pxr) OpenUSD runtime, text fallback without it"
+compatibility: "Python 3.9+; meshy-dcc-core 0.2.x or 0.3.x; usd-core (pxr) OpenUSD runtime, text fallback without it"
 allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:

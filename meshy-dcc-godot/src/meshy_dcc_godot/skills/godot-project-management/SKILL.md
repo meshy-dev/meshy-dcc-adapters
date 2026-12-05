@@ -3,7 +3,7 @@ name: godot-project-management
 description: >-
   Domain skill — Return project metadata, version, viewport, and autoloads. Return a filtered recursive project file tree. Search project files by glob or name fragment. Read project settings by prefix or key. Set and persist one project setting. Convert a Godot resource UID to res:// path. Convert a res:// resource path to a Godot UID.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

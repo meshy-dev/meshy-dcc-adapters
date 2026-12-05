@@ -256,6 +256,7 @@ def test_start_sidecar_falls_back_when_core_helper_lacks_discovery_mcp_url(monke
 
 
 def test_start_sidecar_captures_stdio_to_registry_logs(monkeypatch, tmp_path):
+    monkeypatch.delenv("MESHY_DCC_LOG_DIR", raising=False)
     captured = {}
 
     def fake_popen(cmd, **kwargs):

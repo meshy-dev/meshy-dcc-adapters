@@ -576,8 +576,9 @@ def test_preflight_rejects_unsupported_maya_and_core_before_writes(tmp_path, mon
         # Inside the range but not a stable release, or past the ceiling.
         ("0.2.1rc1", 10),
         ("0.2.1.dev1", 10),
-        ("0.3.0", 10),
+        ("0.3.0", 0),
         ("0.3.0rc1", 10),
+        ("0.4.0", 10),
         ("1!0.2.1", 10),
     ),
 )

@@ -5,7 +5,7 @@ description: >-
   to an exact path, and open a .zpr project. Use to keep work before stopping
   ZBrush and to reopen it. Not for mesh export — use zbrush-interchange.
 license: MIT
-compatibility: "ZBrush 2026.1+; meshy-dcc-core 0.2.x"
+compatibility: "ZBrush 2026.1+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:

@@ -7,7 +7,7 @@ description: |-
   packed metallic-roughness map), and read back meshes, bounds, materials and
   texture colour spaces.
 license: MIT
-compatibility: "Maya 2025 and 2026; meshy-dcc-core 0.2.x"
+compatibility: "Maya 2025 and 2026; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: Bash Read
 metadata:
   meshy-dcc:

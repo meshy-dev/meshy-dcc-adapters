@@ -6,7 +6,7 @@ description: >-
   open-scene node edits — use godot-scene. Not for generating a complete
   playable prototype — use godot-roguelike.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

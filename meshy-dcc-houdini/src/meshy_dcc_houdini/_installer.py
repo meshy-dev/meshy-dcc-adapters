@@ -1734,7 +1734,7 @@ def _failure_result(
             "pip",
             "install",
             "--upgrade",
-            "meshy-dcc-core>={},<0.3.0".format(MIN_CORE_VERSION),
+            "meshy-dcc-core>={},<0.4.0".format(MIN_CORE_VERSION),
         ]
         remediation_id = "upgrade_core_in_selected_hython"
         remediation_description = "Install the supported Core floor into the selected Hython interpreter."

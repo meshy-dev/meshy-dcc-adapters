@@ -5,7 +5,7 @@ description: >-
   GameObject operations. Use for hierarchy, object creation, transforms, and
   scene saves. Not for asset imports — use unity-project.
 license: MIT
-compatibility: "Unity 2018.4.25f1+ (.NET 4.x); meshy-dcc-core 0.2.x"
+compatibility: "Unity 2018.4.25f1+ (.NET 4.x); meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

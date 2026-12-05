@@ -7,7 +7,7 @@ description: >-
   and the plugin rebuilds it; the result lives in this Studio session unless
   the user agrees to upload it to their Roblox account.
 license: MIT
-compatibility: "Roblox Studio with the Meshy DCC plugin; meshy-dcc-core 0.2.x"
+compatibility: "Roblox Studio with the Meshy DCC plugin; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

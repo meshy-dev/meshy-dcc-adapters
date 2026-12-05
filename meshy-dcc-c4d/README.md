@@ -74,7 +74,7 @@ format-specific error.
 - Cinema 4D R23 or newer with a valid license, and the `c4dpy` executable shipped
   with that installation. R21 and R22 ship `c4dpy` with Python 2.7, which cannot
   run the driver.
-- Python 3.9 or newer for the service, with `meshy-dcc-core>=0.2.0,<0.3.0`.
+- Python 3.9 or newer for the service, with `meshy-dcc-core>=0.2.0,<0.4.0`.
 
 ## Two interpreters
 

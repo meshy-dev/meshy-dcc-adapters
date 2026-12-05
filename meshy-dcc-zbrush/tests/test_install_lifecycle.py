@@ -191,14 +191,14 @@ def test_published_core_floor_is_projected_to_all_public_surfaces() -> None:
     floor = ".".join(map(str, MINIMUM_CORE))
 
     assert MINIMUM_CORE == (0, 2, 0)
-    assert f"meshy-dcc-core>={floor},<0.3.0" in (repository / "pyproject.toml").read_text(encoding="utf-8")
-    assert f"meshy-dcc-core >= {floor}, < 0.3.0" in (repository / "README.md").read_text(encoding="utf-8")
-    assert f"meshy-dcc-core >= {floor}, < 0.3.0" in (repository / "install.md").read_text(encoding="utf-8")
+    assert f"meshy-dcc-core>={floor},<0.4.0" in (repository / "pyproject.toml").read_text(encoding="utf-8")
+    assert f"meshy-dcc-core >= {floor}, < 0.4.0" in (repository / "README.md").read_text(encoding="utf-8")
+    assert f"meshy-dcc-core >= {floor}, < 0.4.0" in (repository / "install.md").read_text(encoding="utf-8")
 
     skill_paths = sorted((repository / "src" / "meshy_dcc_zbrush" / "skills").glob("*/SKILL.md"))
     assert skill_paths
     for skill_path in skill_paths:
-        assert "meshy-dcc-core 0.2.x" in skill_path.read_text(encoding="utf-8"), skill_path
+        assert "meshy-dcc-core 0.2.x or 0.3.x" in skill_path.read_text(encoding="utf-8"), skill_path
 
 
 def test_sidecar_round_trip_preserves_shared_init_and_restores_receipt_backup(

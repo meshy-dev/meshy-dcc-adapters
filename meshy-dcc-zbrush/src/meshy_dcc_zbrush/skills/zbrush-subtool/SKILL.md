@@ -7,7 +7,7 @@ description: >-
   copy, subdivide, polish, inflate, or bake normal/displacement maps. Not for
   mesh export or arbitrary Python — use zbrush-interchange or zbrush-scripting.
 license: MIT
-compatibility: "ZBrush 2026.1+; meshy-dcc-core 0.2.x"
+compatibility: "ZBrush 2026.1+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: Bash Read
 metadata:
   meshy-dcc:

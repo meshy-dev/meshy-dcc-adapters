@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.4 (2026-12-05)
+
+- Defer headless shutdown until it can complete safely, fix LOP, HDA, Mantra and DOP tools, and expose parameter menus.
+- Rebuild with meshy-dcc-core 0.3.0.
+
 ## 0.1.3 (2026-11-09)
 
 - `import_to_scene` carries an OBJ+MTL `map_Kd` diffuse texture onto the

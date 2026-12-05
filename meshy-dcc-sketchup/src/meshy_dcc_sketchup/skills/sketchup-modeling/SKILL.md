@@ -5,7 +5,7 @@ description: >-
   Use for primitives, grouping, transforms, naming, selection, and explicit
   erasure. Use sketchup-session first to discover persistent entity IDs.
 license: MIT
-compatibility: "SketchUp 2021+; external sidecar Python 3.9+; meshy-dcc-core 0.2.x"
+compatibility: "SketchUp 2021+; external sidecar Python 3.9+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: Python
 metadata:
   meshy-dcc:

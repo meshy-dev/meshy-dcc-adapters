@@ -29,12 +29,12 @@ from .__version__ import __version__ as ADAPTER_VERSION
 DCC_TYPE = "3dsmax"
 COMMAND = "meshy-dcc-3dsmax"
 STARTUP_SCRIPT_NAME = "meshy_dcc_3dsmax_startup.ms"
-# meshy-dcc-core 0.2.x ships the native (Rust) Install SOP validator,
+# Supported Core versions ship the native (Rust) Install SOP validator,
 # ``meshy_dcc_core.deployment.validate_install_sop_report``.
 MIN_CORE_VERSION = "0.2.0"
-MAX_CORE_VERSION = "0.3.0"
+MAX_CORE_VERSION = "0.4.0"
 MIN_SERVER_VERSION = "0.2.0"
-MAX_SERVER_VERSION = "0.3.0"
+MAX_SERVER_VERSION = "0.4.0"
 # Last-resort value for the report's own ``schema_version`` field, used only
 # when Core's schema document cannot be read at all. See
 # ``report_schema_version()``.

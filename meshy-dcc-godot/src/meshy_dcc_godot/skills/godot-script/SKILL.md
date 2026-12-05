@@ -3,7 +3,7 @@ name: godot-script
 description: >-
   Domain skill — List project GDScript files and global class metadata. Read a bounded project GDScript file. Create a GDScript file from source or a safe template. Replace source or perform an exact search/replace edit. Attach a project script to a scene node. List scripts currently open in the script editor. Compile-check GDScript source or a project script. Search bounded text files under res://.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

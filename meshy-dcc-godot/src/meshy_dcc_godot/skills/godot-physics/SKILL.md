@@ -3,7 +3,7 @@ name: godot-physics
 description: >-
   Domain skill — Configure physics-body properties. Add and configure a collision shape. Set collision layer and mask. Read collision layer and mask. Return collision child and shape details. Add a RayCast2D or RayCast3D.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

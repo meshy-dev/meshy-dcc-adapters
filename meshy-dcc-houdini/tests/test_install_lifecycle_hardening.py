@@ -607,8 +607,8 @@ def test_public_core_floor_is_a_real_released_version() -> None:
     runbook = (root / "install.md").read_text(encoding="utf-8")
 
     assert _installer.MIN_CORE_VERSION == "0.2.0"
-    assert "meshy-dcc-core>=0.2.0,<0.3.0" in pyproject.replace(" ", "")
-    assert "meshy-dcc-core >= 0.2.0,<0.3.0" in runbook
+    assert "meshy-dcc-core>=0.2.0,<0.4.0" in pyproject.replace(" ", "")
+    assert "meshy-dcc-core >= 0.2.0,<0.4.0" in runbook
 
 
 def test_all_public_lifecycle_results_validate_published_core_draft_schema(

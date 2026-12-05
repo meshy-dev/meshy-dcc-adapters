@@ -15,7 +15,7 @@ upstream and shares no names with one. Keep `LICENSE` and `NOTICE` intact.
   standard-library only and writes or removes one file,
   `meshy_dcc_maya.mod`, in the user's Maya modules folder. Never touch the
   user's own `userSetup.py`, `Maya.env` or preferences.
-- The core range is `meshy-dcc-core>=0.2.0,<0.3.0`, declared in
+- The core range is `meshy-dcc-core>=0.2.0,<0.4.0`, declared in
   `pyproject.toml`, `install.py` (`MIN_CORE_VERSION`, `MAX_CORE_VERSION`) and
   the setup skill; keep them in step. `tests/test_core_dependency_contract.py`
   checks the documents.

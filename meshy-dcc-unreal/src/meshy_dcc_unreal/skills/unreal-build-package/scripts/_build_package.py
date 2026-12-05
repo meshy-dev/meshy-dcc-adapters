@@ -16,7 +16,7 @@ from typing import List, Sequence
 
 from meshy_dcc_core.skills_helper import CancelledError, check_dcc_cancelled, skill_error, skill_success
 
-_CORE_SPEC = "meshy-dcc-core>=0.2.0,<0.3.0"
+_CORE_SPEC = "meshy-dcc-core>=0.2.0,<0.4.0"
 _PLUGIN_MODES = {"native", "source", "python-only"}
 _CONFIGURATIONS = {"Development", "Shipping"}
 _RELEASE_PROFILES = {"archive", "installer", "steam", "wegame"}

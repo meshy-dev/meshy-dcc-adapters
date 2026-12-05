@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.4 (2026-12-05)
+
+- Refresh the Meshy menus and fix viewport, lathe and animation tools.
+- Rebuild with meshy-dcc-core 0.3.0.
+
 ## 0.1.3 (2026-11-09)
 
 - Native values are no longer mistaken for methods. Every pymxs value is

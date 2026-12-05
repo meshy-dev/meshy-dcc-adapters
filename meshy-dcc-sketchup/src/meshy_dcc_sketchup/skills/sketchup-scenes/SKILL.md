@@ -5,7 +5,7 @@ description: >-
   Use for saved views, animation inclusion, organization, and entity tagging;
   use sketchup-session to discover persistent entity IDs first.
 license: MIT
-compatibility: "SketchUp 2021+; external sidecar Python 3.9+; meshy-dcc-core 0.2.x"
+compatibility: "SketchUp 2021+; external sidecar Python 3.9+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: Python
 metadata:
   meshy-dcc:

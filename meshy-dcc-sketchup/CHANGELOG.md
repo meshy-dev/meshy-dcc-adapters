@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.1.0 (Unreleased)
+## 0.1.0 (2026-12-05)
+
+- Built with meshy-dcc-core 0.3.0.
 
 - First release of the Meshy DCC adapter for SketchUp 2021 and newer: a Ruby
   extension inside SketchUp and a Python sidecar on an authenticated loopback
@@ -14,5 +16,6 @@
 - Release package with its own Python; `install --sidecar --files-only` for
   `meshy-dcc install`, and a safe stop that refuses unsaved changes unless
   they are discarded.
-- Verified with contract tests against a stubbed SketchUp API; not yet run on a
-  real SketchUp.
+- Verified on SketchUp 2027.0 (build 27.0.300) on Apple Silicon, in addition to
+  contract tests against a stubbed SketchUp API. Includes STL export and live
+  bridge verification after installation.

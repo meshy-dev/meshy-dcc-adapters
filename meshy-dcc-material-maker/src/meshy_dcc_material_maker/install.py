@@ -595,7 +595,7 @@ def _preflight_config(
                     "upgrade_meshy_dcc_core",
                     "Install a supported meshy-dcc-core release.",
                     "This adapter requires the documented Core floor.",
-                    [sys.executable, "-m", "pip", "install", "meshy-dcc-core>=0.2.0,<0.3.0"],
+                    [sys.executable, "-m", "pip", "install", "meshy-dcc-core>=0.2.0,<0.4.0"],
                 )
             ],
         )

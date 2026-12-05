@@ -43,7 +43,7 @@ tools:
           description: Optional local meshy-dcc-core wheel to vendor instead of downloading one.
         core_spec:
           type: string
-          default: "meshy-dcc-core>=0.2.0,<0.3.0"
+          default: "meshy-dcc-core>=0.2.0,<0.4.0"
         vctoolchain_version:
           type: string
           default: ""

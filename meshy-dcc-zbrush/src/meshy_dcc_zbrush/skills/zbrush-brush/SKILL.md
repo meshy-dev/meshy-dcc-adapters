@@ -5,7 +5,7 @@ description: >-
   ZBrush. Use when you need a DamStandard-based ZBP preset with quiet file
   handling and consistent crease, LazyMouse, and ZSub settings.
 license: MIT
-compatibility: "ZBrush 2026.1+; meshy-dcc-core 0.2.x"
+compatibility: "ZBrush 2026.1+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:

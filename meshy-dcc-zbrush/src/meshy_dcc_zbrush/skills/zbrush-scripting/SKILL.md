@@ -6,7 +6,7 @@ description: >-
   version/subtool counts. Not for routine scene edits — prefer zbrush-scene or
   domain skills first.
 license: MIT
-compatibility: "ZBrush 2026.1+; meshy-dcc-core 0.2.x"
+compatibility: "ZBrush 2026.1+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: Bash Read Write Edit
 metadata:
   meshy-dcc:

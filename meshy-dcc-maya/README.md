@@ -9,7 +9,7 @@ and more, plus `meshy-maya` for Meshy model handoff) to agents through the
 `meshy-dcc` CLI.
 
 Supports Maya 2023 to 2027 on macOS (Apple Silicon) and Windows x64, and needs
-`meshy-dcc-core>=0.2.0,<0.3.0`.
+`meshy-dcc-core>=0.2.0,<0.4.0`.
 
 ## With Meshy DCC
 

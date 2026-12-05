@@ -3,7 +3,7 @@ name: godot-runtime
 description: >-
   Domain skill — Return game-peer connection and play status. Execute one strict project-manifest action for bounded playtest control. Return one bounded page of the running game hierarchy. Return one bounded property page from a game node. Set a property on a running-game node. Compatibility-only broad public-method call; this is not an allowlist and is not a playtest or RL action path. Capture numbered runtime screenshots. Sample runtime node properties over several frames. Start recording injected input events. Stop recording and return recorded input events. Replay previously recorded input events. Find runtime nodes using a script path. Return a runtime autoload node snapshot. Read several runtime node properties. Find visible runtime Control nodes in one bounded traversal page. Activate a visible runtime button by text. Check whether a runtime node exists. Find runtime 2D or 3D nodes near a position. Set a NavigationAgent target position. Move a runtime Node2D or Node3D toward a target.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

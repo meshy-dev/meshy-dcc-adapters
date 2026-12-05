@@ -130,6 +130,8 @@ def test_prerelease_detection(raw, prerelease):
         ("0.2.4+local", True),
         ("0.2.4.post1", True),
         ("0.2.99", True),
+        ("0.3.0", True),
+        ("0.3.0+local", True),
         (Version("0.2.4"), True),
         ("0.1.9", False),
         ("0.2.0rc1", False),
@@ -137,8 +139,8 @@ def test_prerelease_detection(raw, prerelease):
         ("0.2.5.dev1", False),
         ("0.2.5.post1.dev1", False),
         ("0.3.0rc1", False),
-        ("0.3.0", False),
-        ("0.3.0+local", False),
+        ("0.4.0", False),
+        ("0.4.0+local", False),
         ("1!0.2.4", False),
         ("garbage", False),
         ("", False),
@@ -146,11 +148,11 @@ def test_prerelease_detection(raw, prerelease):
     ),
 )
 def test_stable_release_range_membership(value, inside):
-    assert (value in StableReleaseRange("0.2.0", "0.3.0")) is inside
+    assert (value in StableReleaseRange("0.2.0", "0.4.0")) is inside
 
 
 def test_stable_release_range_renders_as_a_specifier():
-    assert str(StableReleaseRange("0.2.0", "0.3.0")) == ">=0.2.0,<0.3.0"
+    assert str(StableReleaseRange("0.2.0", "0.4.0")) == ">=0.2.0,<0.4.0"
 
 
 @pytest.mark.parametrize(
@@ -190,7 +192,7 @@ def test_matches_the_reference_implementation_when_it_is_installed():
         assert str(Version(value)) == str(reference.Version(value))
         assert Version(value).is_prerelease == reference.Version(value).is_prerelease
 
-    reference_range = specifiers.SpecifierSet(">=0.2.0,<0.3.0")
-    for value in corpus + ["0.2.5rc1", "0.3.0rc1", "0.2.4.post1", "1!0.2.4"]:
+    reference_range = specifiers.SpecifierSet(">=0.2.0,<0.4.0")
+    for value in corpus + ["0.2.5rc1", "0.3.0rc1", "0.2.4.post1", "0.4.0", "1!0.2.4"]:
         expected = reference_range.contains(value, prereleases=False)
-        assert (value in StableReleaseRange("0.2.0", "0.3.0")) is expected, value
+        assert (value in StableReleaseRange("0.2.0", "0.4.0")) is expected, value

@@ -6,7 +6,7 @@ description: >-
   Use when setting up an HDRI, matching a look-dev environment, or reading the
   current lighting configuration. Not for lamps, shadows, or light rigs.
 license: MIT
-compatibility: "Substance 3D Painter 8.1+ (Python 3.9+); meshy-dcc-core 0.2.x"
+compatibility: "Substance 3D Painter 8.1+ (Python 3.9+); meshy-dcc-core 0.2.x or 0.3.x"
 allowed-tools: Python
 metadata:
   meshy-dcc:

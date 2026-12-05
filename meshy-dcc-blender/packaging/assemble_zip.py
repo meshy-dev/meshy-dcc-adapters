@@ -51,7 +51,7 @@ PYPROJECT = PACKAGE_ROOT / "pyproject.toml"
 MIN_CORE_VERSION = "0.2.0"
 # Exclusive upper bound: bundling a Core release the adapter's own dependency
 # spec rejects would ship an addon ZIP that cannot satisfy its runtime.
-MAX_CORE_VERSION = "0.3.0"
+MAX_CORE_VERSION = "0.4.0"
 CORE_PACKAGE = "meshy-dcc-core"
 ADDON_PLATFORMS = ("win64", "linux", "macos")
 

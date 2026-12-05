@@ -14,7 +14,7 @@ intact.
   Maker 1.7 crashes with it on macOS.
 - `install-project` (`project_install.py`) writes the folder's `.meshy-dcc/`
   launch plan, config and receipt; the catalog's `project_steps` run it.
-- Core range `meshy-dcc-core>=0.2.0,<0.3.0` in `pyproject.toml`, `install.py`
+- Core range `meshy-dcc-core>=0.2.0,<0.4.0` in `pyproject.toml`, `install.py`
   (`MIN_CORE_VERSION`) and the skill's `compatibility`; keep them in step.
 - Host-specific behavior belongs here, not in meshy-dcc-core.
 - Real-host checks use a test-owned folder, an isolated `HOME` /

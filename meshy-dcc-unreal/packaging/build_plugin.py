@@ -18,7 +18,7 @@ PLUGIN_SOURCE = REPO_ROOT / "unreal" / "plugin"
 DEFAULT_OUT_DIR = REPO_ROOT / "dist" / "MeshyDccUnreal"
 DEFAULT_UE_ROOT = Path(os.environ.get("UE_ROOT", r"C:\Program Files\Epic Games\UE_5.2"))
 DEFAULT_CORE_ROOT = Path(os.environ.get("MESHY_DCC_CORE_ROOT", str(REPO_ROOT.parent / "meshy-dcc-core")))
-DEFAULT_CORE_SPEC = os.environ.get("MESHY_DCC_CORE_SPEC", "meshy-dcc-core>=0.2.0,<0.3.0")
+DEFAULT_CORE_SPEC = os.environ.get("MESHY_DCC_CORE_SPEC", "meshy-dcc-core>=0.2.0,<0.4.0")
 MIN_CORE_VERSION = (0, 2, 0)
 DEFAULT_CORE_WHEEL = os.environ.get("MESHY_DCC_CORE_WHEEL")
 

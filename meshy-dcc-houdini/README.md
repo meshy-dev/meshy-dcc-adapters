@@ -49,7 +49,7 @@ scene is unsaved, or when Houdini cannot tell, unless the request carries
 ## Requirements
 
 - Houdini 20.5+ on macOS Apple Silicon or Windows x64.
-- `meshy-dcc-core >= 0.2.0,<0.3.0` (bundled in the package).
+- `meshy-dcc-core >= 0.2.0,<0.4.0` (bundled in the package).
 
 ## Development
 
