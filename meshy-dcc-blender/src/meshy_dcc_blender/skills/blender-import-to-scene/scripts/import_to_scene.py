@@ -2,10 +2,19 @@
 
 Consumes the shared meshy_dcc_core.asset_import contract and delegates to
 Blender-native import operators via the existing _interchange_ops module.
+
+Textures listed in ``descriptor.extra.textures`` (one per material channel)
+become one material assigned to the imported meshes when ``material_mode`` is
+``as_authored``.
+
+The caller may delete the source file and its folder as soon as the import
+returns, so every image the import loads from disk is packed into the .blend
+data before the import reports success.
 """
 
 from __future__ import annotations
 
+import os
 from typing import Any, List, Mapping, Optional
 
 from meshy_dcc_core.asset_import import (
@@ -21,16 +30,25 @@ from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skil
 
 
 def _pick_variant(descriptor: AssetDescriptor) -> AssetFileVariant | None:
-    """Pick the best file variant from the descriptor.
+    """Pick the variant to import: the preferred one Blender can read, else the first it can read."""
+    from meshy_dcc_blender._interchange_ops import _FORMAT_EXTENSIONS
 
-    Returns the preferred variant if set, otherwise the first variant.
-    """
-    for variant in descriptor.variants:
+    readable = [v for v in descriptor.variants if os.path.splitext(v.local_path)[1].lower() in _FORMAT_EXTENSIONS]
+    for variant in readable:
         if variant.preferred:
             return variant
-    if descriptor.variants:
-        return descriptor.variants[0]
-    return None
+    return readable[0] if readable else None
+
+
+def _placement_matrix(placement: PlacementHint) -> Any:
+    import math
+
+    from mathutils import Euler, Matrix
+
+    translate = (list(placement.translate or []) + [0.0, 0.0, 0.0])[:3]
+    rotate = [math.radians(float(v)) for v in (list(placement.rotate or []) + [0.0, 0.0, 0.0])[:3]]
+    scale = (list(placement.scale or []) + [1.0, 1.0, 1.0])[:3]
+    return Matrix.LocRotScale(translate, Euler(rotate, "XYZ"), scale)
 
 
 def _apply_placement(
@@ -38,49 +56,37 @@ def _apply_placement(
     imported_names: list[str],
     placement: PlacementHint,
 ) -> list[ImportWarning]:
-    """Apply placement hints to imported objects.
+    """Place the imported asset by its root objects.
 
-    Returns any warnings encountered.
+    The hint is applied on top of the transform each root got from the
+    importer (axis and unit conversion included), and children keep their
+    place under their root. With ``parent_name`` the roots are parented with
+    the hint relative to that object. Returns any warnings encountered.
     """
     warnings: list[ImportWarning] = []
+    objects = [obj for obj in (bpy.data.objects.get(name) for name in imported_names) if obj is not None]
+    names = {obj.name for obj in objects}
+    roots = [obj for obj in objects if obj.parent is None or obj.parent.name not in names]
 
-    for name in imported_names:
-        obj = bpy.data.objects.get(name)
-        if obj is None:
-            continue
-
-        if placement.translate:
-            obj.location = (
-                placement.translate[0] if len(placement.translate) > 0 else 0.0,
-                placement.translate[1] if len(placement.translate) > 1 else 0.0,
-                placement.translate[2] if len(placement.translate) > 2 else 0.0,
-            )
-
-        if placement.rotate:
-            from meshy_dcc_blender._modeling_common import set_rotation_degrees
-
-            # Imported glTF objects use QUATERNION, which ignores rotation_euler.
-            set_rotation_degrees(obj, (list(placement.rotate) + [0.0, 0.0, 0.0])[:3])
-
-        if placement.scale:
-            obj.scale = (
-                placement.scale[0] if len(placement.scale) > 0 else 1.0,
-                placement.scale[1] if len(placement.scale) > 1 else 1.0,
-                placement.scale[2] if len(placement.scale) > 2 else 1.0,
-            )
-
-        if placement.parent_name:
-            parent = bpy.data.objects.get(placement.parent_name)
-            if parent:
-                obj.parent = parent
-            else:
-                warnings.append(
-                    ImportWarning(
-                        code=ImportWarningCode.UNKNOWN,
-                        message=f"Parent object '{placement.parent_name}' not found",
-                    )
+    parent = None
+    if placement.parent_name:
+        parent = bpy.data.objects.get(placement.parent_name)
+        if parent is None:
+            warnings.append(
+                ImportWarning(
+                    code=ImportWarningCode.UNKNOWN,
+                    message=f"Parent object '{placement.parent_name}' not found",
                 )
+            )
+    hint = _placement_matrix(placement) if (placement.translate or placement.rotate or placement.scale) else None
 
+    for obj in roots:
+        if parent is not None:
+            obj.parent = parent
+            obj.matrix_parent_inverse.identity()
+        if hint is not None:
+            # matrix_basis writes through whichever rotation mode the object uses.
+            obj.matrix_basis = hint @ obj.matrix_basis
     return warnings
 
 
@@ -93,6 +99,180 @@ _SCENE_SETTINGS = (
     (None, "frame_end"),
     (None, "frame_current"),
 )
+
+
+#: Material channels of ``descriptor.extra.textures`` and whether each holds colour (sRGB) data.
+_TEXTURE_CHANNELS = {
+    "base_color": True,
+    "metallic": False,
+    "roughness": False,
+    "metallic_roughness": False,
+    "normal": False,
+    "emission": True,
+    "height": False,
+}
+
+
+def _texture_channels(desc: AssetDescriptor) -> dict:
+    textures = (desc.extra or {}).get("textures")
+    if not isinstance(textures, Mapping):
+        return {}
+    return {str(channel): path for channel, path in textures.items() if isinstance(path, str) and path}
+
+
+def _bind_texture_channels(
+    bpy: Any, imported_names: list[str], textures: Mapping[str, str], name: str
+) -> list[ImportWarning]:
+    """Build one material from the channel *textures* and assign it to the imported meshes.
+
+    It replaces the materials the file carried: the caller lists these
+    textures because they are the asset's look. Returns warnings for channels
+    that were not bound.
+    """
+    warnings: list[ImportWarning] = []
+    unknown = sorted(set(textures) - set(_TEXTURE_CHANNELS))
+    if unknown:
+        warnings.append(
+            ImportWarning(
+                code=ImportWarningCode.UNSUPPORTED_FEATURE,
+                message=f"Texture channel(s) not used: {', '.join(unknown)}",
+            )
+        )
+    meshes = [obj for obj in (bpy.data.objects.get(n) for n in imported_names) if getattr(obj, "type", None) == "MESH"]
+    if not meshes:
+        return warnings
+
+    missing = []
+    colour_spaces = []
+    loaded = {}
+    for channel in _TEXTURE_CHANNELS:
+        if channel not in textures:
+            continue
+        if channel == "metallic_roughness" and {"metallic", "roughness"} <= set(textures):
+            continue
+        try:
+            image = bpy.data.images.load(textures[channel], check_existing=False)
+        except Exception as exc:  # noqa: BLE001 - a missing texture must not fail the import
+            missing.append(f"{channel}: {exc}")
+            continue
+        if not _TEXTURE_CHANNELS[channel]:
+            try:
+                image.colorspace_settings.name = "Non-Color"
+            except Exception as exc:  # noqa: BLE001 - e.g. an OCIO config without that space
+                colour_spaces.append(f"{channel}: {exc}")
+        loaded[channel] = image
+    if missing:
+        warnings.append(
+            ImportWarning(
+                code=ImportWarningCode.MISSING_TEXTURES,
+                message=f"{len(missing)} texture(s) could not be loaded",
+                detail="; ".join(missing),
+            )
+        )
+    if colour_spaces:
+        warnings.append(
+            ImportWarning(
+                code=ImportWarningCode.UNSUPPORTED_FEATURE,
+                message="Data texture(s) are read with the colour space Blender gave them, not Non-Color",
+                detail="; ".join(colour_spaces),
+            )
+        )
+    if not loaded:
+        # Nothing to build from: the file's own materials stay.
+        return warnings
+
+    material = bpy.data.materials.new(name)
+    if getattr(material, "node_tree", None) is None:
+        material.use_nodes = True
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    bsdf = next((n for n in nodes if n.type == "BSDF_PRINCIPLED"), None) or nodes.new("ShaderNodeBsdfPrincipled")
+    output = next((n for n in nodes if n.type == "OUTPUT_MATERIAL"), None) or nodes.new("ShaderNodeOutputMaterial")
+    if not output.inputs["Surface"].is_linked:
+        links.new(bsdf.outputs["BSDF"], output.inputs["Surface"])
+
+    def image(channel: str) -> Any:
+        if channel not in loaded:
+            return None
+        node = nodes.new("ShaderNodeTexImage")
+        node.image = loaded[channel]
+        return node
+
+    for channel, socket in (("base_color", "Base Color"), ("metallic", "Metallic"), ("roughness", "Roughness")):
+        node = image(channel)
+        if node is not None:
+            links.new(node.outputs["Color"], bsdf.inputs[socket])
+    node = image("metallic_roughness")
+    if node is not None:
+        # glTF packing: roughness in green, metallic in blue.
+        split = nodes.new("ShaderNodeSeparateColor")
+        links.new(node.outputs["Color"], split.inputs["Color"])
+        if "roughness" not in loaded:
+            links.new(split.outputs["Green"], bsdf.inputs["Roughness"])
+        if "metallic" not in loaded:
+            links.new(split.outputs["Blue"], bsdf.inputs["Metallic"])
+    node = image("normal")
+    if node is not None:
+        normal_map = nodes.new("ShaderNodeNormalMap")
+        links.new(node.outputs["Color"], normal_map.inputs["Color"])
+        links.new(normal_map.outputs["Normal"], bsdf.inputs["Normal"])
+    node = image("emission")
+    if node is not None:
+        links.new(node.outputs["Color"], bsdf.inputs["Emission Color"])
+        bsdf.inputs["Emission Strength"].default_value = 1.0
+    node = image("height")
+    if node is not None:
+        displacement = nodes.new("ShaderNodeDisplacement")
+        links.new(node.outputs["Color"], displacement.inputs["Height"])
+        links.new(displacement.outputs["Displacement"], output.inputs["Displacement"])
+
+    for obj in meshes:
+        obj.data.materials.clear()
+        obj.data.materials.append(material)
+    return warnings
+
+
+#: Image sources whose pixels Blender reads from a file and can pack.
+_PACKABLE_SOURCES = ("FILE", "TILED")
+
+
+def _image_pointers(bpy: Any) -> set:
+    return {image.as_pointer() for image in bpy.data.images}
+
+
+def _pack_new_images(bpy: Any, before: set) -> ImportWarning | None:
+    """Pack every image the import loaded from disk; return a warning naming those that could not be packed.
+
+    FBX and OBJ importers reference textures by path, so without this the
+    scene loses them once the source folder is deleted.
+    """
+    unpacked = []
+    for image in bpy.data.images:
+        if image.as_pointer() in before or image.packed_file is not None:
+            continue
+        if image.source not in _PACKABLE_SOURCES or not image.filepath:
+            continue
+        try:
+            image.pack()
+        except Exception as exc:  # noqa: BLE001 - a missing texture must not fail the import
+            unpacked.append(f"{image.name}: {exc}")
+            continue
+        if image.packed_file is None:
+            unpacked.append(f"{image.name}: not packed")
+    if not unpacked:
+        return None
+    return ImportWarning(
+        code=ImportWarningCode.MISSING_TEXTURES,
+        message=f"{len(unpacked)} texture(s) could not be packed into the scene and will be missing",
+        detail="; ".join(unpacked),
+    )
+
+
+def _best_effort(message: str, code: str, step: Any, *args: Any) -> list[ImportWarning]:
+    """Run a step that follows a finished import; an error in it becomes a warning, not a failed import."""
+    try:
+        return list(step(*args))
+    except Exception as exc:  # noqa: BLE001 - the asset is already in the scene
+        return [ImportWarning(code=code, message=message, detail=f"{type(exc).__name__}: {exc}")]
 
 
 def _failed(message: str, warnings: Optional[List[ImportWarning]] = None) -> dict:
@@ -225,6 +405,7 @@ def import_to_scene(
         return skill_error(
             "Blender not available",
             "bpy could not be imported — this skill must run inside Blender",
+            **_failed("Blender not available"),
         )
 
     try:
@@ -235,6 +416,14 @@ def import_to_scene(
             f"Invalid AssetDescriptor: {exc}",
             "descriptor failed validation — check asset_id and variants",
             **_failed(f"Invalid AssetDescriptor: {exc}"),
+        )
+    try:
+        placement_hint = PlacementHint.from_dict(placement) if placement else None
+    except Exception as exc:
+        return skill_error(
+            f"Invalid placement: {exc}",
+            "placement must be a PlacementHint object",
+            **_failed(f"Invalid placement: {exc}"),
         )
 
     # Skip existing check
@@ -262,20 +451,16 @@ def import_to_scene(
     variant = _pick_variant(desc)
     if variant is None:
         return skill_error(
-            f"No file variant available for '{desc.asset_id}'",
-            "descriptor.variants is empty",
-            **_failed(f"No file variant available for '{desc.asset_id}'"),
+            f"No file variant Blender can import for '{desc.asset_id}'",
+            "descriptor.variants has no file Blender can read (glb, gltf, fbx, obj, usd, usdz, abc)",
+            **_failed(f"No file variant Blender can import for '{desc.asset_id}'"),
         )
 
     filepath = variant.local_path
 
-    # Build placement hint
-    placement_hint = None
-    if placement:
-        placement_hint = PlacementHint.from_dict(placement)
-
     scene = bpy.context.scene
     settings_before = _scene_settings(scene)
+    images_before = _image_pointers(bpy)
     try:
         imported_names, warnings = _import_file_to_scene(bpy, filepath, target_collection, material_mode)
     except Exception as exc:
@@ -287,16 +472,41 @@ def import_to_scene(
     if settings_warning is not None:
         warnings.append(settings_warning)
 
-    # Apply placement
-    if placement_hint:
-        placement_warnings = _apply_placement(bpy, imported_names, placement_hint)
-        warnings.extend(placement_warnings)
-
-    # Tag imported objects with asset_id for skip_existing support
+    # The objects are in the scene now: tag them first, so skip_existing finds
+    # them whatever the steps below do.
     for name in imported_names:
         obj = bpy.data.objects.get(name)
         if obj:
             obj["meshy_dcc_asset_id"] = desc.asset_id
+
+    textures = _texture_channels(desc)
+    if textures and (material_mode or MaterialMode.AS_AUTHORED) == MaterialMode.AS_AUTHORED:
+        warnings.extend(
+            _best_effort(
+                "The textures in descriptor.extra.textures could not be applied",
+                ImportWarningCode.MATERIAL_FALLBACK,
+                _bind_texture_channels,
+                bpy,
+                imported_names,
+                textures,
+                desc.asset_id,
+            )
+        )
+    pack_warning = _pack_new_images(bpy, images_before)
+    if pack_warning is not None:
+        warnings.append(pack_warning)
+
+    if placement_hint:
+        warnings.extend(
+            _best_effort(
+                "The placement could not be applied",
+                ImportWarningCode.UNKNOWN,
+                _apply_placement,
+                bpy,
+                imported_names,
+                placement_hint,
+            )
+        )
 
     result = ImportToSceneResult(
         success=True,

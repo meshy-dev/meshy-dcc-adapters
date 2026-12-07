@@ -43,6 +43,20 @@ def _pick_variant(variants: List[AssetFileVariant]) -> Optional[AssetFileVariant
     return variants[0] if variants else None
 
 
+def _face_count(zbc: Any) -> Optional[int]:
+    """Faces of the active subtool, or ``None`` when ZBrush cannot say."""
+    try:
+        return int(zbc.query_mesh3d(1)[0])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _could_be_file_faces(faces: int, preflight: Dict[str, Any]) -> bool:
+    """Whether *faces* could be the OBJ's own count: every polygon, quads kept or split in two."""
+    polygons = preflight.get("polygon_faces", preflight["faces_checked"])
+    return faces == preflight["faces_checked"] or polygons <= faces <= polygons + preflight.get("quad_faces", 0)
+
+
 def _import(zbc: Any, file_path: str) -> Dict[str, Any]:
     abs_path = os.path.abspath(file_path)
     if not os.path.isfile(abs_path):
@@ -60,11 +74,20 @@ def _import(zbc: Any, file_path: str) -> Dict[str, Any]:
         return obj_preflight_unverifiable_error(preflight)
     if preflight["oversized"]:
         return obj_preflight_error(preflight)
+    if preflight["faces_checked"] == 0:
+        # Tool:Import does nothing with it and leaves the active subtool in place.
+        return {
+            "success": False,
+            "message": f"{abs_path} has no faces to import",
+            "error": "NOTHING_IMPORTED",
+            "imported_nodes": [],
+        }
     subtool_count_before = int(zbc.get_subtool_count())
     duplicate_failed = False
+    faces_before: Optional[int] = None
 
     def import_obj() -> None:
-        nonlocal duplicate_failed
+        nonlocal duplicate_failed, faces_before
         if zbc.exists("Tool:SubTool:Duplicate") and zbc.is_enabled("Tool:SubTool:Duplicate"):
             zbc.press("Tool:SubTool:Duplicate")
             if int(zbc.get_subtool_count()) != subtool_count_before + 1:
@@ -74,6 +97,7 @@ def _import(zbc: Any, file_path: str) -> Dict[str, Any]:
                 zbc.press("Tool:Geometry:Lower Res")
             if zbc.exists("Tool:Geometry:Del Higher") and zbc.is_enabled("Tool:Geometry:Del Higher"):
                 zbc.press("Tool:Geometry:Del Higher")
+        faces_before = _face_count(zbc)
         zbc.set_next_filename(abs_path)
         zbc.press("Tool:Import")
 
@@ -88,6 +112,24 @@ def _import(zbc: Any, file_path: str) -> Dict[str, Any]:
     subtool_count_after = int(zbc.get_subtool_count())
     active_path = str(zbc.get_active_tool_path() or "")
     subtool_name = subtool_name_from_path(active_path)
+    faces_after = _face_count(zbc)
+    # A file ZBrush could not read leaves the import target as it was: still the
+    # copy of the subtool that was active, which is not what the file holds.
+    if faces_after is not None and (
+        faces_after <= 0 or (faces_after == faces_before and not _could_be_file_faces(faces_after, preflight))
+    ):
+        if subtool_count_after > subtool_count_before:
+            # Deleting it would open ZBrush's confirmation Note, which blocks the bridge.
+            left = f"the copy of the active subtool made as the import target is still in the tool ({active_path})"
+        else:
+            left = "the active subtool was left as it was"
+        return {
+            "success": False,
+            "message": f"ZBrush did not read {abs_path}; {left}",
+            "error": "NOTHING_IMPORTED",
+            "imported_nodes": [],
+            "active_tool_path": active_path,
+        }
     return {
         "success": True,
         "file_path": abs_path,
@@ -104,10 +146,14 @@ def _failed(message: str) -> Dict[str, Any]:
 
 
 def _unapplied_hints(
-    placement: Optional[Dict[str, Any]], target_collection: Optional[str], skip_existing: bool
+    placement: Optional[Dict[str, Any]],
+    target_collection: Optional[str],
+    skip_existing: bool,
+    textures: Any = None,
 ) -> List[ImportWarning]:
     """Warnings for request options ZBrush has no equivalent for."""
     hints = {
+        "descriptor.extra.textures": (textures, "ZBrush imports the OBJ's geometry only"),
         "placement": (placement, "ZBrush has no scene placement"),
         "target_collection": (target_collection, "ZBrush has no layers or collections"),
         # Subtools carry no asset id, so an asset already in the tool cannot be told apart.
@@ -162,12 +208,21 @@ def import_to_scene(
                 prompt="Provide descriptor with asset_id and at least one variant with a local_path.",
                 **_failed("descriptor is required"),
             )
-        descriptor = {"asset_id": asset_id, "variants": variants or [], "unit_hint": unit_hint, "up_axis": up_axis}
+        if not asset_id or variants is None:
+            # from_dict would turn a missing asset_id into the string "None".
+            message = "The older flat payload needs both asset_id and variants"
+            return zb_error(
+                message,
+                "INVALID_DESCRIPTOR",
+                prompt="Send the standard request: descriptor, material_mode and extra.",
+                **_failed(message),
+            )
+        descriptor = {"asset_id": asset_id, "variants": variants, "unit_hint": unit_hint, "up_axis": up_axis}
 
     try:
         desc = AssetDescriptor.from_dict(descriptor)
         desc.validate()
-    except (AssetImportValidationError, KeyError, TypeError, ValueError) as exc:
+    except (AssetImportValidationError, AttributeError, KeyError, TypeError, ValueError) as exc:
         return zb_error(
             f"Invalid AssetDescriptor: {exc}",
             "INVALID_DESCRIPTOR",
@@ -193,7 +248,7 @@ def import_to_scene(
         )
 
     asset_id = desc.asset_id
-    warnings = _unapplied_hints(placement, target_collection, skip_existing)
+    warnings = _unapplied_hints(placement, target_collection, skip_existing, (desc.extra or {}).get("textures"))
     payload = run_in_zbrush(
         lambda zbc: _import(zbc, variant.local_path),
         "import_to_scene",

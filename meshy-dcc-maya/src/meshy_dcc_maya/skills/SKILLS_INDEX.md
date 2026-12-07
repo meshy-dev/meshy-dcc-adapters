@@ -61,8 +61,8 @@ Full rationale: repo root `AGENTS.md` § *Bulk import, export, and naming*; exam
 | Create a single light or three-point rig and tweak intensity | `maya-light-rig` (`create_light`, `create_three_point_rig`, `set_light_rig_intensity`) |
 | Render an image, snapshot the viewport, write an MP4 preview, or collect debug evidence | **Intent-driven:** `maya-render` (`render_frame` for final-frame output, `debug_scene_snapshot` for diagnostics, `playblast_to_mp4` for animation preview). See `maya-render/SKILL.md` § *Render intents → tool routing* and § *VP2 fallback flow* for error recovery when viewport is unavailable. |
 | Develop and debug a Maya Python tool inside the live session | `maya-dev` (`attach_project` → `run_check`; optional `start_debugpy`) |
-| Search an asset library and import an asset with axis/unit correction | `maya-asset-source` (`search_assets` or `resolve_asset` → AssetDescriptor) → `maya-import-to-scene` (`import_to_scene` with `axis_conversion`, `unit_scale`, `material_mode`, `placement_hint`) |
-| Import multiple FBX assets from a directory into separate namespaces | `maya-asset-source` (`search_assets(formats=["fbx"])`) → `maya-import-to-scene` (`import_to_scene` with `namespace` per asset) |
+| Search an asset library and import an asset with axis/unit correction | `maya-asset-source` (`search_assets` or `resolve_asset` → AssetDescriptor) → `maya-import-to-scene` (`import_to_scene` with the record as `asset`, plus `axis_conversion`, `unit_scale`, `material_mode`, `placement_hint`) |
+| Import multiple FBX assets from a directory into separate namespaces | `maya-asset-source` (`search_assets(formats=["fbx"])`) → `maya-import-to-scene` (`import_to_scene` with each record as `asset` and its own `namespace`) |
 
 ## Side-Effect Taxonomy
 

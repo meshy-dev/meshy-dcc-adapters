@@ -57,4 +57,28 @@ The request fields are tool arguments: `descriptor`, `material_mode`,
 failure. The scene's frame rate and animation range stay as they are: FBX is
 imported with `timeline_mode` `off`, and anything the importer still changes
 is put back with a warning. Pass `extra.timeline_mode` (`source` or `union`)
-to adopt the FBX file's timeline instead.
+to adopt the FBX file's timeline instead; any other value is refused. An FBX
+imported in the default `merge` mode updates nodes with the same names already
+in the scene instead of adding them, so importing the same file twice adds
+nothing and fails; `skip_existing` finds the earlier import.
+`extra.animation: false` imports an FBX without its animation. Imported nodes
+carry the `meshy_dcc_asset_id` user property, which `skip_existing` looks for;
+it is set before the texture steps below, and an error in those steps is
+reported as a warning, not a failed import.
+
+The scene does not depend on the imported file afterwards, so the caller may
+delete it: every texture a new bitmap reads, including what the FBX importer
+extracts into a `.fbm` folder, is copied into
+`<project>/sceneassets/images/<asset_id>/` and the bitmap repointed. A texture
+that cannot be copied is reported as `missing_textures`.
+
+With `material_mode: as_authored`, the textures in `descriptor.extra.textures`
+(`base_color`, `metallic`, `roughness`, `normal`, `emission`, `height`) become
+one Physical Material, copied into the same folder, that replaces the file's
+materials on the imported nodes. A packed `metallic_roughness` texture is not
+split into channels here; it is reported and not used unless separate
+`metallic` and `roughness` textures come with it. The metallic, roughness,
+normal and height maps are opened with gamma 1.0, so they are read as data
+rather than colour (read from the MAXScript documentation; not checked in a
+real 3ds Max). When none of the listed textures can be copied, the file's own
+materials stay and the textures are reported as `missing_textures`.

@@ -31,8 +31,10 @@ metadata:
 # maya-asset-source (Pipeline stage)
 
 Asset discovery and resolution for the Maya import pipeline. This skill
-produces **`AssetDescriptor`** records that `maya-import-to-scene` consumes
-to perform the actual scene import.
+produces asset records (called `AssetDescriptor` below) that
+`maya-import-to-scene` takes as its `asset` argument to perform the actual
+scene import. They are not the standard `descriptor` of that tool, which
+names an `asset_id` and file `variants`.
 
 ## Workflow
 
@@ -40,7 +42,7 @@ to perform the actual scene import.
 search_assets(query)  →  [ AssetDescriptor, … ]
 resolve_asset(path)   →  AssetDescriptor
          ↓
-maya-import-to-scene: import_to_scene(descriptor)
+maya-import-to-scene: import_to_scene(asset=AssetDescriptor)
 ```
 
 ## AssetDescriptor schema

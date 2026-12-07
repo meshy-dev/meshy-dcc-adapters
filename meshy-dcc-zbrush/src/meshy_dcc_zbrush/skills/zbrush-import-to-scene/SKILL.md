@@ -45,11 +45,19 @@ FBX import remains interactive in ZBrush and is rejected before host dispatch.
 ```
 
 It returns an `ImportToSceneResult` whose `imported_nodes` names the new
-subtool. An import after which ZBrush reports no subtool is a failure
-(`NOTHING_IMPORTED`), never an empty success. ZBrush has no scene placement,
-layers or asset tags, so `placement`, `target_collection` and
-`skip_existing` come back as `unsupported_feature` warnings. The import
-presses only the subtool and import buttons; no ZBrush-wide setting changes.
+subtool. Nothing imported is a failure (`NOTHING_IMPORTED`), never an empty
+success: an OBJ without faces is refused before any button is pressed, and an
+import after which ZBrush reports no subtool, or leaves the import target with
+the same faces as the subtool it was copied from instead of the file's, is
+reported as failed. The copy made as the import target then stays in the tool
+(deleting it would open a confirmation that blocks the bridge), and the error
+message says which subtool it is. OBJ files over 256 MB are refused, as the declared
+`max_file_size_mb` says. ZBrush has no scene placement, layers or asset tags,
+so `placement`, `target_collection` and `skip_existing` come back as
+`unsupported_feature` warnings, as do textures in `descriptor.extra.textures`:
+only the OBJ's geometry is imported. The import presses only the subtool and
+import buttons; no ZBrush-wide setting changes. The geometry is read into the
+subtool, so the tool does not depend on the OBJ file afterwards.
 
 The older flat payload (`asset_id` and `variants` at the top level) is still
-accepted for one release. Send `descriptor` in new code.
+accepted for one release and needs both. Send `descriptor` in new code.

@@ -52,11 +52,26 @@ Load this skill after `asset-source` resolves the descriptor.
 
 The request fields are tool arguments: `descriptor`, `material_mode`,
 `placement`, `target_collection`, `skip_existing` and `extra`. A file that
-cooks to no geometry is a failed import (the container is removed), never an
-empty success. The import only adds a geo container and its reader node; the
-scene's frame rate, playbar range and units are never changed. Geometry is
-read at the current frame, so animation is not imported. Not verified on a
-real Houdini yet.
+cooks to no geometry, or whose reader reports errors, is a failed import (the
+container is removed), never an empty success. The import only adds a geo
+container and its reader node; the scene's frame rate, playbar range and units
+are never changed. Geometry is read at the current frame, so animation is not
+imported. Not verified on a real Houdini yet.
+
+The scene does not depend on the imported file afterwards, so the caller may
+delete it: the reader SOP is hard-locked, which saves its cooked geometry in
+the .hip file, and an OBJ's `map_Kd` texture is copied before the shader points
+at it, into `tex/<container>/` beside a saved .hip file or, for an unsaved
+scene, into `meshy_dcc/tex/<container>/` in the user's Houdini directory.
+
+With `material_mode: as_authored`, the textures in `descriptor.extra.textures`
+(`base_color`, `metallic`, `roughness`, `normal`, `emission`, `height`) are
+copied to the same place and become one principled shader bound to the geo
+container, in place of the carrier's materials. A packed `metallic_roughness`
+texture is reported and not used unless separate `metallic` and `roughness`
+textures come with it. When none of the listed textures can be used or
+copied, the carrier's own materials are imported instead and the textures are
+reported.
 
 ## Tools
 

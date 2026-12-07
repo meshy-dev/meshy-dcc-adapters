@@ -13,15 +13,26 @@ Post-import operations:
   - MaterialMode      (preserve / assign_lambert / skip)
   - PlacementHint     (origin / selection / custom)
   - target_collection (add top-level nodes to an existing set or group)
+
+A standard request leaves the scene independent of the imported file, which
+the caller may delete once the import returns: every texture a new ``file``
+node reads (including what the FBX importer extracts into a ``.fbm`` folder)
+is copied into the project's sourceimages folder and the node repointed.
+Textures listed in ``descriptor.extra.textures`` become one standardSurface
+material on the imported meshes when ``material_mode`` is ``as_authored``.
 """
 
 # Import future modules
 from __future__ import annotations
 
 # Import built-in modules
+import filecmp
 import logging
+import math
 import os
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+import re
+import shutil
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 # Import third-party modules
 from meshy_dcc_core.asset_import import (
@@ -447,6 +458,7 @@ def _import_asset(  # noqa: PLR0913
     source_unit: Optional[str] = None,
     source_up_axis: Optional[str] = None,
     require_semantics: bool = False,
+    after_import: Optional[Callable[[Any, List[str]], List[ImportWarning]]] = None,
 ) -> Dict[str, Any]:
     """Import *asset* (the older ``{path, format}`` payload) into the current Maya scene.
 
@@ -494,6 +506,9 @@ def _import_asset(  # noqa: PLR0913
     require_semantics
         Refuse to import (instead of warning) when the source unit or up axis
         is undeclared for a format that cannot carry that metadata.
+    after_import
+        Called with ``cmds`` and the new nodes before anything is grouped or
+        moved; its warnings land in ``import_warnings``.
 
     Returns
     -------
@@ -637,6 +652,8 @@ def _import_asset(  # noqa: PLR0913
             )
         new_short = sorted({_short_name(n) for n in new_long})
         top_nodes = _top_level_transforms(new_long, cmds)
+        # Before grouping or parenting moves the new nodes away from these paths.
+        import_warnings = after_import(cmds, new_long) if after_import is not None else []
 
         # ------------------------------------------------------------------
         # Optional post-import grouping
@@ -700,6 +717,8 @@ def _import_asset(  # noqa: PLR0913
             "unit_conversion_factor": semantics["unit_factor"],
             "warnings": semantics["warnings"],
         }
+        if after_import is not None:
+            result["import_warnings"] = [w.to_dict() for w in import_warnings]
 
         message = "Imported '{}' ({} node(s))".format(result["asset_name"], len(new_short))
         if result["warnings"]:
@@ -730,6 +749,9 @@ def _import_asset(  # noqa: PLR0913
 # Scene time settings
 # ---------------------------------------------------------------------------
 
+#: Start of the warning that says the scene's time settings were put back.
+_TIME_WARNING_PREFIX = "The importer changed the scene frame rate or playback range"
+
 #: ``currentUnit`` flags and ``playbackOptions`` flags an import must not change.
 _TIME_UNIT_FLAGS = ("time",)
 _PLAYBACK_FLAGS = ("minTime", "maxTime", "animationStartTime", "animationEndTime")
@@ -759,15 +781,14 @@ def _restore_scene_time_settings(cmds: Any, before: Dict[str, Any]) -> Optional[
     for flag in changed:
         try:
             if flag in _TIME_UNIT_FLAGS:
-                cmds.currentUnit(**{flag: before[flag]})
+                # updateAnimation=False: the default rescales every key in the scene.
+                cmds.currentUnit(updateAnimation=False, **{flag: before[flag]})
             else:
                 cmds.playbackOptions(**{flag: before[flag]})
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not restore %s: %s", flag, exc)
-    return (
-        "The importer changed the scene frame rate or playback range ({}); the scene keeps its own.".format(
-            ", ".join("{} {} -> {}".format(flag, after.get(flag), before[flag]) for flag in changed)
-        )
+    return _TIME_WARNING_PREFIX + " ({}); the scene keeps its own.".format(
+        ", ".join("{} {} -> {}".format(flag, after.get(flag), before[flag]) for flag in changed)
     )
 
 
@@ -801,6 +822,173 @@ _EXTRA_OPTIONS = (
 
 #: String attribute that records which asset a top-level node came from.
 _ASSET_ID_ATTR = "meshy_dcc_asset_id"
+
+
+# ---------------------------------------------------------------------------
+# Textures the scene keeps after the source folder is gone
+# ---------------------------------------------------------------------------
+
+#: Channels of ``descriptor.extra.textures`` and whether each holds colour (sRGB) data.
+_TEXTURE_CHANNELS: Dict[str, bool] = {
+    "base_color": True,
+    "metallic": False,
+    "roughness": False,
+    "metallic_roughness": False,
+    "normal": False,
+    "emission": True,
+    "height": False,
+}
+
+
+def _texture_dir(cmds: Any, asset_id: str) -> str:
+    """``<project>/sourceimages/<asset>``: where an import keeps its textures."""
+    root = cmds.workspace(query=True, rootDirectory=True) or ""
+    rule = cmds.workspace(fileRuleEntry="sourceImages") or "sourceimages"
+    return os.path.join(root, rule, re.sub(r"[^A-Za-z0-9_.-]", "_", asset_id))
+
+
+def _copy_out(source: str, target_dir: str) -> str:
+    """Copy *source* into *target_dir*, reusing an identical copy, and return the copy's path."""
+    if not os.path.isfile(source):
+        raise FileNotFoundError("no file at {}".format(source))
+    if not os.path.isdir(target_dir):
+        os.makedirs(target_dir)
+    stem, suffix = os.path.splitext(os.path.basename(source))
+    target = os.path.join(target_dir, stem + suffix)
+    index = 1
+    while os.path.exists(target):
+        if filecmp.cmp(source, target, shallow=False):
+            return target
+        target = os.path.join(target_dir, "{}_{}{}".format(stem, index, suffix))
+        index += 1
+    shutil.copy2(source, target)
+    return target
+
+
+def _missing_textures(problems: List[str]) -> List[ImportWarning]:
+    if not problems:
+        return []
+    return [
+        ImportWarning(
+            code=ImportWarningCode.MISSING_TEXTURES,
+            message="{} texture(s) could not be kept in the project".format(len(problems)),
+            detail="; ".join(problems),
+        )
+    ]
+
+
+def _keep_file_textures(cmds: Any, new_long: List[str], target_dir: Callable[[], str]) -> List[ImportWarning]:
+    """Copy every texture a new ``file`` node reads into the project and repoint the node."""
+    problems = []
+    for node in cmds.ls(new_long, type="file") or []:
+        plug = "{}.fileTextureName".format(node)
+        path = cmds.getAttr(plug)
+        if not path:
+            continue
+        try:
+            cmds.setAttr(plug, _copy_out(path, target_dir()), type="string")
+        except Exception as exc:  # noqa: BLE001 - reported, the import itself succeeded
+            problems.append("{}: {}".format(_short_name(node), exc))
+    return _missing_textures(problems)
+
+
+def _bind_texture_channels(
+    cmds: Any, shapes: List[str], textures: Dict[str, str], name: str, target_dir: Callable[[], str]
+) -> List[ImportWarning]:
+    """Build one standardSurface from the channel *textures* and assign it to *shapes*.
+
+    It replaces the materials the file carried: the caller lists these
+    textures because they are the asset's look.
+    """
+    warnings: List[ImportWarning] = []
+    unknown = sorted(set(textures) - set(_TEXTURE_CHANNELS))
+    if unknown:
+        warnings.append(
+            ImportWarning(
+                code=ImportWarningCode.UNSUPPORTED_FEATURE,
+                message="Texture channel(s) not used: {}".format(", ".join(unknown)),
+            )
+        )
+    if not shapes:
+        return warnings
+
+    problems: List[str] = []
+    copies: Dict[str, str] = {}
+    for channel in _TEXTURE_CHANNELS:
+        if channel not in textures:
+            continue
+        if channel == "metallic_roughness" and {"metallic", "roughness"} <= set(textures):
+            continue
+        try:
+            copies[channel] = _copy_out(textures[channel], target_dir())
+        except Exception as exc:  # noqa: BLE001 - reported, the import itself succeeded
+            problems.append("{}: {}".format(channel, exc))
+    warnings.extend(_missing_textures(problems))
+    if not copies:
+        # Nothing to build from: the file's own materials stay.
+        return warnings
+
+    base = re.sub(r"[^A-Za-z0-9_]", "_", name)
+    shader = cmds.shadingNode("standardSurface", asShader=True, name="{}_material".format(base))
+    group = cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name="{}SG".format(shader))
+    cmds.connectAttr("{}.outColor".format(shader), "{}.surfaceShader".format(group), force=True)
+
+    def texture(channel: str) -> Optional[str]:
+        if channel not in copies:
+            return None
+        node = cmds.shadingNode("file", asTexture=True, isColorManaged=True, name="{}_{}".format(base, channel))
+        place = cmds.shadingNode("place2dTexture", asUtility=True, name="{}_{}_place2d".format(base, channel))
+        cmds.connectAttr("{}.outUV".format(place), "{}.uvCoord".format(node), force=True)
+        cmds.connectAttr("{}.outUvFilterSize".format(place), "{}.uvFilterSize".format(node), force=True)
+        if not _TEXTURE_CHANNELS[channel]:
+            cmds.setAttr("{}.ignoreColorSpaceFileRules".format(node), 1)
+        cmds.setAttr("{}.fileTextureName".format(node), copies[channel], type="string")
+        cmds.setAttr("{}.colorSpace".format(node), "sRGB" if _TEXTURE_CHANNELS[channel] else "Raw", type="string")
+        return node
+
+    def connect(source: str, target: str) -> None:
+        cmds.connectAttr(source, target, force=True)
+
+    node = texture("base_color")
+    if node:
+        connect("{}.outColor".format(node), "{}.baseColor".format(shader))
+    for channel, attr in (("metallic", "metalness"), ("roughness", "specularRoughness")):
+        node = texture(channel)
+        if node:
+            connect("{}.outColorR".format(node), "{}.{}".format(shader, attr))
+    node = texture("metallic_roughness")
+    if node:
+        # glTF packing: roughness in green, metallic in blue.
+        if "roughness" not in copies:
+            connect("{}.outColorG".format(node), "{}.specularRoughness".format(shader))
+        if "metallic" not in copies:
+            connect("{}.outColorB".format(node), "{}.metalness".format(shader))
+    node = texture("normal")
+    if node:
+        bump = cmds.shadingNode("bump2d", asUtility=True, name="{}_normal_bump".format(base))
+        cmds.setAttr("{}.bumpInterp".format(bump), 1)  # tangent-space normals
+        connect("{}.outAlpha".format(node), "{}.bumpValue".format(bump))
+        connect("{}.outNormal".format(bump), "{}.normalCamera".format(shader))
+    node = texture("emission")
+    if node:
+        connect("{}.outColor".format(node), "{}.emissionColor".format(shader))
+        cmds.setAttr("{}.emission".format(shader), 1.0)
+    node = texture("height")
+    if node:
+        displacement = cmds.shadingNode("displacementShader", asShader=True, name="{}_height".format(base))
+        connect("{}.outColorR".format(node), "{}.displacement".format(displacement))
+        connect("{}.displacement".format(displacement), "{}.displacementShader".format(group))
+
+    for shape in shapes:
+        cmds.sets(shape, edit=True, forceElement=group)
+    return warnings
+
+
+def _channel_textures(desc: AssetDescriptor) -> Dict[str, str]:
+    textures = (desc.extra or {}).get("textures")
+    if not isinstance(textures, dict):
+        return {}
+    return {str(channel): path for channel, path in textures.items() if isinstance(path, str) and path}
 
 
 def _failed(message: str) -> Dict[str, Any]:
@@ -849,22 +1037,52 @@ def _tag_nodes(cmds: Any, nodes: List[str], asset_id: str) -> None:
             logger.debug("Could not tag %s with its asset id: %s", node, exc)
 
 
+def _hint_matrix(placement: PlacementHint) -> List[float]:
+    """The hint as a Maya matrix (row vectors, row-major): scale, then rotate X, Y, Z, then translate."""
+    tx, ty, tz = (list(placement.translate or []) + [0.0, 0.0, 0.0])[:3]
+    rx, ry, rz = [math.radians(float(v)) for v in (list(placement.rotate or []) + [0.0, 0.0, 0.0])[:3]]
+    sx, sy, sz = (list(placement.scale or []) + [1.0, 1.0, 1.0])[:3]
+    cx, snx, cy, sny, cz, snz = math.cos(rx), math.sin(rx), math.cos(ry), math.sin(ry), math.cos(rz), math.sin(rz)
+    matrix = [
+        [float(sx), 0.0, 0.0, 0.0],
+        [0.0, float(sy), 0.0, 0.0],
+        [0.0, 0.0, float(sz), 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+    for rotation in (
+        [[1.0, 0.0, 0.0, 0.0], [0.0, cx, snx, 0.0], [0.0, -snx, cx, 0.0], [0.0, 0.0, 0.0, 1.0]],
+        [[cy, 0.0, -sny, 0.0], [0.0, 1.0, 0.0, 0.0], [sny, 0.0, cy, 0.0], [0.0, 0.0, 0.0, 1.0]],
+        [[cz, snz, 0.0, 0.0], [-snz, cz, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+        [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [float(tx), float(ty), float(tz), 1.0]],
+    ):
+        matrix = [[sum(matrix[i][k] * rotation[k][j] for k in range(4)) for j in range(4)] for i in range(4)]
+    return [value for row in matrix for value in row]
+
+
+def _then(first: Sequence[float], second: Sequence[float]) -> List[float]:
+    """Row-vector matrices: *first* applied, then *second*."""
+    return [sum(first[i * 4 + k] * second[k * 4 + j] for k in range(4)) for i in range(4) for j in range(4)]
+
+
 def _apply_standard_placement(
     cmds: Any, nodes: List[str], placement: PlacementHint
 ) -> Tuple[List[str], List[ImportWarning]]:
-    """Place *nodes*; return their paths afterwards (parenting moves them) and any warnings."""
+    """Place *nodes*; return their paths afterwards (parenting moves them) and any warnings.
+
+    The hint goes on top of each node's world transform, so the unit and axis
+    conversion the import applied stay in place.
+    """
     warnings: List[ImportWarning] = []
-    for node in nodes:
+    hint = _hint_matrix(placement) if (placement.translate or placement.rotate or placement.scale) else None
+    for node in nodes if hint is not None else []:
         try:
-            if placement.translate:
-                cmds.xform(node, translation=list(placement.translate)[:3], worldSpace=True)
-            if placement.rotate:
-                cmds.xform(node, rotation=list(placement.rotate)[:3], worldSpace=True)
-            if placement.scale:
-                cmds.xform(node, scale=list(placement.scale)[:3])
+            world = cmds.xform(node, query=True, matrix=True, worldSpace=True)
+            cmds.xform(node, matrix=_then(world, hint), worldSpace=True)
         except Exception as exc:  # noqa: BLE001
             warnings.append(
-                ImportWarning(code=ImportWarningCode.UNKNOWN, message="Could not place {}".format(node), detail=str(exc))
+                ImportWarning(
+                    code=ImportWarningCode.UNKNOWN, message="Could not place {}".format(node), detail=str(exc)
+                )
             )
     placed: List[str] = list(nodes)
     if placement.parent_name:
@@ -925,7 +1143,9 @@ def _import_descriptor(  # noqa: PLR0913
             skipped = ImportToSceneResult(
                 success=True, imported_nodes=existing, extra={"asset_id": desc.asset_id, "skipped": True}
             )
-            return skill_success("Asset '{}' already present in scene (skipped)".format(desc.asset_id), **skipped.to_dict())
+            return skill_success(
+                "Asset '{}' already present in scene (skipped)".format(desc.asset_id), **skipped.to_dict()
+            )
 
     variant = _pick_variant(desc)
     fmt = _variant_format(variant)
@@ -938,10 +1158,45 @@ def _import_descriptor(  # noqa: PLR0913
             # from_dict fills in "y"; only a stated axis counts as declared.
             options.setdefault("source_up_axis", desc.up_axis)
 
+    textures = _channel_textures(desc) if _MATERIAL_MODES[mode] == "preserve" else {}
+    folder: List[str] = []
+
+    def target_dir() -> str:
+        if not folder:
+            folder.append(_texture_dir(cmds, desc.asset_id))
+        return folder[0]
+
+    def keep_textures(cmds: Any, new_long: List[str]) -> List[ImportWarning]:
+        # The nodes are in the scene by now, so an error here is a warning, not a failed import.
+        try:
+            warnings = _keep_file_textures(cmds, new_long, target_dir)
+        except Exception as exc:  # noqa: BLE001
+            warnings = [
+                ImportWarning(
+                    code=ImportWarningCode.MISSING_TEXTURES,
+                    message="The imported textures could not be copied into the project",
+                    detail="{}: {}".format(type(exc).__name__, exc),
+                )
+            ]
+        if textures:
+            try:
+                shapes = _get_mesh_shapes(cmds, new_long)
+                warnings.extend(_bind_texture_channels(cmds, shapes, textures, desc.asset_id, target_dir))
+            except Exception as exc:  # noqa: BLE001
+                warnings.append(
+                    ImportWarning(
+                        code=ImportWarningCode.MATERIAL_FALLBACK,
+                        message="The textures in descriptor.extra.textures could not be applied",
+                        detail="{}: {}".format(type(exc).__name__, exc),
+                    )
+                )
+        return warnings
+
     legacy = _import_asset(
         {"id": desc.asset_id, "name": desc.asset_id, "path": variant.local_path, "format": fmt},
         material_mode=_MATERIAL_MODES[mode],
         target_collection=target_collection,
+        after_import=keep_textures,
         **options,
     )
     if not legacy.get("success"):
@@ -951,11 +1206,22 @@ def _import_descriptor(  # noqa: PLR0913
 
     context = dict(legacy.get("context") or {})
     top_nodes = list(context.get("top_level_groups") or [])
-    warnings = [ImportWarning(code=ImportWarningCode.UNKNOWN, message=str(w)) for w in context.get("warnings") or []]
+    warnings = [
+        ImportWarning(
+            code=(
+                ImportWarningCode.UNSUPPORTED_FEATURE
+                if str(w).startswith(_TIME_WARNING_PREFIX)
+                else ImportWarningCode.UNKNOWN
+            ),
+            message=str(w),
+        )
+        for w in context.get("warnings") or []
+    ]
+    warnings.extend(ImportWarning.from_dict(w) for w in context.get("import_warnings") or [])
+    _tag_nodes(cmds, top_nodes, desc.asset_id)
     if placement_hint is not None:
         top_nodes, placement_warnings = _apply_standard_placement(cmds, top_nodes, placement_hint)
         warnings.extend(placement_warnings)
-    _tag_nodes(cmds, top_nodes, desc.asset_id)
     nodes = top_nodes or list(context.get("imported_short_names") or [])
 
     details = {
@@ -988,15 +1254,17 @@ def import_to_scene(  # noqa: PLR0913
     ``source_unit`` go in ``extra``. The older ``asset`` payload, with its
     options as top-level arguments, still works for one release.
     """
+    mixed = "Pass either descriptor (with host hints in extra) or the older asset payload, not both"
     if descriptor is not None:
         if asset is not None or legacy_options:
-            return skill_error(
-                "Mixed request shapes",
-                "Pass either descriptor (with host hints in extra) or the older asset payload, not both",
-            )
+            return skill_error("Mixed request shapes", mixed, **_failed("Mixed request shapes"))
         return _import_descriptor(descriptor, material_mode, placement, target_collection, skip_existing, extra)
     if asset is None:
-        return skill_error("Missing descriptor", "descriptor (an AssetDescriptor) is required")
+        message = "Missing descriptor"
+        return skill_error(message, "descriptor (an AssetDescriptor) is required", **_failed(message))
+    if placement is not None or skip_existing or extra is not None:
+        # The older payload has no placement, skip_existing or extra; dropping them would be silent.
+        return skill_error("Mixed request shapes", mixed, **_failed("Mixed request shapes"))
     legacy_mode = _MATERIAL_MODES.get(material_mode or "preserve", material_mode)
     return _import_asset(asset, material_mode=legacy_mode, target_collection=target_collection, **legacy_options)
 

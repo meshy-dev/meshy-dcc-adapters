@@ -25,6 +25,21 @@ class _Node:
         self.pos = self.rotation = self.scale = self.material = self.parent = None
 
 
+class _Bitmap:
+    """A BitmapTexture; constructing one registers it with the runtime, as pymxs does."""
+
+    def __init__(self, runtime, filename="", name="Map #1") -> None:
+        runtime.bitmaps.append(self)
+        self.handle = 1000 + len(runtime.bitmaps)
+        self.filename = filename
+        self.name = name
+
+
+class _Material:
+    def __init__(self) -> None:
+        self.name = ""
+
+
 class _Interval:
     def __init__(self, start, end) -> None:
         self.start = start
@@ -44,6 +59,33 @@ class _Runtime:
         self.imported = []
         self._new_nodes = new_nodes
         self._importer_sets_rate = importer_sets_rate
+        self.bitmaps = []
+        self.user_props = {}
+        self.images_dir = None
+        self.on_import = None
+        self.BitmapTexture = lambda **kwargs: _Bitmap(self, **kwargs)
+        self.PhysicalMaterial = _Material
+        self.Normal_Bump = _Material
+
+    def getClassInstances(self, cls):  # noqa: N802 - pymxs naming.
+        assert cls is self.BitmapTexture
+        return list(self.bitmaps)
+
+    def openBitMap(self, path, gamma=None):  # noqa: N802 - pymxs naming.
+        return ("bitmap", path, gamma)
+
+    def getHandleByAnim(self, anim):  # noqa: N802 - pymxs naming.
+        return anim.handle
+
+    def getDir(self, name):  # noqa: N802 - pymxs naming.
+        assert name == "#image"
+        return str(self.images_dir)
+
+    def setUserProp(self, node, key, value):  # noqa: N802 - pymxs naming.
+        self.user_props[(node.handle, key)] = value
+
+    def getUserProp(self, node, key):  # noqa: N802 - pymxs naming.
+        return self.user_props.get((node.handle, key))
 
     def Name(self, value):  # noqa: N802 - pymxs naming.
         return "#" + value
@@ -64,6 +106,8 @@ class _Runtime:
             self.frameRate = self._importer_sets_rate
             self.animationRange = _Interval(0, 48)
         self.objects.extend(self._new_nodes)
+        if self.on_import is not None:
+            self.on_import()
         return True
 
 
@@ -83,7 +127,7 @@ def _standard_request(local_path: str, fmt: str) -> dict:
         "descriptor": {
             "asset_id": "Stone Golem",
             "variants": [{"local_path": local_path, "format": fmt, "preferred": True}],
-            "extra": {"display_name": "Stone Golem", "textures": {"base_color": local_path}},
+            "extra": {"display_name": "Stone Golem"},
         },
         "material_mode": "as_authored",
         "extra": {"animation": True},
@@ -188,6 +232,267 @@ def test_skip_existing_reports_the_nodes_already_in_the_scene(tmp_path, runtime_
     assert result["success"] is True, result
     assert result["data"]["imported_nodes"] == ["Stone Golem"]
     assert result["data"]["extra"]["skipped"] is True
+    assert runtime.imported == []
+
+
+@pytest.mark.parametrize(
+    "extra, imported", [({"animation": False}, False), ({"include_animation": False}, False), ({}, True)]
+)
+def test_the_standard_animation_hint_decides_whether_animation_is_imported(tmp_path, runtime_factory, extra, imported):
+    runtime = runtime_factory([_Node("Golem", 7)])
+    request = dict(_standard_request(_model(tmp_path, ".fbx"), "fbx"), extra=extra)
+
+    result = _executor.run_skill_script(SCRIPT, request)
+
+    assert result["success"] is True, result
+    assert runtime.fbx_params["Animation"] is imported
+
+
+def test_a_non_mapping_extra_fails_with_an_import_result(tmp_path, runtime_factory):
+    runtime = runtime_factory([_Node("Golem", 7)])
+    request = dict(_standard_request(_model(tmp_path, ".fbx"), "fbx"), extra=["animation"])
+
+    result = _executor.run_skill_script(SCRIPT, request)
+
+    assert result["success"] is False
+    assert result["data"]["success"] is False
+    assert result["data"]["error_message"]
+    assert runtime.imported == []
+
+
+def test_imported_nodes_are_tagged_so_skip_existing_finds_them(tmp_path, runtime_factory):
+    runtime = runtime_factory([_Node("Golem_mesh", 7)])
+    request = _standard_request(_model(tmp_path, ".fbx"), "fbx")
+    first = _executor.run_skill_script(SCRIPT, request)
+    assert first["success"] is True, first
+
+    again = _executor.run_skill_script(SCRIPT, dict(request, skip_existing=True))
+
+    assert again["data"]["imported_nodes"] == ["Golem_mesh"]
+    assert again["data"]["extra"]["skipped"] is True
+    assert len(runtime.imported) == 1
+
+
+def test_a_timeline_that_cannot_be_put_back_says_so_in_the_message(tmp_path, runtime_factory, monkeypatch):
+    import importlib
+
+    runtime_factory([_Node("Golem", 7)], importer_sets_rate=24.0)
+    action = importlib.import_module("meshy_dcc_3dsmax._fbx_time")
+    monkeypatch.setattr(action, "_set_scene_timeline", lambda *_args: ["frameRate is read-only"])
+    monkeypatch.setitem(sys.modules, "meshy_dcc_3dsmax._fbx_time", action)
+
+    result = _executor.run_skill_script(SCRIPT, _standard_request(_model(tmp_path, ".fbx"), "fbx"))
+
+    messages = [w["message"] for w in result["data"]["warnings"]]
+    assert any("could not be put back" in m and "frameRate is read-only" in m for m in messages), messages
+    assert not any("the scene keeps its own" in m for m in messages)
+
+
+def test_tool_schema_accepts_variants_in_any_format():
+    tool = yaml.safe_load((SKILL_DIR / "tools.yaml").read_text(encoding="utf-8"))["tools"][0]
+    request = _standard_request("C:/a.fbx", "fbx")
+    request["descriptor"]["variants"].insert(0, {"local_path": "C:/a.glb", "format": "glb"})
+    request["descriptor"]["extra"]["textures"] = {"base_color": "C:/a.png"}
+
+    check = "import jsonschema, json, sys; jsonschema.validate(json.loads(sys.argv[1]), json.loads(sys.argv[2]))"
+    subprocess.run([sys.executable, "-c", check, json.dumps(request), json.dumps(tool["input_schema"])], check=True)
+
+
+# ── the scene must not depend on the source folder ─────────────────────────
+
+
+def _download(tmp_path) -> Path:
+    folder = tmp_path / "download"
+    folder.mkdir()
+    (folder / "golem.fbx").write_bytes(b"model")
+    return folder
+
+
+def test_textures_the_importer_references_are_copied_into_the_project(tmp_path, runtime_factory):
+    import shutil
+
+    folder = _download(tmp_path)
+    (folder / "golem.fbm").mkdir()
+    (folder / "golem.fbm" / "stone.png").write_bytes(b"extracted from the fbx")
+    runtime = runtime_factory([_Node("Golem", 7)])
+    runtime.images_dir = tmp_path / "project" / "sceneassets" / "images"
+    users_bitmap = _Bitmap(runtime, filename=str(tmp_path / "user.png"))
+    imported = []
+    runtime.on_import = lambda: imported.append(_Bitmap(runtime, filename=str(folder / "golem.fbm" / "stone.png")))
+
+    result = _executor.run_skill_script(SCRIPT, _standard_request(str(folder / "golem.fbx"), "fbx"))
+    shutil.rmtree(folder)
+
+    assert result["success"] is True, result
+    kept = runtime.images_dir / "Stone_Golem" / "stone.png"
+    assert imported[0].filename == str(kept)
+    assert kept.read_bytes() == b"extracted from the fbx"
+    assert users_bitmap.filename == str(tmp_path / "user.png")
+
+
+def test_a_texture_that_cannot_be_kept_is_reported(tmp_path, runtime_factory):
+    folder = _download(tmp_path)
+    runtime = runtime_factory([_Node("Golem", 7)])
+    runtime.images_dir = tmp_path / "project" / "sceneassets" / "images"
+    runtime.on_import = lambda: _Bitmap(runtime, filename=str(folder / "lost.png"), name="lost")
+
+    result = _executor.run_skill_script(SCRIPT, _standard_request(str(folder / "golem.fbx"), "fbx"))
+
+    assert result["success"] is True, result
+    (warning,) = [w for w in result["data"]["warnings"] if w["code"] == "missing_textures"]
+    assert "lost" in warning["detail"]
+
+
+def _textures(folder, *channels):
+    textures = {}
+    for channel in channels:
+        (folder / "golem_{}.png".format(channel)).write_bytes(channel.encode())
+        textures[channel] = str(folder / "golem_{}.png".format(channel))
+    return textures
+
+
+def test_channel_textures_become_a_physical_material_on_the_imported_nodes(tmp_path, runtime_factory):
+    import shutil
+
+    folder = _download(tmp_path)
+    golem = _Node("Golem", 7)
+    runtime = runtime_factory([golem])
+    runtime.images_dir = tmp_path / "project" / "sceneassets" / "images"
+    request = _standard_request(str(folder / "golem.fbx"), "fbx")
+    channels = ("base_color", "metallic", "roughness", "normal", "emission", "height")
+    request["descriptor"]["extra"]["textures"] = _textures(folder, *channels)
+
+    result = _executor.run_skill_script(SCRIPT, request)
+    shutil.rmtree(folder)
+
+    assert result["success"] is True, result
+    # The stand-in FBX has no readable time settings; that note is all the import has to say.
+    assert [w["code"] for w in result["data"]["warnings"]] == ["unknown"]
+    material = golem.material
+    assert material.name == "Stone_Golem_material"
+    kept = runtime.images_dir / "Stone_Golem"
+    for channel, slot in (
+        ("base_color", "base_color_map"),
+        ("metallic", "metalness_map"),
+        ("roughness", "roughness_map"),
+        ("emission", "emit_color_map"),
+        ("height", "displacement_map"),
+    ):
+        assert getattr(material, slot).filename == str(kept / "golem_{}.png".format(channel))
+        assert (kept / "golem_{}.png".format(channel)).read_bytes() == channel.encode()
+    assert material.bump_map.normal_map.filename == str(kept / "golem_normal.png")
+    assert (material.bump_map_amt, material.emission) == (1.0, 1.0)
+    # Data maps are opened with gamma 1.0; colour maps keep 3ds Max's colour handling.
+    for bitmap, channel in (
+        (material.metalness_map, "metallic"),
+        (material.roughness_map, "roughness"),
+        (material.bump_map.normal_map, "normal"),
+        (material.displacement_map, "height"),
+    ):
+        assert bitmap.bitmap == ("bitmap", str(kept / "golem_{}.png".format(channel)), 1.0)
+    assert not hasattr(material.base_color_map, "bitmap")
+    assert not hasattr(material.emit_color_map, "bitmap")
+
+
+def test_a_packed_metallic_roughness_texture_is_reported_not_used(tmp_path, runtime_factory):
+    folder = _download(tmp_path)
+    golem = _Node("Golem", 7)
+    runtime = runtime_factory([golem])
+    runtime.images_dir = tmp_path / "project" / "sceneassets" / "images"
+    request = _standard_request(str(folder / "golem.fbx"), "fbx")
+    request["descriptor"]["extra"]["textures"] = _textures(folder, "base_color", "metallic_roughness")
+
+    result = _executor.run_skill_script(SCRIPT, request)
+
+    assert result["success"] is True, result
+    (warning,) = [w for w in result["data"]["warnings"] if w["code"] == "unsupported_feature"]
+    assert "metallic_roughness" in warning["message"]
+    assert golem.material.base_color_map.filename.endswith("golem_base_color.png")
+    assert not hasattr(golem.material, "metalness_map")
+
+
+def test_channel_textures_are_not_used_for_default_gray(tmp_path, runtime_factory):
+    folder = _download(tmp_path)
+    golem = _Node("Golem", 7)
+    runtime = runtime_factory([golem])
+    runtime.images_dir = tmp_path / "project" / "sceneassets" / "images"
+    request = dict(_standard_request(str(folder / "golem.fbx"), "fbx"), material_mode="default_gray")
+    request["descriptor"]["extra"]["textures"] = _textures(folder, "base_color")
+
+    result = _executor.run_skill_script(SCRIPT, request)
+
+    assert result["success"] is True, result
+    assert getattr(golem.material, "name", "") != "Stone_Golem_material"
+    assert not (runtime.images_dir / "Stone_Golem").exists()
+
+
+def test_textures_that_cannot_be_copied_keep_the_files_own_materials(tmp_path, runtime_factory):
+    folder = _download(tmp_path)
+    golem = _Node("Golem", 7)
+    runtime = runtime_factory([golem])
+    runtime.images_dir = tmp_path / "project" / "sceneassets" / "images"
+    request = _standard_request(str(folder / "golem.fbx"), "fbx")
+    request["descriptor"]["extra"]["textures"] = {"base_color": str(tmp_path / "gone" / "golem_base_color.png")}
+
+    result = _executor.run_skill_script(SCRIPT, request)
+
+    assert result["success"] is True, result
+    assert golem.material is None
+    assert [w["code"] for w in result["data"]["warnings"] if w["code"] != "unknown"] == ["missing_textures"]
+
+
+def test_an_error_after_the_import_is_a_warning_and_the_nodes_stay_tagged(tmp_path, runtime_factory):
+    folder = _download(tmp_path)
+    golem = _Node("Golem", 7)
+    runtime = runtime_factory([golem])
+    runtime.images_dir = tmp_path / "project" / "sceneassets" / "images"
+
+    def no_material():
+        raise RuntimeError("-- Runtime error: out of memory")
+
+    runtime.PhysicalMaterial = no_material
+    request = _standard_request(str(folder / "golem.fbx"), "fbx")
+    request["descriptor"]["extra"]["textures"] = _textures(folder, "base_color")
+
+    result = _executor.run_skill_script(SCRIPT, request)
+
+    assert result["success"] is True, result
+    assert result["data"]["imported_nodes"] == ["Golem"]
+    assert runtime.user_props[(7, "meshy_dcc_asset_id")] == "Stone Golem"
+    (warning,) = [w for w in result["data"]["warnings"] if w["code"] == "material_fallback"]
+    assert "out of memory" in warning["detail"]
+
+
+def test_an_fbx_merged_into_nodes_already_there_says_why_nothing_was_added(tmp_path, runtime_factory):
+    runtime_factory([])
+
+    result = _executor.run_skill_script(SCRIPT, _standard_request(_model(tmp_path, ".fbx"), "fbx"))
+
+    assert result["success"] is False
+    assert "updates nodes with the same names" in result["data"]["error_message"]
+
+
+def test_a_null_material_mode_is_as_authored(tmp_path, runtime_factory):
+    golem = _Node("Golem", 7)
+    runtime_factory([golem])
+
+    result = _executor.run_skill_script(
+        SCRIPT, dict(_standard_request(_model(tmp_path, ".fbx"), "fbx"), material_mode=None)
+    )
+
+    assert result["success"] is True, result
+    assert result["data"]["extra"]["material_mode"] == "as_authored"
+    assert golem.material is None
+
+
+def test_an_unknown_timeline_mode_is_refused(tmp_path, runtime_factory):
+    runtime = runtime_factory([_Node("Golem", 7)])
+    request = dict(_standard_request(_model(tmp_path, ".fbx"), "fbx"), extra={"timeline_mode": "sources"})
+
+    result = _executor.run_skill_script(SCRIPT, request)
+
+    assert result["success"] is False
+    assert "timeline_mode 'sources'" in result["data"]["error_message"]
     assert runtime.imported == []
 
 

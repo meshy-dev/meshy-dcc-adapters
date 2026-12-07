@@ -11,6 +11,8 @@ import copy
 import logging
 from typing import Any, Dict, Mapping, Optional
 
+from meshy_dcc_zbrush._obj_preflight import DEFAULT_MAX_BYTES
+
 logger = logging.getLogger(__name__)
 
 SCENE_IMPORT_CAPABILITY: Dict[str, Any] = {
@@ -20,7 +22,8 @@ SCENE_IMPORT_CAPABILITY: Dict[str, Any] = {
     # Only OBJ imports without an interactive ZBrush dialog.
     "formats": ["obj"],
     "accepts_animation": False,
-    "max_file_size_mb": 1024,
+    # The OBJ preflight refuses anything larger before ZBrush reads it.
+    "max_file_size_mb": DEFAULT_MAX_BYTES // (1024 * 1024),
     "supports_project_open_options": False,
 }
 

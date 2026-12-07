@@ -9,6 +9,7 @@ tools:
     top-level options (see SKILL.md) still work for one release.
   execution: sync
   affinity: main
+  timeout_hint_secs: 120
   annotations:
     destructive_hint: true
     idempotent_hint: false
@@ -18,6 +19,7 @@ tools:
     properties:
       descriptor:
         type: object
+        additionalProperties: true
         description: AssetDescriptor with asset_id and variants[].local_path.
       material_mode:
         type: string
@@ -39,6 +41,7 @@ tools:
         description: Return the nodes already imported for this asset_id instead of importing again.
       extra:
         type: object
+        additionalProperties: true
         description: 'Maya options: namespace, group_name, axis_conversion, unit_scale,
           merge_namespaces, source_unit, source_up_axis, require_semantics.'
       asset:

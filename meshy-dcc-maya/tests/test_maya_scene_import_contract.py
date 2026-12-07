@@ -20,13 +20,23 @@ SKILL_DIR = Path(__file__).parent.parent / "src" / "meshy_dcc_maya" / "skills" /
 SCRIPT = "maya-import-to-scene/scripts/import_to_scene.py"
 
 
+_IDENTITY = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+
+
 class FakeCmds(MagicMock):
     """A maya.cmds stand-in with a node list, scene time settings and string attributes."""
 
-    def __init__(self, adds: List[str], importer_changes: Dict[str, Any] | None = None) -> None:
+    def __init__(
+        self, adds: List[str], importer_changes: Dict[str, Any] | None = None, project: Path | None = None
+    ) -> None:
         super().__init__()
         self.nodes: List[str] = ["|persp", "|persp|perspShape"]
         self.attrs: Dict[str, Any] = {}
+        self.types: Dict[str, str] = {}
+        self.connections: List[tuple] = []
+        self.assigned: Dict[str, str] = {}
+        self.unit_calls: List[Dict[str, Any]] = []
+        self.project = project
         self.time = {"time": "film", "linear": "cm", "angle": "deg"}
         self.playback = {"minTime": 1.0, "maxTime": 120.0, "animationStartTime": 1.0, "animationEndTime": 200.0}
         self._adds = adds
@@ -34,7 +44,11 @@ class FakeCmds(MagicMock):
         self.pluginInfo.return_value = True
         self.upAxis.return_value = "y"
         self.ls.side_effect = self._ls
-        self.objectType.side_effect = lambda node: "mesh" if node.endswith("Shape") else "transform"
+        self.objectType.side_effect = self._object_type
+        self.workspace.side_effect = self._workspace
+        self.shadingNode.side_effect = self._shading_node
+        self.sets.side_effect = self._sets
+        self.connectAttr.side_effect = lambda source, target, **_kw: self.connections.append((source, target))
         self.objExists.side_effect = lambda name: self._find(name) is not None
         self.parent.side_effect = self._parent
         self.file.side_effect = self._file
@@ -43,9 +57,54 @@ class FakeCmds(MagicMock):
         self.attributeQuery.side_effect = lambda attr, node, exists: "{}.{}".format(node, attr) in self.attrs
         self.setAttr.side_effect = lambda plug, value, **_kw: self.attrs.__setitem__(plug, value)
         self.getAttr.side_effect = lambda plug: self.attrs.get(plug)
+        self.matrices: Dict[str, List[float]] = {}
+        self.xform.side_effect = self._xform
 
     def _get_child_mock(self, **kwargs):
         return MagicMock(**kwargs)
+
+    def _xform(self, node, query=False, **kwargs):
+        """World matrices only; other transform queries read as a node at rest."""
+        if query and kwargs.get("matrix"):
+            return list(self.matrices.get(node, _IDENTITY))
+        if "matrix" in kwargs:
+            self.matrices[node] = list(kwargs["matrix"])
+            return None
+        if query:
+            return [1.0, 1.0, 1.0] if kwargs.get("scale") else [0.0, 0.0, 0.0]
+        return None
+
+    def _object_type(self, node: str) -> str:
+        if node in self.types:
+            return self.types[node]
+        return "mesh" if node.endswith("Shape") else "transform"
+
+    def add_file_node(self, name: str, texture: str) -> None:
+        """What an importer leaves for a texture it references: a file node reading *texture*."""
+        self.nodes.append(name)
+        self.types[name] = "file"
+        self.attrs["{}.fileTextureName".format(name)] = texture
+
+    def _workspace(self, *args, **kwargs):
+        if kwargs.get("rootDirectory"):
+            return str(self.project) + "/"
+        if kwargs.get("fileRuleEntry") == "sourceImages":
+            return "sourceimages"
+        return None
+
+    def _shading_node(self, node_type: str, name: str = "", **_kw) -> str:
+        self.nodes.append(name)
+        self.types[name] = node_type
+        return name
+
+    def _sets(self, *args, **kwargs):
+        if kwargs.get("edit"):
+            self.assigned[args[0]] = kwargs["forceElement"]
+            return None
+        return kwargs.get("name", "set1")
+
+    def feeding(self, target: str) -> str | None:
+        return next((source for source, plug in self.connections if plug == target), None)
 
     def _find(self, name: str):
         return next((n for n in self.nodes if n == name or n.endswith("|" + name)), None)
@@ -54,11 +113,19 @@ class FakeCmds(MagicMock):
         short = node.rsplit("|", 1)[-1]
         moved = "{}|{}".format(self._find(parent), short)
         self.nodes = [moved + n[len(node) :] if n == node or n.startswith(node + "|") else n for n in self.nodes]
+        # Attributes belong to the node, wherever it moves.
+        self.attrs = {
+            moved + plug[len(node) :] if plug.startswith((node + ".", node + "|")) else plug: value
+            for plug, value in self.attrs.items()
+        }
         return [short]
 
     def _ls(self, *args, **kwargs):
         if args and isinstance(args[0], (list, tuple)):
-            return [self._find(name) for name in args[0]]
+            found = [self._find(name) for name in args[0]]
+            if "type" in kwargs:
+                found = [name for name in found if name and self._object_type(name) == kwargs["type"]]
+            return found
         if args and str(args[0]).startswith("*."):
             attr = str(args[0])[2:]
             return [plug.rsplit(".", 1)[0] for plug in self.attrs if plug.endswith("." + attr)]
@@ -72,6 +139,7 @@ class FakeCmds(MagicMock):
             (self.time if key in self.time else self.playback)[key] = value
 
     def _current_unit(self, **kwargs):
+        self.unit_calls.append(dict(kwargs))
         if kwargs.pop("query", False):
             (key,) = [k for k, v in kwargs.items() if v]
             return self.time[key]
@@ -100,7 +168,7 @@ def _standard_request(local_path: str, fmt: str) -> dict:
         "descriptor": {
             "asset_id": "Stone Golem",
             "variants": [{"local_path": local_path, "format": fmt, "preferred": True}],
-            "extra": {"display_name": "Stone Golem", "textures": {"base_color": local_path}},
+            "extra": {"display_name": "Stone Golem"},
         },
         "material_mode": "as_authored",
         "extra": {"animation": True},
@@ -128,6 +196,21 @@ def test_import_to_scene_runs_synchronously():
     tool = yaml.safe_load((SKILL_DIR / "tools.yaml").read_text(encoding="utf-8"))["tools"][0]
 
     assert tool["execution"] == "sync"
+    # A large FBX takes longer than the main-thread dispatcher's 30 s default.
+    assert tool["timeout_hint_secs"] == 120
+
+
+def test_the_affinity_annotator_keeps_the_import_timeout():
+    import importlib.util
+
+    path = Path(__file__).parent.parent / "tools" / "annotate_skill_affinity.py"
+    spec = importlib.util.spec_from_file_location("annotate_skill_affinity_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    tool = {"name": "import_to_scene", "execution": "sync", "affinity": "main", "timeout_hint_secs": 120}
+
+    assert module.annotate_tool(tool, "maya-import-to-scene") is False
+    assert tool["timeout_hint_secs"] == 120
 
 
 @pytest.mark.parametrize("fmt", ["fbx", "obj"])
@@ -187,6 +270,11 @@ def test_import_restores_the_scene_time_unit_and_playback_range(tmp_path, shape)
     assert cmds.time["time"] == "film"
     assert (cmds.playback["minTime"], cmds.playback["maxTime"]) == (1.0, 120.0)
     assert "frame rate" in str(result["context"]["warnings"])
+    # Restoring the unit must not rescale the keys already in the scene.
+    (restore,) = [call for call in cmds.unit_calls if not call.get("query")]
+    assert restore == {"time": "film", "updateAnimation": False}
+    if shape == "descriptor":
+        assert [w["code"] for w in result["context"]["warnings"]] == ["unsupported_feature"]
 
 
 def test_skip_existing_reports_the_nodes_already_in_the_scene(tmp_path):
@@ -229,6 +317,30 @@ def test_placement_parent_reports_and_tags_the_moved_nodes(tmp_path):
     assert result["context"]["imported_nodes"] == ["|rig|Golem"]
     assert "|rig|Golem.meshy_dcc_asset_id" in cmds.attrs
     assert not [w for w in result["context"]["warnings"] if w["message"].startswith("Could not")]
+
+
+def test_placement_goes_on_top_of_the_unit_and_axis_conversion(tmp_path):
+    cmds = FakeCmds(adds=["|Golem", "|Golem|GolemShape"])
+    # What the import left: metres to centimetres (x100) and Z-up turned Y-up (-90 degrees about X).
+    converted = [100.0, 0.0, 0.0, 0.0, 0.0, 0.0, -100.0, 0.0, 0.0, 100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    cmds.matrices["|Golem"] = list(converted)
+    request = dict(
+        _standard_request(_model(tmp_path), "fbx"),
+        placement={"translate": [5, 0, 0], "rotate": [0, 0, 90], "scale": [2, 2, 2]},
+    )
+
+    result = _call(cmds, **request)
+
+    assert result["success"] is True, result
+    placed = cmds.matrices["|Golem"]
+    # Each axis keeps its length times the hint's scale: 100 * 2.
+    for row in range(3):
+        assert sum(value * value for value in placed[row * 4 : row * 4 + 3]) == pytest.approx(200.0**2)
+    # The file's +Z, which the conversion turned to +Y, is then turned 90 degrees about Z, to -X.
+    assert placed[8:11] == pytest.approx([-200.0, 0.0, 0.0])
+    assert placed[0:3] == pytest.approx([0.0, 200.0, 0.0])
+    assert placed[12:15] == pytest.approx([5.0, 0.0, 0.0])
+    assert not [call for call in cmds.xform.call_args_list if "translation" in call.kwargs or "scale" in call.kwargs]
 
 
 @pytest.mark.parametrize("up_axis, refused", [(None, True), ("y", False)])
@@ -274,6 +386,208 @@ def test_a_request_without_descriptor_or_asset_is_refused():
     result = _call(FakeCmds(adds=[]))
 
     assert result["success"] is False
+    assert result["context"]["success"] is False
+    assert result["context"]["imported_nodes"] == []
+    assert result["context"]["error_message"] == "Missing descriptor"
+
+
+@pytest.mark.parametrize(
+    "mixed",
+    [
+        {"asset": {"path": "/tmp/a.fbx", "format": "fbx"}},
+        {"namespace": "golem"},
+    ],
+)
+def test_a_descriptor_mixed_with_the_older_shape_is_refused(tmp_path, mixed):
+    cmds = FakeCmds(adds=["|Golem"])
+
+    result = _call(cmds, **_standard_request(_model(tmp_path), "fbx"), **mixed)
+
+    assert result["success"] is False
+    assert result["context"]["error_message"] == "Mixed request shapes"
+    cmds.file.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "mixed", [{"placement": {"translate": [1, 2, 3]}}, {"skip_existing": True}, {"extra": {"namespace": "golem"}}]
+)
+def test_the_asset_shape_with_standard_arguments_is_refused(tmp_path, mixed):
+    cmds = FakeCmds(adds=["|hero"])
+
+    result = _call(cmds, asset={"path": _model(tmp_path), "format": "fbx"}, **mixed)
+
+    assert result["success"] is False
+    assert result["context"]["error_message"] == "Mixed request shapes"
+    cmds.file.assert_not_called()
+
+
+# ── the scene must not depend on the source folder ─────────────────────────
+
+
+def _download(tmp_path: Path) -> Path:
+    folder = tmp_path / "download"
+    folder.mkdir()
+    (folder / "golem.fbx").write_bytes(b"model")
+    return folder
+
+
+def test_textures_the_importer_references_are_copied_into_the_project(tmp_path):
+    import shutil
+
+    folder = _download(tmp_path)
+    (folder / "golem.fbm").mkdir()
+    (folder / "golem.fbm" / "stone.png").write_bytes(b"extracted from the fbx")
+    (folder / "moss.png").write_bytes(b"sidecar texture")
+    cmds = FakeCmds(adds=["|Golem", "|Golem|GolemShape"], project=tmp_path / "project")
+    add_nodes = cmds._file
+
+    def import_with_textures(path, **kwargs):
+        add_nodes(path, **kwargs)
+        cmds.add_file_node("stone_file", str(folder / "golem.fbm" / "stone.png"))
+        cmds.add_file_node("moss_file", str(folder / "moss.png"))
+
+    cmds.file.side_effect = import_with_textures
+
+    result = _call(cmds, **_standard_request(str(folder / "golem.fbx"), "fbx"))
+    shutil.rmtree(folder)
+
+    assert result["success"] is True, result
+    assert result["context"]["warnings"] == []
+    kept = tmp_path / "project" / "sourceimages" / "Stone_Golem"
+    assert cmds.attrs["stone_file.fileTextureName"] == str(kept / "stone.png")
+    assert cmds.attrs["moss_file.fileTextureName"] == str(kept / "moss.png")
+    assert (kept / "stone.png").read_bytes() == b"extracted from the fbx"
+    assert (kept / "moss.png").read_bytes() == b"sidecar texture"
+
+
+def test_a_texture_that_cannot_be_kept_is_reported(tmp_path):
+    folder = _download(tmp_path)
+    cmds = FakeCmds(adds=["|Golem", "|Golem|GolemShape"], project=tmp_path / "project")
+    add_nodes = cmds._file
+
+    def import_with_missing_texture(path, **kwargs):
+        add_nodes(path, **kwargs)
+        cmds.add_file_node("lost_file", str(folder / "lost.png"))
+
+    cmds.file.side_effect = import_with_missing_texture
+
+    result = _call(cmds, **_standard_request(str(folder / "golem.fbx"), "fbx"))
+
+    assert result["success"] is True, result
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "missing_textures"
+    assert "lost_file" in warning["detail"]
+
+
+def _textures(folder: Path, *channels: str) -> Dict[str, str]:
+    textures = {}
+    for channel in channels:
+        (folder / "golem_{}.png".format(channel)).write_bytes(channel.encode())
+        textures[channel] = str(folder / "golem_{}.png".format(channel))
+    return textures
+
+
+def test_channel_textures_become_a_standard_surface_on_the_imported_meshes(tmp_path):
+    import shutil
+
+    folder = _download(tmp_path)
+    cmds = FakeCmds(adds=["|Golem", "|Golem|GolemShape"], project=tmp_path / "project")
+    request = _standard_request(str(folder / "golem.fbx"), "fbx")
+    channels = ("base_color", "metallic", "roughness", "normal", "emission", "height")
+    request["descriptor"]["extra"]["textures"] = _textures(folder, *channels)
+
+    result = _call(cmds, **request)
+    shutil.rmtree(folder)
+
+    assert result["success"] is True, result
+    assert result["context"]["warnings"] == []
+    assert cmds.types["Stone_Golem_material"] == "standardSurface"
+    assert cmds.assigned == {"|Golem|GolemShape": "Stone_Golem_materialSG"}
+    kept = tmp_path / "project" / "sourceimages" / "Stone_Golem"
+    for channel in channels:
+        texture = cmds.attrs["Stone_Golem_{}.fileTextureName".format(channel)]
+        assert Path(texture) == kept / "golem_{}.png".format(channel)
+        assert Path(texture).read_bytes() == channel.encode()
+    assert cmds.attrs["Stone_Golem_base_color.colorSpace"] == "sRGB"
+    assert cmds.attrs["Stone_Golem_normal.colorSpace"] == "Raw"
+    assert cmds.feeding("Stone_Golem_material.baseColor") == "Stone_Golem_base_color.outColor"
+    assert cmds.feeding("Stone_Golem_material.metalness") == "Stone_Golem_metallic.outColorR"
+    assert cmds.feeding("Stone_Golem_material.specularRoughness") == "Stone_Golem_roughness.outColorR"
+    assert cmds.feeding("Stone_Golem_material.normalCamera") == "Stone_Golem_normal_bump.outNormal"
+    assert cmds.feeding("Stone_Golem_normal_bump.bumpValue") == "Stone_Golem_normal.outAlpha"
+    assert cmds.attrs["Stone_Golem_normal_bump.bumpInterp"] == 1
+    assert cmds.feeding("Stone_Golem_material.emissionColor") == "Stone_Golem_emission.outColor"
+    assert cmds.attrs["Stone_Golem_material.emission"] == 1.0
+    assert cmds.feeding("Stone_Golem_materialSG.displacementShader") == "Stone_Golem_height.displacement"
+    assert cmds.feeding("Stone_Golem_height.displacement") == "Stone_Golem_height.outColorR"
+
+
+def test_a_packed_metallic_roughness_texture_is_split_by_channel(tmp_path):
+    folder = _download(tmp_path)
+    cmds = FakeCmds(adds=["|Golem", "|Golem|GolemShape"], project=tmp_path / "project")
+    request = _standard_request(str(folder / "golem.fbx"), "fbx")
+    request["descriptor"]["extra"]["textures"] = _textures(folder, "metallic_roughness")
+
+    result = _call(cmds, **request)
+
+    assert result["success"] is True, result
+    assert cmds.feeding("Stone_Golem_material.specularRoughness") == "Stone_Golem_metallic_roughness.outColorG"
+    assert cmds.feeding("Stone_Golem_material.metalness") == "Stone_Golem_metallic_roughness.outColorB"
+
+
+def test_channel_textures_are_not_used_for_default_gray(tmp_path):
+    folder = _download(tmp_path)
+    cmds = FakeCmds(adds=["|Golem", "|Golem|GolemShape"], project=tmp_path / "project")
+    request = dict(_standard_request(str(folder / "golem.fbx"), "fbx"), material_mode="default_gray")
+    request["descriptor"]["extra"]["textures"] = _textures(folder, "base_color")
+
+    result = _call(cmds, **request)
+
+    assert result["success"] is True, result
+    assert "standardSurface" not in cmds.types.values()
+
+
+def test_textures_that_cannot_be_copied_keep_the_files_own_materials(tmp_path):
+    folder = _download(tmp_path)
+    cmds = FakeCmds(adds=["|Golem", "|Golem|GolemShape"], project=tmp_path / "project")
+    request = _standard_request(str(folder / "golem.fbx"), "fbx")
+    request["descriptor"]["extra"]["textures"] = {"base_color": str(tmp_path / "gone" / "golem_base_color.png")}
+
+    result = _call(cmds, **request)
+
+    assert result["success"] is True, result
+    assert "standardSurface" not in cmds.types.values()
+    assert cmds.assigned == {}
+    assert [w["code"] for w in result["context"]["warnings"]] == ["missing_textures"]
+
+
+def test_preserve_is_as_authored_for_channel_textures(tmp_path):
+    folder = _download(tmp_path)
+    cmds = FakeCmds(adds=["|Golem", "|Golem|GolemShape"], project=tmp_path / "project")
+    request = dict(_standard_request(str(folder / "golem.fbx"), "fbx"), material_mode="preserve")
+    request["descriptor"]["extra"]["textures"] = _textures(folder, "base_color")
+
+    result = _call(cmds, **request)
+
+    assert result["success"] is True, result
+    assert cmds.assigned == {"|Golem|GolemShape": "Stone_Golem_materialSG"}
+
+
+def test_an_error_after_the_import_is_a_warning_and_the_nodes_stay_tagged(tmp_path):
+    folder = _download(tmp_path)
+    cmds = FakeCmds(adds=["|Golem", "|Golem|GolemShape"], project=tmp_path / "project")
+    cmds.shadingNode.side_effect = RuntimeError("Maya is out of memory")
+    request = _standard_request(str(folder / "golem.fbx"), "fbx")
+    request["descriptor"]["extra"]["textures"] = _textures(folder, "base_color")
+
+    result = _call(cmds, **request)
+
+    assert result["success"] is True, result
+    assert result["context"]["imported_nodes"] == ["|Golem"]
+    assert cmds.attrs["|Golem.meshy_dcc_asset_id"] == "Stone Golem"
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "material_fallback"
+    assert "out of memory" in warning["detail"]
 
 
 # ── capability declaration ─────────────────────────────────────────────────

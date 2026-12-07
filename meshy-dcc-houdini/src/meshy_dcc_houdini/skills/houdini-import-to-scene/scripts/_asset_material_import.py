@@ -39,6 +39,16 @@ _OPACITY_PARMS = ("opacity", "opac")
 _BASE_COLOR_TEXTURE_PARMS = ("basecolor_texture",)
 _BASE_COLOR_TEXTURE_ENABLE_PARMS = ("basecolor_useTexture",)
 
+# Principled shader parms for the other channels of ``descriptor.extra.textures``:
+# (texture parms, enable parms, further settings as (parms, value) pairs).
+CHANNEL_TEXTURE_PARMS: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[Tuple[Tuple[str, ...], Any], ...]]] = {
+    "metallic": (("metallic_texture",), ("metallic_useTexture",), ()),
+    "roughness": (("rough_texture",), ("rough_useTexture",), ()),
+    "normal": (("baseNormal_texture",), ("baseBumpAndNormal_enable",), ((("baseBumpAndNormal_type",), "normal"),)),
+    "emission": (("emitcolor_texture",), ("emitcolor_useTexture",), ((("emitint",), 1.0),)),
+    "height": (("dispTex_texture",), ("dispTex_enable",), ()),
+}
+
 # Suffix -> decoder key, longest first so ``.usda`` beats ``.usd``.
 _MATERIAL_SUFFIXES = (".gltf", ".glb", ".obj", ".usd", ".usda", ".usdc", ".usdz")
 
@@ -674,6 +684,17 @@ def _create_shader(network: Any, spec: Dict[str, Any], node_name: str) -> Tuple[
         or _set_first_parm(material, _BASE_COLOR_TEXTURE_ENABLE_PARMS, 1) is None
     ):
         unapplied_required.append("base_color_texture")
+
+    for channel, path in (spec.get("channel_textures") or {}).items():
+        texture_parms, enable_parms, settings = CHANNEL_TEXTURE_PARMS[channel]
+        applied = (
+            _set_first_parm(material, texture_parms, path) is not None
+            and _set_first_parm(material, enable_parms, 1) is not None
+        )
+        for names, value in settings:
+            applied = applied and _set_first_parm(material, names, value) is not None
+        if not applied:
+            unapplied_required.append("{0}_texture".format(channel))
 
     emissive = spec.get("emissive")
     if emissive and any(emissive):

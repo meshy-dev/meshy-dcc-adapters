@@ -3,15 +3,31 @@
 Consumes the shared meshy_dcc_core.asset_import contract and creates a geo
 container with a File SOP to import the asset file. Returns a typed
 ImportToSceneResult with imported node paths and any non-fatal warnings.
+
+The caller may delete the source file and its folder as soon as the import
+returns, so the imported scene must not read from them again: the reader SOP is
+hard-locked (its cooked geometry is saved in the .hip file) and textures are
+copied next to the scene before a shader points at them.
+
+Textures listed in ``descriptor.extra.textures`` (one per material channel)
+become one principled shader bound to the geo container when
+``material_mode`` is ``as_authored``, in place of the carrier's materials.
 """
 
 from __future__ import annotations
 
+import filecmp
 import os
 import re
-from typing import Any, Mapping, Optional
+import shutil
+from typing import Any, Callable, Mapping, Optional
 
-from _asset_material_import import build_materials, decode_materials_report, detect_material_format
+from _asset_material_import import (
+    CHANNEL_TEXTURE_PARMS,
+    build_materials,
+    decode_materials_report,
+    detect_material_format,
+)
 from meshy_dcc_core.asset_import import (
     AssetDescriptor,
     AssetFileVariant,
@@ -136,15 +152,24 @@ def _import_file_to_houdini(
     try:
         reader.cook(force=True)
     except Exception as exc:
-        errors = "; ".join(getattr(reader, "errors", list)()) or str(exc)
+        errors = "; ".join(reader.errors()) or str(exc)
         container.destroy()
         raise RuntimeError(f"Houdini could not read {expanded}: {errors}") from exc
+    # A reader can also report its errors without raising from cook().
+    errors = list(reader.errors())
+    if errors:
+        container.destroy()
+        raise RuntimeError(f"Houdini could not read {expanded}: {'; '.join(errors)}")
     # Neither is a file that cooks to no geometry at all.
-    geometry = reader.geometry() if callable(getattr(reader, "geometry", None)) else None
+    geometry = reader.geometry()
     # Counted through intrinsics: points() would build one hou.Point per point.
-    if geometry is not None and not any(geometry.intrinsicValue(name) for name in ("pointcount", "primitivecount")):
+    if geometry is None or not any(geometry.intrinsicValue(name) for name in ("pointcount", "primitivecount")):
         container.destroy()
         raise RuntimeError(f"Houdini read no geometry from {expanded}")
+    # Keep the cooked geometry in the scene: a hard-locked SOP saves it in the
+    # .hip file and never reads the source file again, which the caller may
+    # delete once this import returns.
+    reader.setHardLocked(True)
 
     # Collect imported node names
     imported_nodes = [container_path]
@@ -165,6 +190,136 @@ def _expand_path(filepath: str) -> str:
     return os.path.expandvars(os.path.expanduser(filepath))
 
 
+def _texture_dir(hou: Any, folder: str) -> str:
+    """Where this import's textures are kept, outside the folder they came from.
+
+    A saved scene keeps them in ``tex/<folder>`` beside the .hip file; an
+    unsaved one in the user's Houdini directory, since it has no folder yet.
+    """
+    if not hou.hipFile.isNewFile():
+        base = os.path.join(os.path.dirname(hou.hipFile.path()), "tex")
+    else:
+        base = os.path.join(hou.homeHoudiniDirectory(), "meshy_dcc", "tex")
+    return os.path.join(base, folder)
+
+
+def _copy_out(source: str, target_dir: str) -> str:
+    """Copy *source* into *target_dir*, reusing an identical copy, and return the copy's path."""
+    os.makedirs(target_dir, exist_ok=True)
+    stem, suffix = os.path.splitext(os.path.basename(source))
+    target = os.path.join(target_dir, stem + suffix)
+    index = 1
+    while os.path.exists(target):
+        if filecmp.cmp(source, target, shallow=False):
+            return target
+        target = os.path.join(target_dir, f"{stem}_{index}{suffix}")
+        index += 1
+    shutil.copy2(source, target)
+    return target
+
+
+def _persist_textures(specs: list, target_dir: Callable[[], str]) -> None:
+    """Point each spec's texture at a copy outside the source folder.
+
+    A texture that cannot be copied is reported through the spec's texture
+    issue, so the import warns instead of binding a path that will vanish.
+    """
+    for spec in specs:
+        texture = spec.get("base_color_texture")
+        if not texture or spec.get("base_color_texture_issue"):
+            continue
+        try:
+            spec["base_color_texture"] = _copy_out(texture, target_dir())
+        except Exception as exc:  # noqa: BLE001 - reported as an unapplied texture
+            spec["base_color_texture"] = None
+            spec["base_color_texture_issue"] = f"could not be copied out of the import folder: {exc}"
+
+
+def _channel_textures(desc: AssetDescriptor) -> dict:
+    textures = (desc.extra or {}).get("textures")
+    if not isinstance(textures, Mapping):
+        return {}
+    return {str(channel): path for channel, path in textures.items() if isinstance(path, str) and path}
+
+
+def _texture_material(
+    hou: Any, container: Any, textures: Mapping[str, str], name_prefix: str, texture_dir: Callable[[], str]
+) -> dict:
+    """Build one principled shader from the channel *textures* and bind it to *container*.
+
+    It replaces the carrier's materials: the caller lists these textures
+    because they are the asset's look. When none of them can be used, no
+    shader is built (``materials_detected`` is 0) and the caller keeps the
+    carrier's own materials; the returned warnings say why.
+    """
+    warnings: list = []
+    unused = sorted(set(textures) - set(CHANNEL_TEXTURE_PARMS) - {"base_color", "metallic_roughness"})
+    if "metallic_roughness" in textures and not {"metallic", "roughness"} <= set(textures):
+        unused.append("metallic_roughness (the principled shader needs separate metallic and roughness maps)")
+    if unused:
+        warnings.append(
+            ImportWarning(
+                code=ImportWarningCode.UNSUPPORTED_FEATURE,
+                message="Texture channel(s) not used: {0}".format(", ".join(unused)),
+            )
+        )
+    copies: dict = {}
+    missing = []
+    for channel, path in textures.items():
+        if channel not in CHANNEL_TEXTURE_PARMS and channel != "base_color":
+            continue
+        try:
+            copies[channel] = _copy_out(path, texture_dir())
+        except Exception as exc:  # noqa: BLE001 - reported, the import itself succeeded
+            missing.append(f"{channel}: {exc}")
+    if missing:
+        warnings.append(
+            ImportWarning(
+                code=ImportWarningCode.MISSING_TEXTURES,
+                message="{0} texture(s) could not be kept beside the scene".format(len(missing)),
+                detail="; ".join(missing),
+            )
+        )
+    if not copies:
+        return {"materials_detected": 0, "warnings": warnings}
+
+    spec: dict = {
+        "name": "textures",
+        "base_color": [1.0, 1.0, 1.0],
+        # A map multiplies its scalar, so the scalar is 1 only where a map is bound.
+        "metallic": 1.0 if "metallic" in copies else 0.0,
+        "roughness": 1.0 if "roughness" in copies else 0.5,
+        "emissive": None,
+        "opacity": 1.0,
+        "channel_textures": {channel: copy for channel, copy in copies.items() if channel != "base_color"},
+    }
+    if "base_color" in copies:
+        spec["base_color_texture"] = copies["base_color"]
+
+    built = build_materials(hou, [spec], container, name_prefix=name_prefix)
+    report = {
+        "status": "as_authored" if built["created"] and not built["unapplied_required"] else "partial",
+        "materials_detected": 1,
+        "materials_imported": len(built["created"]),
+        "materials_lost": 1 - len(built["created"]),
+        "material_paths": list(built["created"]),
+        "material_assignments": list(built["assigned"]),
+        "unapplied_parameters": list(built["unapplied"]),
+        "unapplied_required": list(built["unapplied_required"]),
+        "warnings": warnings,
+    }
+    if not built["created"] or built["unapplied_required"]:
+        report["warnings"].append(
+            ImportWarning(
+                code=ImportWarningCode.MATERIAL_FALLBACK,
+                message="The texture material could not be built in full: {0}".format(
+                    ", ".join(built["unapplied_required"]) or "no shader node could be created"
+                ),
+            )
+        )
+    return report
+
+
 def _apply_material_mode(
     hou: Any,
     container: Any,
@@ -172,6 +327,8 @@ def _apply_material_mode(
     filepath: str,
     variant_format: Optional[str],
     name_prefix: str,
+    texture_dir: Optional[Callable[[], str]] = None,
+    textures: Optional[Mapping[str, str]] = None,
 ) -> dict:
     """Honour *material_mode* for the freshly imported *container*.
 
@@ -234,11 +391,22 @@ def _apply_material_mode(
             )
         return report
 
+    texture_warnings: list = []
+    if textures and texture_dir is not None:
+        textured = _texture_material(hou, container, textures, name_prefix, texture_dir)
+        if textured["materials_detected"]:
+            report.update(textured)
+            return report
+        # None of the listed textures could be used: keep the carrier's own look.
+        texture_warnings = textured["warnings"]
+
     material_format = detect_material_format(filepath, variant_format)
     specs, status, decode_detail, declared = decode_materials_report(filepath, material_format)
 
     skipped: list = []
     if specs:
+        if texture_dir is not None:
+            _persist_textures(specs, texture_dir)
         # ``carrier_unreadable`` can still carry readable specs: the carrier was
         # partly decoded, and dropping those would lose more than the decoder
         # admitted to.
@@ -299,6 +467,7 @@ def _apply_material_mode(
         )
     # ``no_materials`` is the only quiet outcome: the carrier was read and
     # genuinely carries no materials, so nothing was lost.
+    report["warnings"] = texture_warnings + report["warnings"]
     return report
 
 
@@ -337,6 +506,7 @@ def import_to_scene(
         return skill_error(
             "Houdini not available",
             "hou could not be imported — this skill must run inside Houdini",
+            **_failed("Houdini not available"),
         )
 
     mode = material_mode or MaterialMode.AS_AUTHORED
@@ -357,6 +527,14 @@ def import_to_scene(
             f"Invalid AssetDescriptor: {exc}",
             "descriptor failed validation — check asset_id and variants",
             **_failed(f"Invalid AssetDescriptor: {exc}"),
+        )
+    try:
+        placement_hint = PlacementHint.from_dict(placement) if placement else None
+    except Exception as exc:
+        return skill_error(
+            f"Invalid placement: {exc}",
+            "placement must be a PlacementHint object",
+            **_failed(f"Invalid placement: {exc}"),
         )
 
     node_name = _safe_node_name(desc.asset_id)
@@ -390,11 +568,6 @@ def import_to_scene(
     # look at the same file (`$ASSETS/x.glb` used to reach the File SOP but
     # not the material decoder).
     filepath = _expand_path(variant.local_path)
-
-    # Build placement hint
-    placement_hint = None
-    if placement:
-        placement_hint = PlacementHint.from_dict(placement)
 
     try:
         imported_nodes, warnings = _import_file_to_houdini(hou, filepath, node_name, parent_path)
@@ -432,6 +605,8 @@ def import_to_scene(
         filepath,
         getattr(variant, "format", None),
         _safe_node_name(desc.asset_id) + "_",
+        texture_dir=lambda: _texture_dir(hou, container.name()),
+        textures=_channel_textures(desc),
     )
     warnings.extend(material_report.pop("warnings"))
 

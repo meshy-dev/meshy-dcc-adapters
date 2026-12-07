@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import jsonschema
@@ -22,7 +24,7 @@ def _standard_request(local_path: str, fmt: str) -> dict:
         "descriptor": {
             "asset_id": "Stone Golem",
             "variants": [{"local_path": local_path, "format": fmt, "preferred": True}],
-            "extra": {"display_name": "Stone Golem", "textures": {"base_color": local_path}},
+            "extra": {"display_name": "Stone Golem"},
         },
         "material_mode": "as_authored",
         "extra": {"animation": True},
@@ -158,6 +160,408 @@ def test_usdz_files_route_to_the_usd_importer(tmp_path):
 
     assert result["success"] is True, result
     bpy.ops.wm.usd_import.assert_called_once()
+
+
+def test_a_standard_usdz_request_imports_through_the_usd_importer(tmp_path):
+    bpy, source = _scene_with_import(tmp_path, ".usdz", ("wm", "usd_import"), [_TaggableObject("Golem")])
+
+    result = load_and_call(SCRIPT, bpy, func_name="import_to_scene", **_standard_request(str(source), "usdz"))
+
+    assert result["success"] is True, result
+    assert result["context"]["imported_nodes"] == ["Golem"]
+    bpy.ops.wm.usd_import.assert_called_once()
+
+
+# ── the scene must not depend on the source folder ─────────────────────────
+
+
+class _FakeImage:
+    """A ``bpy.types.Image``: ``pack()`` copies the file's bytes into the scene."""
+
+    _next_pointer = [1000]
+
+    def __init__(self, name, filepath="", source="FILE", packed=False, pack_error=None):
+        self.name = name
+        self.filepath = filepath
+        self.source = source
+        self.packed_file = b"embedded" if packed else None
+        self.pack_error = pack_error
+        self._pointer = self._next_pointer[0]
+        self._next_pointer[0] += 1
+
+    def as_pointer(self):
+        return self._pointer
+
+    def pack(self):
+        if self.pack_error:
+            raise RuntimeError(self.pack_error)
+        self.packed_file = Path(self.filepath).read_bytes()
+
+
+def _textured_import(tmp_path, suffix, operator_path, images, existing_images=()):
+    """An import that also loads *images*, as the FBX and OBJ importers load textures by path."""
+    folder = tmp_path / "download"
+    folder.mkdir(exist_ok=True)
+    bpy, _ = _scene_with_import(tmp_path, suffix, operator_path, [_TaggableObject("Golem")])
+    source = folder / f"model{suffix}"
+    source.write_bytes(b"model")
+    bpy.data.images = list(existing_images)
+    importer = bpy.ops
+    for part in operator_path:
+        importer = getattr(importer, part)
+    add_objects = importer.side_effect
+
+    def import_with_textures(filepath, **kwargs):
+        bpy.data.images.extend(images)
+        return add_objects(filepath, **kwargs)
+
+    importer.side_effect = import_with_textures
+    return bpy, source
+
+
+@pytest.mark.parametrize("suffix, operator_path", [(".fbx", ("import_scene", "fbx")), (".obj", ("wm", "obj_import"))])
+def test_textures_loaded_by_path_are_packed_before_success(tmp_path, suffix, operator_path):
+    texture = tmp_path / "download" / "stone.png"
+    texture.parent.mkdir()
+    texture.write_bytes(b"stone pixels")
+    image = _FakeImage("stone.png", str(texture))
+    bpy, source = _textured_import(tmp_path, suffix, operator_path, [image])
+
+    result = load_and_call(
+        SCRIPT, bpy, func_name="import_to_scene", **_standard_request(str(source), suffix.lstrip("."))
+    )
+    texture.unlink()
+
+    assert result["success"] is True, result
+    assert result["context"]["warnings"] == []
+    # The pixels live in the scene now; deleting the source folder loses nothing.
+    assert image.packed_file == b"stone pixels"
+
+
+def test_only_images_the_import_loaded_from_disk_are_packed(tmp_path):
+    user_image = _FakeImage("user_paint.png", str(tmp_path / "user_paint.png"))
+    embedded = _FakeImage("glb_texture", "", packed=True)
+    generated = _FakeImage("bake", "", source="GENERATED")
+    bpy, source = _textured_import(
+        tmp_path, ".glb", ("import_scene", "gltf"), [embedded, generated], existing_images=[user_image]
+    )
+
+    result = load_and_call(SCRIPT, bpy, func_name="import_to_scene", **_standard_request(str(source), "glb"))
+
+    assert result["success"] is True, result
+    assert result["context"]["warnings"] == []
+    assert user_image.packed_file is None
+    assert embedded.packed_file == b"embedded"
+    assert generated.packed_file is None
+
+
+def test_a_texture_that_cannot_be_packed_is_reported(tmp_path):
+    missing = _FakeImage("lost.png", str(tmp_path / "download" / "lost.png"), pack_error="Image could not be packed")
+    bpy, source = _textured_import(tmp_path, ".fbx", ("import_scene", "fbx"), [missing])
+
+    result = load_and_call(SCRIPT, bpy, func_name="import_to_scene", **_standard_request(str(source), "fbx"))
+
+    assert result["success"] is True, result
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "missing_textures"
+    assert "lost.png" in warning["detail"]
+
+
+# ── descriptor.extra.textures ──────────────────────────────────────────────
+
+
+class _Socket:
+    def __init__(self, node, name):
+        self.node, self.name, self.is_linked, self.default_value = node, name, False, None
+
+
+class _Sockets(dict):
+    def __init__(self, node):
+        super().__init__()
+        self.node = node
+
+    def __missing__(self, name):
+        self[name] = _Socket(self.node, name)
+        return self[name]
+
+
+class _Node:
+    _TYPES = {"ShaderNodeBsdfPrincipled": "BSDF_PRINCIPLED", "ShaderNodeOutputMaterial": "OUTPUT_MATERIAL"}
+
+    def __init__(self, bl_idname):
+        self.bl_idname = bl_idname
+        self.type = self._TYPES.get(bl_idname, bl_idname)
+        self.inputs, self.outputs, self.image = _Sockets(self), _Sockets(self), None
+
+
+class _Nodes(list):
+    def new(self, bl_idname):
+        self.append(_Node(bl_idname))
+        return self[-1]
+
+
+class _Links(list):
+    def new(self, from_socket, to_socket):
+        to_socket.is_linked = True
+        self.append((from_socket, to_socket))
+
+
+class _Material:
+    """A new material as Blender 5 makes it: a Principled BSDF wired to an output."""
+
+    def __init__(self, name):
+        self.name = name
+        self.node_tree = SimpleNamespace(nodes=_Nodes(), links=_Links())
+        bsdf = self.node_tree.nodes.new("ShaderNodeBsdfPrincipled")
+        output = self.node_tree.nodes.new("ShaderNodeOutputMaterial")
+        self.node_tree.links.new(bsdf.outputs["BSDF"], output.inputs["Surface"])
+
+    def feeding(self, node_type, socket):
+        """The (node, output name) linked into *socket* of the node of *node_type*."""
+        for from_socket, to_socket in self.node_tree.links:
+            if to_socket.node.type == node_type and to_socket.name == socket:
+                return from_socket.node, from_socket.name
+        return None, None
+
+
+def _bpy_loading_textures(tmp_path, new_objects):
+    """A scene whose glb import adds *new_objects* and whose image loader reads real files."""
+    bpy, source = _scene_with_import(tmp_path, ".glb", ("import_scene", "gltf"), new_objects)
+    bpy.data.images = []
+    materials = []
+
+    def load(filepath, check_existing=False):
+        if not Path(filepath).is_file():
+            raise RuntimeError(f"Error: Cannot read image {filepath}")
+        image = _FakeImage(Path(filepath).name, filepath)
+        image.colorspace_settings = SimpleNamespace(name="sRGB")
+        bpy.data.images.append(image)
+        return image
+
+    def new_material(name):
+        materials.append(_Material(name))
+        return materials[-1]
+
+    bpy.data.images = MagicMock(wraps=bpy.data.images)
+    bpy.data.images.__iter__ = lambda _self: iter(_self._mock_wraps)
+    bpy.data.images.load = load
+    bpy.data.materials.new = new_material
+    return bpy, source, materials
+
+
+def _channel_textures(folder, *channels):
+    folder.mkdir(exist_ok=True)
+    textures = {}
+    for channel in channels:
+        path = folder / f"golem_{channel}.png"
+        path.write_bytes(f"{channel} pixels".encode())
+        textures[channel] = str(path)
+    return textures
+
+
+def _request_with_textures(source, textures, material_mode="as_authored"):
+    request = _standard_request(str(source), "glb")
+    request["descriptor"]["extra"]["textures"] = textures
+    request["material_mode"] = material_mode
+    return request
+
+
+def test_channel_textures_become_the_material_of_the_imported_meshes(tmp_path):
+    golem = _TaggableObject("Golem")
+    bpy, source, materials = _bpy_loading_textures(tmp_path, [golem])
+    folder = tmp_path / "download"
+    textures = _channel_textures(folder, "base_color", "metallic", "roughness", "normal", "emission", "height")
+
+    result = load_and_call(SCRIPT, bpy, func_name="import_to_scene", **_request_with_textures(source, textures))
+    shutil.rmtree(folder)
+
+    assert result["success"] is True, result
+    assert result["context"]["warnings"] == []
+    (material,) = materials
+    golem.data.materials.clear.assert_called_once_with()
+    golem.data.materials.append.assert_called_once_with(material)
+
+    def image_for(node_type, socket):
+        node, output = material.feeding(node_type, socket)
+        return node.image, output
+
+    base, _ = image_for("BSDF_PRINCIPLED", "Base Color")
+    assert (base.packed_file, base.colorspace_settings.name) == (b"base_color pixels", "sRGB")
+    metallic, _ = image_for("BSDF_PRINCIPLED", "Metallic")
+    assert (metallic.packed_file, metallic.colorspace_settings.name) == (b"metallic pixels", "Non-Color")
+    roughness, _ = image_for("BSDF_PRINCIPLED", "Roughness")
+    assert roughness.packed_file == b"roughness pixels"
+    normal_map, _ = material.feeding("BSDF_PRINCIPLED", "Normal")
+    assert normal_map.bl_idname == "ShaderNodeNormalMap"
+    normal, _ = material.feeding("ShaderNodeNormalMap", "Color")
+    assert (normal.image.packed_file, normal.image.colorspace_settings.name) == (b"normal pixels", "Non-Color")
+    emission, _ = image_for("BSDF_PRINCIPLED", "Emission Color")
+    assert emission.packed_file == b"emission pixels"
+    bsdf = next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+    assert bsdf.inputs["Emission Strength"].default_value == 1.0
+    displacement, _ = material.feeding("OUTPUT_MATERIAL", "Displacement")
+    height, _ = material.feeding("ShaderNodeDisplacement", "Height")
+    assert displacement.bl_idname == "ShaderNodeDisplacement"
+    assert height.image.packed_file == b"height pixels"
+
+
+def test_a_packed_metallic_roughness_texture_is_split_by_channel(tmp_path):
+    bpy, source, materials = _bpy_loading_textures(tmp_path, [_TaggableObject("Golem")])
+    textures = _channel_textures(tmp_path / "download", "base_color", "metallic_roughness")
+
+    result = load_and_call(SCRIPT, bpy, func_name="import_to_scene", **_request_with_textures(source, textures))
+
+    assert result["success"] is True, result
+    (material,) = materials
+    split, roughness_output = material.feeding("BSDF_PRINCIPLED", "Roughness")
+    _, metallic_output = material.feeding("BSDF_PRINCIPLED", "Metallic")
+    assert split.bl_idname == "ShaderNodeSeparateColor"
+    assert (roughness_output, metallic_output) == ("Green", "Blue")
+    packed, _ = material.feeding("ShaderNodeSeparateColor", "Color")
+    assert packed.image.packed_file == b"metallic_roughness pixels"
+
+
+@pytest.mark.parametrize("material_mode", ["default_gray", "skip"])
+def test_channel_textures_are_not_used_when_materials_are_not_wanted(tmp_path, material_mode):
+    bpy, source, materials = _bpy_loading_textures(tmp_path, [_TaggableObject("Golem")])
+    textures = _channel_textures(tmp_path / "download", "base_color")
+
+    result = load_and_call(
+        SCRIPT, bpy, func_name="import_to_scene", **_request_with_textures(source, textures, material_mode)
+    )
+
+    assert result["success"] is True, result
+    assert materials == []
+
+
+def test_missing_and_unknown_channel_textures_are_reported(tmp_path):
+    bpy, source, materials = _bpy_loading_textures(tmp_path, [_TaggableObject("Golem")])
+    textures = _channel_textures(tmp_path / "download", "base_color")
+    textures["normal"] = str(tmp_path / "download" / "gone.png")
+    textures["sheen"] = textures["base_color"]
+
+    result = load_and_call(SCRIPT, bpy, func_name="import_to_scene", **_request_with_textures(source, textures))
+
+    assert result["success"] is True, result
+    codes = {w["code"]: w for w in result["context"]["warnings"]}
+    assert "sheen" in codes["unsupported_feature"]["message"]
+    assert "normal" in codes["missing_textures"]["detail"]
+    (material,) = materials
+    assert material.feeding("BSDF_PRINCIPLED", "Base Color")[0].image.packed_file == b"base_color pixels"
+    assert material.feeding("BSDF_PRINCIPLED", "Normal") == (None, None)
+
+
+def test_textures_that_cannot_be_loaded_keep_the_files_own_materials(tmp_path):
+    golem = _TaggableObject("Golem")
+    bpy, source, materials = _bpy_loading_textures(tmp_path, [golem])
+    textures = {"base_color": str(tmp_path / "gone" / "base.png"), "normal": str(tmp_path / "gone" / "normal.png")}
+
+    result = load_and_call(SCRIPT, bpy, func_name="import_to_scene", **_request_with_textures(source, textures))
+
+    assert result["success"] is True, result
+    assert materials == []
+    golem.data.materials.clear.assert_not_called()
+    assert [w["code"] for w in result["context"]["warnings"]] == ["missing_textures"]
+
+
+def test_a_data_texture_colour_space_blender_lacks_is_a_warning(tmp_path):
+    class _NoNonColor(SimpleNamespace):
+        def __setattr__(self, name, value):
+            if value == "Non-Color":
+                raise TypeError("enum \"Non-Color\" not found in ('sRGB', 'ACEScg')")
+            super().__setattr__(name, value)
+
+    bpy, source, materials = _bpy_loading_textures(tmp_path, [_TaggableObject("Golem")])
+    load = bpy.data.images.load
+
+    def load_with_studio_config(filepath, check_existing=False):
+        image = load(filepath, check_existing)
+        image.colorspace_settings = _NoNonColor(name="sRGB")
+        return image
+
+    bpy.data.images.load = load_with_studio_config
+    textures = _channel_textures(tmp_path / "download", "base_color", "normal")
+
+    result = load_and_call(SCRIPT, bpy, func_name="import_to_scene", **_request_with_textures(source, textures))
+
+    assert result["success"] is True, result
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "unsupported_feature"
+    assert "normal" in warning["detail"]
+    (material,) = materials
+    assert material.feeding("ShaderNodeNormalMap", "Color")[0].image.packed_file == b"normal pixels"
+
+
+def test_an_error_after_the_import_is_a_warning_and_the_objects_stay_tagged(tmp_path):
+    golem = _TaggableObject("Golem")
+    bpy, source, _materials = _bpy_loading_textures(tmp_path, [golem])
+    bpy.data.materials.new = MagicMock(side_effect=RuntimeError("out of memory"))
+    textures = _channel_textures(tmp_path / "download", "base_color")
+
+    result = load_and_call(SCRIPT, bpy, func_name="import_to_scene", **_request_with_textures(source, textures))
+
+    assert result["success"] is True, result
+    assert result["context"]["imported_nodes"] == ["Golem"]
+    assert golem.props["meshy_dcc_asset_id"] == "Stone Golem"
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "material_fallback"
+    assert "out of memory" in warning["detail"]
+
+
+# ── variant choice and early failures ──────────────────────────────────────
+
+
+def test_a_preferred_variant_blender_cannot_read_is_passed_over(tmp_path):
+    bpy, source = _scene_with_import(tmp_path, ".fbx", ("import_scene", "fbx"), [_TaggableObject("Golem")])
+    request = _standard_request(str(source), "fbx")
+    request["descriptor"]["variants"] = [
+        {"local_path": str(tmp_path / "model.blend"), "format": "blend", "preferred": True},
+        {"local_path": str(source), "format": "fbx"},
+    ]
+
+    result = load_and_call(SCRIPT, bpy, func_name="import_to_scene", **request)
+
+    assert result["success"] is True, result
+    bpy.ops.import_scene.fbx.assert_called_once()
+
+
+def test_no_readable_variant_fails_with_an_import_result(tmp_path):
+    request = _standard_request(str(tmp_path / "model.blend"), "blend")
+
+    result = load_and_call(SCRIPT, _bpy_with_scene([]), func_name="import_to_scene", **request)
+
+    assert result["success"] is False
+    assert result["context"]["imported_nodes"] == []
+    assert "No file variant Blender can import" in result["context"]["error_message"]
+
+
+def test_an_invalid_placement_fails_with_an_import_result(tmp_path):
+    bpy, source = _scene_with_import(tmp_path, ".glb", ("import_scene", "gltf"), [_TaggableObject("Golem")])
+
+    result = load_and_call(
+        SCRIPT, bpy, func_name="import_to_scene", placement={"translate": 5}, **_standard_request(str(source), "glb")
+    )
+
+    assert result["success"] is False
+    assert result["context"]["error_message"].startswith("Invalid placement")
+    bpy.ops.import_scene.gltf.assert_not_called()
+
+
+def test_running_outside_blender_fails_with_an_import_result():
+    import importlib.util
+    import sys
+    from unittest.mock import patch
+
+    from tests.conftest import SKILLS_ROOT
+
+    spec = importlib.util.spec_from_file_location("scene_import_without_bpy", str(SKILLS_ROOT / SCRIPT))
+    module = importlib.util.module_from_spec(spec)
+    with patch.dict(sys.modules, {"bpy": None}):
+        spec.loader.exec_module(module)
+        result = module.import_to_scene(**_standard_request("/tmp/a.glb", "glb"))
+
+    assert result["success"] is False
+    assert result["context"]["error_message"] == "Blender not available"
 
 
 # ── capability declaration ─────────────────────────────────────────────────
