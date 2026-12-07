@@ -21,6 +21,7 @@ from meshy_dcc_core.asset_import import (
 )
 
 from meshy_dcc_3dsmax._display_utils import assign_nodes_to_layer
+from meshy_dcc_3dsmax._fbx_time import _set_scene_timeline, scene_time_settings
 from meshy_dcc_3dsmax._scene_utils import iter_scene_nodes
 from meshy_dcc_3dsmax.api import get_runtime, with_max
 
@@ -28,8 +29,28 @@ _FORMAT_PRIORITY = ("fbx", "obj", "3ds")
 
 
 @with_max
-def main(request: Any) -> Dict[str, Any]:
-    """Import one asset request and return a serialized ImportToSceneResult."""
+def main(
+    descriptor: Mapping[str, Any],
+    material_mode: str = MaterialMode.AS_AUTHORED,
+    placement: Optional[Mapping[str, Any]] = None,
+    target_collection: Optional[str] = None,
+    skip_existing: bool = False,
+    extra: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Import one ImportToSceneRequest and return a serialized ImportToSceneResult.
+
+    The scene's frame rate and animation range stay as they were unless
+    ``extra.timeline_mode`` asks for the FBX file's timeline (``source`` or
+    ``union``).
+    """
+    request = {
+        "descriptor": descriptor,
+        "material_mode": material_mode,
+        "placement": placement,
+        "target_collection": target_collection,
+        "skip_existing": skip_existing,
+        "extra": dict(extra or {}),
+    }
     try:
         request_obj = _coerce_request(request)
         request_obj.descriptor.validate()
@@ -43,10 +64,11 @@ def main(request: Any) -> Dict[str, Any]:
     before = _scene_keys(iter_scene_nodes(runtime))
     warnings: List[ImportWarning] = []
 
-    if request_obj.skip_existing and _scene_contains_asset(runtime, request_obj.descriptor.asset_id):
+    existing = _existing_asset_nodes(runtime, request_obj.descriptor.asset_id) if request_obj.skip_existing else []
+    if existing:
         result = ImportToSceneResult(
             success=True,
-            imported_nodes=[],
+            imported_nodes=existing,
             warnings=[],
             extra={"asset_id": request_obj.descriptor.asset_id, "skipped": True},
         )
@@ -59,7 +81,15 @@ def main(request: Any) -> Dict[str, Any]:
             message="Import request validation failed",
         )
 
-    dispatch_result = _dispatch_import(runtime, variant, format_name, request_obj, warnings)
+    timeline_before = scene_time_settings(runtime)
+    restored: List[ImportWarning] = []
+    try:
+        dispatch_result = _dispatch_import(runtime, variant, format_name, request_obj, warnings)
+    finally:
+        # Also when the importer raises after it changed the frame rate.
+        if _timeline_mode(request_obj) == "off":
+            restored = _restore_timeline(runtime, timeline_before)
+    warnings.extend(restored)
     if not dispatch_result.get("success"):
         return _envelope(
             ImportToSceneResult(
@@ -73,10 +103,21 @@ def main(request: Any) -> Dict[str, Any]:
 
     data = dispatch_result.get("data") if isinstance(dispatch_result, Mapping) else {}
     dispatch_data = data if isinstance(data, Mapping) else {}
-    warnings.extend(_warnings_from_result(dispatch_data))
+    dispatch_warnings = _warnings_from_result(dispatch_data)
+    if restored:
+        # The timeline was put back, so the importer's note that it was left changed no longer holds.
+        dispatch_warnings = [w for w in dispatch_warnings if _TIMELINE_LEFT_CHANGED not in w.message]
+    warnings.extend(dispatch_warnings)
     imported_nodes = _new_scene_nodes(runtime, before)
     if not imported_nodes and dispatch_data.get("created_nodes"):
         imported_nodes = _resolve_nodes_by_name(runtime, dispatch_data["created_nodes"])
+    if not any(getattr(node, "name", "") for node in imported_nodes):
+        # A finished importer that adds nothing (empty or unreadable file) is not an import.
+        message = "Import finished but added no nodes from {}".format(variant.local_path)
+        return _envelope(
+            ImportToSceneResult(success=False, warnings=warnings, error_message=message),
+            message=message,
+        )
 
     warnings.extend(
         _apply_post_import_overrides(
@@ -131,6 +172,7 @@ def _dispatch_import(
             units=units,
             up_axis=up_axis,
             include_animation=bool(request.extra.get("include_animation", True)),
+            timeline_mode=_timeline_mode(request),
         )
 
     if request.descriptor.up_axis == AxisHint.Y:
@@ -439,16 +481,49 @@ def _node_key(node: Any) -> Tuple[Optional[int], str]:
     return object_id, str(getattr(node, "name", ""))
 
 
-def _scene_contains_asset(runtime: Any, asset_id: str) -> bool:
+def _existing_asset_nodes(runtime: Any, asset_id: str) -> List[str]:
+    """Names of the scene nodes that already carry *asset_id*."""
+    names = []
     for node in iter_scene_nodes(runtime):
-        if str(getattr(node, "name", "")) == str(asset_id):
-            return True
         custom = getattr(node, "custom_properties", None) or getattr(node, "user_properties", None) or {}
-        if isinstance(custom, Mapping) and str(custom.get("asset_id") or custom.get("dcc_asset_id") or "") == asset_id:
-            return True
-        if str(getattr(node, "asset_id", "")) == asset_id:
-            return True
-    return False
+        if (
+            str(getattr(node, "name", "")) == str(asset_id)
+            or (
+                isinstance(custom, Mapping)
+                and str(custom.get("asset_id") or custom.get("dcc_asset_id") or "") == asset_id
+            )
+            or str(getattr(node, "asset_id", "")) == asset_id
+        ):
+            names.append(str(getattr(node, "name", "")))
+    return [name for name in names if name]
+
+
+#: How geometry-io words its note that the importer's timeline change was kept.
+_TIMELINE_LEFT_CHANGED = "left it there"
+
+
+def _timeline_mode(request: ImportToSceneRequest) -> str:
+    """``off`` unless the caller explicitly asks for the FBX file's timeline."""
+    mode = str(request.extra.get("timeline_mode") or "off").lower()
+    return mode if mode in ("source", "union") else "off"
+
+
+def _restore_timeline(runtime: Any, before: Mapping[str, Any]) -> List[ImportWarning]:
+    """Put back the scene frame rate and animation range if the importer changed them."""
+    after = scene_time_settings(runtime)
+    if after == before:
+        return []
+    errors = _set_scene_timeline(runtime, before["frame_rate"], before["frame_start"], before["frame_end"])
+    return [
+        ImportWarning(
+            code=ImportWarningCode.UNSUPPORTED_FEATURE,
+            message=(
+                "The importer changed the scene frame rate or animation range; the scene keeps its own "
+                "({:g} fps, {}-{})".format(before["frame_rate"], before["frame_start"], before["frame_end"])
+            ),
+            detail="; ".join(errors) or None,
+        )
+    ]
 
 
 def _warnings_from_result(result: Mapping[str, Any]) -> List[ImportWarning]:
@@ -479,7 +554,8 @@ def _envelope(result: ImportToSceneResult, *, message: str) -> Dict[str, Any]:
 
 @lru_cache(maxsize=None)
 def _load_action_module(script_name: str):
-    path = Path(__file__).with_name(script_name)
+    # The FBX and geometry import actions belong to the sibling geometry-io skill.
+    path = Path(__file__).resolve().parent.parent / "3dsmax-geometry-io" / script_name
     module_name = "_meshy_dcc_3dsmax_{}".format(path.stem)
     spec = importlib.util.spec_from_file_location(module_name, str(path))
     if spec is None or spec.loader is None:

@@ -29,6 +29,12 @@ tools:
         skip_existing:
           type: boolean
           description: Skip import if asset_id is already present in the scene.
+        extra:
+          type: object
+          additionalProperties: true
+          description: >-
+            Caller hints from the ImportToSceneRequest (for example animation).
+            The scene's frame rate and frame range are never changed.
     output_schema:
       type: object
       additionalProperties: true

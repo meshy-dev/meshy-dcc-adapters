@@ -139,6 +139,12 @@ def _import_file_to_houdini(
         errors = "; ".join(getattr(reader, "errors", list)()) or str(exc)
         container.destroy()
         raise RuntimeError(f"Houdini could not read {expanded}: {errors}") from exc
+    # Neither is a file that cooks to no geometry at all.
+    geometry = reader.geometry() if callable(getattr(reader, "geometry", None)) else None
+    # Counted through intrinsics: points() would build one hou.Point per point.
+    if geometry is not None and not any(geometry.intrinsicValue(name) for name in ("pointcount", "primitivecount")):
+        container.destroy()
+        raise RuntimeError(f"Houdini read no geometry from {expanded}")
 
     # Collect imported node names
     imported_nodes = [container_path]
@@ -147,6 +153,11 @@ def _import_file_to_houdini(
         imported_nodes.append(child.path())
 
     return imported_nodes, warnings
+
+
+def _failed(message: str) -> dict:
+    """A failed ImportToSceneResult for an error envelope's context, so callers get error_message."""
+    return ImportToSceneResult(success=False, error_message=message).to_dict()
 
 
 def _expand_path(filepath: str) -> str:
@@ -297,8 +308,12 @@ def import_to_scene(
     placement: Optional[Mapping[str, Any]] = None,
     target_collection: Optional[str] = None,
     skip_existing: bool = False,
+    extra: Optional[Mapping[str, Any]] = None,
 ) -> dict:
     """Import an asset into Houdini.
+
+    Only a geo container and its reader node are added: the frame rate,
+    playbar range and unit settings of the scene are never changed.
 
     Args:
         descriptor: AssetDescriptor dict (from meshy_dcc_core.asset_import).
@@ -306,6 +321,8 @@ def import_to_scene(
         placement: Optional placement hint dict.
         target_collection: Optional parent network path (default /obj).
         skip_existing: Skip if asset_id already present in the scene.
+        extra: Caller hints from the ImportToSceneRequest (for example
+            ``animation``); none of them changes how Houdini imports.
 
     Returns:
         ActionResultModel dict with ImportToSceneResult in context.  Material
@@ -329,6 +346,7 @@ def import_to_scene(
             "material_mode must be one of: {0}".format(", ".join(VALID_MATERIAL_MODES)),
             material_mode=material_mode,
             supported_modes=list(VALID_MATERIAL_MODES),
+            **_failed("Unsupported material_mode '{0}'".format(mode)),
         )
 
     try:
@@ -338,6 +356,7 @@ def import_to_scene(
         return skill_error(
             f"Invalid AssetDescriptor: {exc}",
             "descriptor failed validation — check asset_id and variants",
+            **_failed(f"Invalid AssetDescriptor: {exc}"),
         )
 
     node_name = _safe_node_name(desc.asset_id)
@@ -345,12 +364,16 @@ def import_to_scene(
 
     # Skip existing check
     if skip_existing:
-        full_path = f"{parent_path}/{node_name}"
+        full_path = f"{parent_path.rstrip('/')}/{node_name}"
         if hou.node(full_path) is not None:
+            skipped = ImportToSceneResult(
+                success=True,
+                imported_nodes=[full_path],
+                extra={"asset_id": desc.asset_id, "skipped": True},
+            )
             return skill_success(
                 f"Asset '{desc.asset_id}' already present in scene (skipped)",
-                asset_id=desc.asset_id,
-                skipped=True,
+                **skipped.to_dict(),
                 prompt="Asset is already in the scene. No import needed.",
             )
 
@@ -360,6 +383,7 @@ def import_to_scene(
         return skill_error(
             f"No file variant available for '{desc.asset_id}'",
             "descriptor.variants is empty",
+            **_failed(f"No file variant available for '{desc.asset_id}'"),
         )
 
     # Expand exactly once: the geometry import and the material decode must
@@ -375,7 +399,7 @@ def import_to_scene(
     try:
         imported_nodes, warnings = _import_file_to_houdini(hou, filepath, node_name, parent_path)
     except Exception as exc:
-        return skill_exception(exc, message=f"Failed to import {filepath}")
+        return skill_exception(exc, message=f"Failed to import {filepath}", **_failed(str(exc)))
 
     # Apply unit conversion: Houdini uses 1 unit = 1 meter natively
     if desc.meters_per_unit != 1.0:

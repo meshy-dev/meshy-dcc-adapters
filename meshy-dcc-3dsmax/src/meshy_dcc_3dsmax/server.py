@@ -53,6 +53,7 @@ from meshy_dcc_3dsmax._capability_manifest import (
     register_capability_mcp_tool,
 )
 from meshy_dcc_3dsmax._constants import DEFAULT_GATEWAY_PORT
+from meshy_dcc_3dsmax._scene_import_capability import publish_scene_import
 from meshy_dcc_3dsmax._version_probe import get_3dsmax_version_string
 from meshy_dcc_3dsmax.context_snapshot import (
     MaxContextSnapshotProvider,
@@ -441,7 +442,9 @@ class MaxMcpServer(DccServerBase):
 
     def start(self, *, install_atexit_hook: bool = True) -> "MaxMcpServer":
         """Start the MCP HTTP server.  Returns *self* for chaining."""
-        super().start(install_atexit_hook=install_atexit_hook)
+        handle = super().start(install_atexit_hook=install_atexit_hook)
+        # Declare scene import as soon as the instance is registered, not on first use.
+        self._gateway_capabilities = publish_scene_import(handle, getattr(self, "_gateway_capabilities", None))
         return self
 
     def stop(self) -> None:

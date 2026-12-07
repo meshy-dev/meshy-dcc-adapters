@@ -26,6 +26,7 @@ _FORMAT_EXTENSIONS = {
     ".usd": "usd",
     ".usda": "usd",
     ".usdc": "usd",
+    ".usdz": "usd",
     ".abc": "alembic",
 }
 

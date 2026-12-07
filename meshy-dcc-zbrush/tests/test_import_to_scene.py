@@ -45,7 +45,9 @@ def test_tools_yaml_exposes_asset_descriptor_schema() -> None:
     tool = yaml.safe_load(tools_path.read_text(encoding="utf-8"))["tools"][0]
 
     assert "inputSchema" not in tool
-    assert tool["input_schema"]["required"] == ["asset_id", "variants"]
+    # The standard descriptor and the older flat asset_id + variants are both accepted.
+    assert "required" not in tool["input_schema"]
+    assert {"descriptor", "asset_id", "variants", "extra"} <= set(tool["input_schema"]["properties"])
 
 
 def test_skill_in_index() -> None:

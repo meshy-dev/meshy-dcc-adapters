@@ -31,3 +31,25 @@ and UI updates are suppressed during the import and reliably restored
 afterward.
 
 FBX import remains interactive in ZBrush and is rejected before host dispatch.
+
+## Request and result
+
+`import_to_scene` takes the shared `ImportToSceneRequest`:
+
+```json
+{
+  "descriptor": {"asset_id": "golem", "variants": [{"local_path": "/abs/golem.obj", "format": "obj"}]},
+  "material_mode": "as_authored",
+  "extra": {}
+}
+```
+
+It returns an `ImportToSceneResult` whose `imported_nodes` names the new
+subtool. An import after which ZBrush reports no subtool is a failure
+(`NOTHING_IMPORTED`), never an empty success. ZBrush has no scene placement,
+layers or asset tags, so `placement`, `target_collection` and
+`skip_existing` come back as `unsupported_feature` warnings. The import
+presses only the subtool and import buttons; no ZBrush-wide setting changes.
+
+The older flat payload (`asset_id` and `variants` at the top level) is still
+accepted for one release. Send `descriptor` in new code.

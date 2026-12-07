@@ -6,7 +6,7 @@ Blender-native import operators via the existing _interchange_ops module.
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional
+from typing import Any, List, Mapping, Optional
 
 from meshy_dcc_core.asset_import import (
     AssetDescriptor,
@@ -84,6 +84,51 @@ def _apply_placement(
     return warnings
 
 
+#: Scene-wide settings an import must not change (Blender's FBX importer sets
+#: the frame rate, its USD and Alembic importers set the frame range).
+_SCENE_SETTINGS = (
+    ("render", "fps"),
+    ("render", "fps_base"),
+    (None, "frame_start"),
+    (None, "frame_end"),
+    (None, "frame_current"),
+)
+
+
+def _failed(message: str, warnings: Optional[List[ImportWarning]] = None) -> dict:
+    """A failed ImportToSceneResult for an error envelope's context, so callers get error_message."""
+    return ImportToSceneResult(success=False, warnings=list(warnings or []), error_message=message).to_dict()
+
+
+def _scene_settings(scene: Any) -> dict:
+    values = {}
+    for owner, name in _SCENE_SETTINGS:
+        target = getattr(scene, owner) if owner else scene
+        values[(owner, name)] = getattr(target, name)
+    return values
+
+
+def _restore_scene_settings(scene: Any, before: dict) -> ImportWarning | None:
+    """Put back any scene setting the importer changed; return a warning naming them."""
+    changed = []
+    for (owner, name), value in before.items():
+        target = getattr(scene, owner) if owner else scene
+        current = getattr(target, name)
+        if current != value:
+            changed.append(f"{name} {current} -> {value}")
+            setattr(target, name, value)
+    if not changed:
+        return None
+    return ImportWarning(
+        code=ImportWarningCode.UNSUPPORTED_FEATURE,
+        message=(
+            "The file's frame rate and frame range were not applied; the scene keeps its own, "
+            "so imported keys stay on the file's frame numbers"
+        ),
+        detail="; ".join(changed),
+    )
+
+
 def _import_file_to_scene(
     bpy: Any,
     filepath: str,
@@ -154,8 +199,13 @@ def import_to_scene(
     placement: Optional[Mapping[str, Any]] = None,
     target_collection: Optional[str] = None,
     skip_existing: bool = False,
+    extra: Optional[Mapping[str, Any]] = None,
 ) -> dict:
     """Import an asset into the active Blender scene.
+
+    The scene's frame rate and frame range stay as they were: Blender's own
+    importers (FBX, USD) overwrite them with the file's values, so they are put
+    back after the import and a warning says what the file asked for.
 
     Args:
         descriptor: AssetDescriptor dict (from meshy_dcc_core.asset_import).
@@ -163,6 +213,8 @@ def import_to_scene(
         placement: Optional placement hint dict.
         target_collection: Optional collection name.
         skip_existing: Skip if asset_id already present in scene.
+        extra: Caller hints from the ImportToSceneRequest (for example
+            ``animation``); none of them changes how Blender imports.
 
     Returns:
         ActionResultModel dict with ImportToSceneResult in context.
@@ -182,24 +234,27 @@ def import_to_scene(
         return skill_error(
             f"Invalid AssetDescriptor: {exc}",
             "descriptor failed validation — check asset_id and variants",
+            **_failed(f"Invalid AssetDescriptor: {exc}"),
         )
 
     # Skip existing check
     if skip_existing:
-        # Check if any object in the scene carries the asset_id in its name or custom property
-        found = False
-        for obj in bpy.data.objects:
-            if desc.asset_id in (getattr(obj, "name", "") or ""):
-                found = True
-                break
-            if hasattr(obj, "get") and obj.get("meshy_dcc_asset_id") == desc.asset_id:
-                found = True
-                break
-        if found:
+        # Objects an earlier import tagged with this asset_id; a name that merely
+        # contains the id belongs to some other object.
+        existing = [
+            obj.name
+            for obj in bpy.data.objects
+            if hasattr(obj, "get") and obj.get("meshy_dcc_asset_id") == desc.asset_id
+        ]
+        if existing:
+            skipped = ImportToSceneResult(
+                success=True,
+                imported_nodes=existing,
+                extra={"asset_id": desc.asset_id, "skipped": True},
+            )
             return skill_success(
                 f"Asset '{desc.asset_id}' already present in scene (skipped)",
-                asset_id=desc.asset_id,
-                skipped=True,
+                **skipped.to_dict(),
                 prompt="Asset is already in the scene. No import needed.",
             )
 
@@ -209,6 +264,7 @@ def import_to_scene(
         return skill_error(
             f"No file variant available for '{desc.asset_id}'",
             "descriptor.variants is empty",
+            **_failed(f"No file variant available for '{desc.asset_id}'"),
         )
 
     filepath = variant.local_path
@@ -218,10 +274,18 @@ def import_to_scene(
     if placement:
         placement_hint = PlacementHint.from_dict(placement)
 
+    scene = bpy.context.scene
+    settings_before = _scene_settings(scene)
     try:
         imported_names, warnings = _import_file_to_scene(bpy, filepath, target_collection, material_mode)
     except Exception as exc:
-        return skill_exception(exc, message=f"Failed to import {filepath}")
+        restored = _restore_scene_settings(scene, settings_before)
+        return skill_exception(
+            exc, message=f"Failed to import {filepath}", **_failed(str(exc), [restored] if restored else [])
+        )
+    settings_warning = _restore_scene_settings(scene, settings_before)
+    if settings_warning is not None:
+        warnings.append(settings_warning)
 
     # Apply placement
     if placement_hint:

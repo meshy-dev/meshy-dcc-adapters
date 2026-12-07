@@ -50,3 +50,11 @@ Prefer FBX when available because the adapter can apply unit and axis hints
 through the native FBX importer. OBJ and 3DS variants fall back to the generic
 geometry import path and then apply best-effort placement and layer/material
 overrides.
+
+The request fields are tool arguments: `descriptor`, `material_mode`,
+`placement`, `target_collection`, `skip_existing` and `extra`. The result's
+`imported_nodes` lists the new scene nodes; an import that adds none is a
+failure. The scene's frame rate and animation range stay as they are: FBX is
+imported with `timeline_mode` `off`, and anything the importer still changes
+is put back with a warning. Pass `extra.timeline_mode` (`source` or `union`)
+to adopt the FBX file's timeline instead.

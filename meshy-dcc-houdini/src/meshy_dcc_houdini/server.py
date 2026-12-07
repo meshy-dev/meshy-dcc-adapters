@@ -21,6 +21,7 @@ from meshy_dcc_houdini._context_snapshot import (
     HoudiniContextSnapshotProvider,
     collect_gateway_metadata,
 )
+from meshy_dcc_houdini._scene_import_capability import publish_scene_import
 from meshy_dcc_houdini._skill_loader import build_minimal_mode_config
 from meshy_dcc_houdini._version_probe import get_houdini_version_string
 
@@ -472,7 +473,9 @@ class HoudiniMcpServer(DccServerBase):
         """Start the MCP HTTP server. Returns *self* for chaining."""
         from meshy_dcc_houdini._safe_stop import attach_safe_stop  # noqa: PLC0415
 
-        super().start(install_atexit_hook=install_atexit_hook)
+        handle = super().start(install_atexit_hook=install_atexit_hook)
+        # Declare scene import as soon as the instance is registered, not on first use.
+        self._gateway_capabilities = publish_scene_import(handle, getattr(self, "_gateway_capabilities", None))
         attach_safe_stop(self)
         return self
 

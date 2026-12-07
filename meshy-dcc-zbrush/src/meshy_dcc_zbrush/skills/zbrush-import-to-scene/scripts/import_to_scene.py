@@ -11,6 +11,8 @@ from meshy_dcc_core.asset_import import (
     AssetFormat,
     AssetImportValidationError,
     ImportToSceneResult,
+    ImportWarning,
+    ImportWarningCode,
     MaterialMode,
 )
 from meshy_dcc_core.skill import skill_entry
@@ -96,42 +98,90 @@ def _import(zbc: Any, file_path: str) -> Dict[str, Any]:
     }
 
 
+def _failed(message: str) -> Dict[str, Any]:
+    """A failed ImportToSceneResult for an error envelope's context, so callers get error_message."""
+    return ImportToSceneResult(success=False, error_message=message).to_dict()
+
+
+def _unapplied_hints(
+    placement: Optional[Dict[str, Any]], target_collection: Optional[str], skip_existing: bool
+) -> List[ImportWarning]:
+    """Warnings for request options ZBrush has no equivalent for."""
+    hints = {
+        "placement": (placement, "ZBrush has no scene placement"),
+        "target_collection": (target_collection, "ZBrush has no layers or collections"),
+        # Subtools carry no asset id, so an asset already in the tool cannot be told apart.
+        "skip_existing": (skip_existing, "ZBrush cannot tell whether the asset is already a subtool"),
+    }
+    return [
+        ImportWarning(
+            code=ImportWarningCode.UNSUPPORTED_FEATURE,
+            message=f"{name} was ignored: {reason}",
+        )
+        for name, (given, reason) in hints.items()
+        if given
+    ]
+
+
 @skill_entry
 @with_zbrush
 def import_to_scene(
-    asset_id: str,
-    variants: List[Dict[str, Any]],
+    descriptor: Optional[Dict[str, Any]] = None,
+    material_mode: str = MaterialMode.AS_AUTHORED,
+    placement: Optional[Dict[str, Any]] = None,
+    target_collection: Optional[str] = None,
+    skip_existing: bool = False,
+    extra: Optional[Dict[str, Any]] = None,
+    asset_id: Optional[str] = None,
+    variants: Optional[List[Dict[str, Any]]] = None,
     unit_hint: str = "unitless",
     up_axis: str = "y",
-    material_mode: str = MaterialMode.AS_AUTHORED,
     **kwargs: Any,
 ) -> dict:
+    """Import an OBJ from a standard ImportToSceneRequest and return an ImportToSceneResult.
+
+    The older flat payload (``asset_id`` and ``variants`` at the top level) is
+    still accepted for one release. ZBrush has no scene placement, layers or
+    asset tags, so ``placement``, ``target_collection`` and ``skip_existing``
+    are reported as warnings, and no ZBrush-wide setting is touched.
+    """
     from meshy_dcc_zbrush._skill_host import run_in_zbrush  # noqa: PLC0415
 
-    # Build and validate descriptor from incoming payload
-    try:
-        descriptor = AssetDescriptor.from_dict(
-            {
-                "asset_id": asset_id,
-                "variants": variants,
-                "unit_hint": unit_hint,
-                "up_axis": up_axis,
-            }
+    if descriptor is not None and (asset_id is not None or variants is not None):
+        return zb_error(
+            "Pass either descriptor or the older asset_id and variants, not both",
+            "INVALID_DESCRIPTOR",
+            prompt="Send the standard request: descriptor, material_mode and extra.",
+            **_failed("Pass either descriptor or the older asset_id and variants, not both"),
         )
-        descriptor.validate()
+    if descriptor is None:
+        if asset_id is None and variants is None:
+            return zb_error(
+                "descriptor is required",
+                "INVALID_DESCRIPTOR",
+                prompt="Provide descriptor with asset_id and at least one variant with a local_path.",
+                **_failed("descriptor is required"),
+            )
+        descriptor = {"asset_id": asset_id, "variants": variants or [], "unit_hint": unit_hint, "up_axis": up_axis}
+
+    try:
+        desc = AssetDescriptor.from_dict(descriptor)
+        desc.validate()
     except (AssetImportValidationError, KeyError, TypeError, ValueError) as exc:
         return zb_error(
             f"Invalid AssetDescriptor: {exc}",
             "INVALID_DESCRIPTOR",
             prompt="Provide asset_id and at least one variant with a local_path.",
+            **_failed(f"Invalid AssetDescriptor: {exc}"),
         )
 
-    variant = _pick_variant(list(descriptor.variants))
+    variant = _pick_variant(list(desc.variants))
     if variant is None:
         return zb_error(
             "No usable variant found in AssetDescriptor",
             "NO_VARIANT",
             prompt="Add at least one variant with a non-empty local_path.",
+            **_failed("No usable variant found in AssetDescriptor"),
         )
 
     if not _is_supported_variant(variant):
@@ -139,9 +189,11 @@ def import_to_scene(
             "Only OBJ files can be imported without opening an interactive ZBrush dialog.",
             "UNSUPPORTED_FORMAT",
             prompt="Convert the asset to OBJ, then call import_to_scene again.",
+            **_failed("Only OBJ files can be imported without opening an interactive ZBrush dialog."),
         )
 
-    warnings = []
+    asset_id = desc.asset_id
+    warnings = _unapplied_hints(placement, target_collection, skip_existing)
     payload = run_in_zbrush(
         lambda zbc: _import(zbc, variant.local_path),
         "import_to_scene",
@@ -169,6 +221,14 @@ def import_to_scene(
         )
 
     imported_nodes = payload.get("imported_nodes", [])
+    if not imported_nodes:
+        # ZBrush reported no subtool for the import: nothing landed in the scene.
+        return zb_error(
+            f"Import finished but ZBrush reported no subtool for {variant.local_path}",
+            "NOTHING_IMPORTED",
+            prompt="Use zbrush_scene__list_subtools to inspect the tool before retrying.",
+            **ImportToSceneResult(success=False, warnings=warnings, error_message="No subtool was imported").to_dict(),
+        )
     result = ImportToSceneResult(
         success=True,
         imported_nodes=imported_nodes,

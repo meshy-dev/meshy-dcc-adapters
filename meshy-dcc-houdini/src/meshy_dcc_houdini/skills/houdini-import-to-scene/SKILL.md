@@ -50,6 +50,14 @@ with imported node names and any non-fatal warnings.
 
 Load this skill after `asset-source` resolves the descriptor.
 
+The request fields are tool arguments: `descriptor`, `material_mode`,
+`placement`, `target_collection`, `skip_existing` and `extra`. A file that
+cooks to no geometry is a failed import (the container is removed), never an
+empty success. The import only adds a geo container and its reader node; the
+scene's frame rate, playbar range and units are never changed. Geometry is
+read at the current frame, so animation is not imported. Not verified on a
+real Houdini yet.
+
 ## Tools
 
 | Tool | Category | Description |

@@ -50,6 +50,7 @@ from meshy_dcc_maya import (
 )
 from meshy_dcc_maya.__version__ import __version__
 from meshy_dcc_maya._pyexec import auto_correct as _auto_correct_pyexec
+from meshy_dcc_maya._scene_import_capability import publish_scene_import
 from meshy_dcc_maya._version_check import run_version_self_check
 from meshy_dcc_maya.capability_manifest import (
     MayaCapabilityManifestBuilder,
@@ -774,6 +775,8 @@ class MayaMcpServer(DccServerBase):
 
         self._run_version_self_check()
         handle = super().start()
+        # Declare scene import as soon as the instance is registered, not on first use.
+        self._gateway_capabilities = publish_scene_import(handle, getattr(self, "_gateway_capabilities", None))
         attach_safe_stop(self)
         return handle
 

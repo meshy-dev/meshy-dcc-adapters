@@ -4,9 +4,11 @@ tools:
       Import an OBJ asset into ZBrush, adding a subtool when the active tool
       already contains editable geometry. Suppresses scripted action drawing
       and UI redraws during import.
-      Accepts an AssetDescriptor-shaped payload (asset_id + variants with
-      local_path/format fields). Returns an ImportToSceneResult with the
-      list of imported subtool names and any non-fatal warnings.
+      Takes a standard ImportToSceneRequest (descriptor, material_mode,
+      placement, target_collection, skip_existing, extra) and returns an
+      ImportToSceneResult with the imported subtool names and any non-fatal
+      warnings. The older flat payload (asset_id and variants at the top
+      level) is still accepted for one release.
     source_file: scripts/import_to_scene.py
     execution: sync
     affinity: main
@@ -17,11 +19,28 @@ tools:
       idempotent_hint: false
     input_schema:
       type: object
-      required: [asset_id, variants]
       properties:
+        descriptor:
+          type: object
+          additionalProperties: true
+          description: AssetDescriptor dict (from meshy_dcc_core.asset_import). Must contain asset_id and variants[].local_path.
+        placement:
+          type: object
+          additionalProperties: true
+          description: Not applied in ZBrush; reported as a warning.
+        target_collection:
+          type: string
+          description: Not applied in ZBrush; reported as a warning.
+        skip_existing:
+          type: boolean
+          description: Not applied in ZBrush; reported as a warning.
+        extra:
+          type: object
+          additionalProperties: true
+          description: Caller hints from the ImportToSceneRequest.
         asset_id:
           type: string
-          description: Stable identifier for the asset (e.g. "arch/desk").
+          description: Older flat payload. Stable identifier for the asset (e.g. "arch/desk").
         variants:
           type: array
           description: One or more file variants; each must have a local_path field.
@@ -47,6 +66,7 @@ tools:
           description: "Up-axis of the source asset: y or z."
         material_mode:
           type: string
+          enum: [as_authored, default_gray, skip]
           description: "Material import mode: as_authored, default_gray, or skip."
     next-tools:
       on-success:

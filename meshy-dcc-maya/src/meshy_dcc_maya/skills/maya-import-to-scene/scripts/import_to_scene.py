@@ -1,6 +1,12 @@
-"""Import an AssetDescriptor into the current Maya scene.
+"""Import an asset into the current Maya scene.
 
-Handles FBX, OBJ, USD (usda/usdc), Maya ASCII/Binary formats.
+Takes the standard ``ImportToSceneRequest`` (``descriptor`` from
+``meshy_dcc_core.asset_import``) and returns an ``ImportToSceneResult``. The
+older ``asset`` payload (``{path, format, ...}``) is still accepted for one
+release and keeps its own result fields.
+
+Handles FBX, OBJ, USD (usda/usdc), Maya ASCII/Binary formats. The scene's time
+unit and playback range are never changed by an import.
 Post-import operations:
   - Axis conversion   (y_to_z / z_to_y via cmds.xform)
   - Unit scale        (uniform cmds.xform scale)
@@ -15,9 +21,18 @@ from __future__ import annotations
 # Import built-in modules
 import logging
 import os
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 # Import third-party modules
+from meshy_dcc_core.asset_import import (
+    AssetDescriptor,
+    AssetFileVariant,
+    ImportToSceneResult,
+    ImportWarning,
+    ImportWarningCode,
+    MaterialMode,
+    PlacementHint,
+)
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
 
 logger = logging.getLogger(__name__)
@@ -381,18 +396,17 @@ def _apply_placement_hint(
             logger.warning("placement xform failed on %s: %s", node, exc)
 
 
-def _apply_target_collection(cmds: Any, top_nodes: List[str], target_collection: str) -> None:
-    """Add top-level transforms to an existing Maya set or group."""
+def _apply_target_collection(cmds: Any, top_nodes: List[str], target_collection: str) -> List[str]:
+    """Add top-level transforms to an existing Maya set or group; return their paths afterwards."""
     if not target_collection or not top_nodes:
-        return
+        return list(top_nodes)
     try:
         if cmds.objExists(target_collection):
             node_type = cmds.objectType(target_collection)
             if node_type == "objectSet":
                 cmds.sets(top_nodes, edit=True, addElement=target_collection)
             elif node_type == "transform":
-                for n in top_nodes:
-                    cmds.parent(n, target_collection)
+                return _reparent(cmds, top_nodes, target_collection)
             else:
                 logger.warning(
                     "target_collection '%s' has type '%s'; expected objectSet or transform",
@@ -403,6 +417,15 @@ def _apply_target_collection(cmds: Any, top_nodes: List[str], target_collection:
             logger.warning("target_collection '%s' does not exist in the scene", target_collection)
     except Exception as exc:  # noqa: BLE001
         logger.warning("target_collection failed: %s", exc)
+    return list(top_nodes)
+
+
+def _reparent(cmds: Any, nodes: List[str], parent: str) -> List[str]:
+    """Parent *nodes* under *parent* and return their new long paths."""
+    moved: List[str] = []
+    for node in nodes:
+        moved.extend(cmds.parent(node, parent) or [])
+    return list(cmds.ls(moved, long=True) or moved)
 
 
 # ---------------------------------------------------------------------------
@@ -410,7 +433,7 @@ def _apply_target_collection(cmds: Any, top_nodes: List[str], target_collection:
 # ---------------------------------------------------------------------------
 
 
-def import_to_scene(  # noqa: PLR0913
+def _import_asset(  # noqa: PLR0913
     asset: Dict[str, Any],
     namespace: Optional[str] = None,
     group_name: Optional[str] = None,
@@ -425,12 +448,12 @@ def import_to_scene(  # noqa: PLR0913
     source_up_axis: Optional[str] = None,
     require_semantics: bool = False,
 ) -> Dict[str, Any]:
-    """Import *asset* into the current Maya scene.
+    """Import *asset* (the older ``{path, format}`` payload) into the current Maya scene.
 
     Parameters
     ----------
     asset
-        AssetDescriptor dict from maya-asset-source.  Requires at minimum
+        Asset dict from maya-asset-source.  Requires at minimum
         ``path`` and ``format`` keys.
     namespace
         Optional namespace prefix to keep imported nodes separable.
@@ -532,6 +555,9 @@ def import_to_scene(  # noqa: PLR0913
             mel.eval("FBXImportMode -v add")
             mel.eval("FBXImportMergeAnimationLayers -v true")
             mel.eval("FBXImportGenerateLog -v false")
+            # Keep the scene's own frame rate and playback range.
+            mel.eval("FBXImportSetMayaFrameRate -v false")
+            mel.eval("FBXImportFillTimeline -v false")
 
         # ------------------------------------------------------------------
         # Resolve unit / up-axis semantics before touching the scene
@@ -586,16 +612,29 @@ def import_to_scene(  # noqa: PLR0913
             import_kwargs["namespace"] = namespace
             import_kwargs["mergeNamespacesOnClash"] = bool(merge_namespaces)
 
+        time_before = _scene_time_settings(cmds)
         try:
             cmds.file(normalized, **import_kwargs)
-        except RuntimeError as exc:
+        except Exception as exc:  # noqa: BLE001
+            _restore_scene_time_settings(cmds, time_before)
             return skill_exception(exc, message="cmds.file import raised", path=normalized, format=fmt)
+        time_warning = _restore_scene_time_settings(cmds, time_before)
+        if time_warning:
+            semantics["warnings"].append(time_warning)
 
         # ------------------------------------------------------------------
         # Compute new nodes
         # ------------------------------------------------------------------
         after = cmds.ls(long=True) or []
         new_long = _select_difference(before, after)
+        if not new_long:
+            # A finished import that adds nothing (empty or unreadable file) is not an import.
+            return skill_error(
+                "Import added nothing",
+                "{} imported no nodes into the scene".format(normalized),
+                path=normalized,
+                format=fmt,
+            )
         new_short = sorted({_short_name(n) for n in new_long})
         top_nodes = _top_level_transforms(new_long, cmds)
 
@@ -634,7 +673,8 @@ def import_to_scene(  # noqa: PLR0913
         # Target collection
         # ------------------------------------------------------------------
         if target_collection:
-            _apply_target_collection(cmds, top_nodes, target_collection)
+            top_nodes = _apply_target_collection(cmds, top_nodes, target_collection)
+            top_level_groups = top_nodes[:]
 
         # ------------------------------------------------------------------
         # Build result
@@ -684,6 +724,281 @@ def import_to_scene(  # noqa: PLR0913
         )
     except Exception as exc:  # noqa: BLE001
         return skill_exception(exc, message="Failed to import asset to scene")
+
+
+# ---------------------------------------------------------------------------
+# Scene time settings
+# ---------------------------------------------------------------------------
+
+#: ``currentUnit`` flags and ``playbackOptions`` flags an import must not change.
+_TIME_UNIT_FLAGS = ("time",)
+_PLAYBACK_FLAGS = ("minTime", "maxTime", "animationStartTime", "animationEndTime")
+
+
+def _scene_time_settings(cmds: Any) -> Dict[str, Any]:
+    settings: Dict[str, Any] = {}
+    for flag in _TIME_UNIT_FLAGS:
+        try:
+            settings[flag] = cmds.currentUnit(query=True, **{flag: True})
+        except Exception:  # noqa: BLE001
+            pass
+    for flag in _PLAYBACK_FLAGS:
+        try:
+            settings[flag] = cmds.playbackOptions(query=True, **{flag: True})
+        except Exception:  # noqa: BLE001
+            pass
+    return settings
+
+
+def _restore_scene_time_settings(cmds: Any, before: Dict[str, Any]) -> Optional[str]:
+    """Put back the time unit and playback range if the importer changed them."""
+    after = _scene_time_settings(cmds)
+    changed = [flag for flag, value in before.items() if after.get(flag) != value]
+    if not changed:
+        return None
+    for flag in changed:
+        try:
+            if flag in _TIME_UNIT_FLAGS:
+                cmds.currentUnit(**{flag: before[flag]})
+            else:
+                cmds.playbackOptions(**{flag: before[flag]})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not restore %s: %s", flag, exc)
+    return (
+        "The importer changed the scene frame rate or playback range ({}); the scene keeps its own.".format(
+            ", ".join("{} {} -> {}".format(flag, after.get(flag), before[flag]) for flag in changed)
+        )
+    )
+
+
+# ---------------------------------------------------------------------------
+# Standard ImportToSceneRequest
+# ---------------------------------------------------------------------------
+
+#: Standard material modes and the Maya mode each one maps to.
+_MATERIAL_MODES: Dict[str, str] = {
+    MaterialMode.AS_AUTHORED: "preserve",
+    MaterialMode.DEFAULT_GRAY: "assign_lambert",
+    MaterialMode.SKIP: "skip",
+    "preserve": "preserve",
+    "assign_lambert": "assign_lambert",
+}
+
+#: Descriptor unit hints, as ``source_unit`` values for formats without unit metadata.
+_UNIT_HINTS: Dict[str, str] = {"meter": "m", "centimeter": "cm", "inch": "in"}
+
+#: Host hints a caller may pass in ``extra``.
+_EXTRA_OPTIONS = (
+    "namespace",
+    "group_name",
+    "axis_conversion",
+    "unit_scale",
+    "merge_namespaces",
+    "source_unit",
+    "source_up_axis",
+    "require_semantics",
+)
+
+#: String attribute that records which asset a top-level node came from.
+_ASSET_ID_ATTR = "meshy_dcc_asset_id"
+
+
+def _failed(message: str) -> Dict[str, Any]:
+    """A failed ImportToSceneResult for an error envelope's context, so callers get error_message."""
+    return ImportToSceneResult(success=False, error_message=message).to_dict()
+
+
+def _variant_format(variant: AssetFileVariant) -> str:
+    fmt = (variant.format or "").lower()
+    if fmt in _FORMAT_TYPE:
+        return fmt
+    suffix = os.path.splitext(variant.local_path)[1].lower().lstrip(".")
+    return suffix if suffix in _FORMAT_TYPE else fmt
+
+
+def _pick_variant(descriptor: AssetDescriptor) -> AssetFileVariant:
+    supported = [v for v in descriptor.variants if _variant_format(v) in _FORMAT_TYPE]
+    for variant in supported:
+        if variant.preferred:
+            return variant
+    return (supported or list(descriptor.variants))[0]
+
+
+def _nodes_with_asset_id(cmds: Any, asset_id: str) -> List[str]:
+    try:
+        nodes = cmds.ls("*.{}".format(_ASSET_ID_ATTR), objectsOnly=True, long=True, recursive=True) or []
+    except Exception:  # noqa: BLE001
+        return []
+    found = []
+    for node in nodes:
+        try:
+            if cmds.getAttr("{}.{}".format(node, _ASSET_ID_ATTR)) == asset_id:
+                found.append(node)
+        except Exception:  # noqa: BLE001
+            continue
+    return found
+
+
+def _tag_nodes(cmds: Any, nodes: List[str], asset_id: str) -> None:
+    for node in nodes:
+        try:
+            if not cmds.attributeQuery(_ASSET_ID_ATTR, node=node, exists=True):
+                cmds.addAttr(node, longName=_ASSET_ID_ATTR, dataType="string")
+            cmds.setAttr("{}.{}".format(node, _ASSET_ID_ATTR), asset_id, type="string")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Could not tag %s with its asset id: %s", node, exc)
+
+
+def _apply_standard_placement(
+    cmds: Any, nodes: List[str], placement: PlacementHint
+) -> Tuple[List[str], List[ImportWarning]]:
+    """Place *nodes*; return their paths afterwards (parenting moves them) and any warnings."""
+    warnings: List[ImportWarning] = []
+    for node in nodes:
+        try:
+            if placement.translate:
+                cmds.xform(node, translation=list(placement.translate)[:3], worldSpace=True)
+            if placement.rotate:
+                cmds.xform(node, rotation=list(placement.rotate)[:3], worldSpace=True)
+            if placement.scale:
+                cmds.xform(node, scale=list(placement.scale)[:3])
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(
+                ImportWarning(code=ImportWarningCode.UNKNOWN, message="Could not place {}".format(node), detail=str(exc))
+            )
+    placed: List[str] = list(nodes)
+    if placement.parent_name:
+        if cmds.objExists(placement.parent_name):
+            placed = []
+            for node in nodes:
+                try:
+                    placed.extend(_reparent(cmds, [node], placement.parent_name))
+                except Exception as exc:  # noqa: BLE001
+                    placed.append(node)
+                    warnings.append(
+                        ImportWarning(
+                            code=ImportWarningCode.UNKNOWN,
+                            message="Could not parent {}".format(node),
+                            detail=str(exc),
+                        )
+                    )
+        else:
+            warnings.append(
+                ImportWarning(
+                    code=ImportWarningCode.UNKNOWN,
+                    message="Parent node '{}' not found".format(placement.parent_name),
+                )
+            )
+    return placed, warnings
+
+
+def _import_descriptor(  # noqa: PLR0913
+    descriptor: Dict[str, Any],
+    material_mode: Optional[str],
+    placement: Optional[Dict[str, Any]],
+    target_collection: Optional[str],
+    skip_existing: bool,
+    extra: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Import a standard ``ImportToSceneRequest`` and return an ``ImportToSceneResult``."""
+    try:
+        desc = AssetDescriptor.from_dict(descriptor)
+        desc.validate()
+        placement_hint = PlacementHint.from_dict(placement) if placement else None
+    except Exception as exc:  # noqa: BLE001
+        message = "Invalid AssetDescriptor: {}".format(exc)
+        return skill_error(message, "invalid_descriptor", **_failed(message))
+
+    mode = material_mode or MaterialMode.AS_AUTHORED
+    if mode not in _MATERIAL_MODES:
+        message = "Unsupported material_mode '{}'".format(mode)
+        return skill_error(message, "material_mode must be one of: as_authored, default_gray, skip", **_failed(message))
+
+    try:
+        import maya.cmds as cmds  # noqa: PLC0415
+    except ImportError:
+        return skill_error("Maya not available", "maya.cmds could not be imported", **_failed("Maya not available"))
+
+    if skip_existing:
+        existing = _nodes_with_asset_id(cmds, desc.asset_id)
+        if existing:
+            skipped = ImportToSceneResult(
+                success=True, imported_nodes=existing, extra={"asset_id": desc.asset_id, "skipped": True}
+            )
+            return skill_success("Asset '{}' already present in scene (skipped)".format(desc.asset_id), **skipped.to_dict())
+
+    variant = _pick_variant(desc)
+    fmt = _variant_format(variant)
+    options = {key: value for key, value in dict(extra or {}).items() if key in _EXTRA_OPTIONS}
+    if fmt in _FORMAT_WITHOUT_SEMANTICS:
+        # Only a format without unit / up-axis metadata takes the descriptor's hints.
+        if desc.unit_hint in _UNIT_HINTS:
+            options.setdefault("source_unit", _UNIT_HINTS[desc.unit_hint])
+        if "up_axis" in descriptor:
+            # from_dict fills in "y"; only a stated axis counts as declared.
+            options.setdefault("source_up_axis", desc.up_axis)
+
+    legacy = _import_asset(
+        {"id": desc.asset_id, "name": desc.asset_id, "path": variant.local_path, "format": fmt},
+        material_mode=_MATERIAL_MODES[mode],
+        target_collection=target_collection,
+        **options,
+    )
+    if not legacy.get("success"):
+        context = dict(legacy.get("context") or {})
+        context.update(_failed(str(legacy.get("message") or "Import failed")))
+        return dict(legacy, context=context)
+
+    context = dict(legacy.get("context") or {})
+    top_nodes = list(context.get("top_level_groups") or [])
+    warnings = [ImportWarning(code=ImportWarningCode.UNKNOWN, message=str(w)) for w in context.get("warnings") or []]
+    if placement_hint is not None:
+        top_nodes, placement_warnings = _apply_standard_placement(cmds, top_nodes, placement_hint)
+        warnings.extend(placement_warnings)
+    _tag_nodes(cmds, top_nodes, desc.asset_id)
+    nodes = top_nodes or list(context.get("imported_short_names") or [])
+
+    details = {
+        key: context.get(key)
+        for key in ("format", "axis_conversion", "unit_scale", "material_mode", "target_unit", "target_up_axis")
+    }
+    details["asset_id"] = desc.asset_id
+    result = ImportToSceneResult(success=True, imported_nodes=nodes, warnings=warnings, extra=details)
+    return skill_success(
+        "Imported '{}' ({} node(s))".format(desc.asset_id, len(nodes)),
+        **result.to_dict(),
+        prompt="Use maya_scene__get_scene_info to inspect the imported hierarchy.",
+    )
+
+
+def import_to_scene(  # noqa: PLR0913
+    descriptor: Optional[Dict[str, Any]] = None,
+    material_mode: Optional[str] = None,
+    placement: Optional[Dict[str, Any]] = None,
+    target_collection: Optional[str] = None,
+    skip_existing: bool = False,
+    extra: Optional[Dict[str, Any]] = None,
+    asset: Optional[Dict[str, Any]] = None,
+    **legacy_options: Any,
+) -> Dict[str, Any]:
+    """Import an asset into the current Maya scene.
+
+    Pass ``descriptor`` (the standard ``ImportToSceneRequest``) to get an
+    ``ImportToSceneResult`` back. Host hints such as ``namespace`` or
+    ``source_unit`` go in ``extra``. The older ``asset`` payload, with its
+    options as top-level arguments, still works for one release.
+    """
+    if descriptor is not None:
+        if asset is not None or legacy_options:
+            return skill_error(
+                "Mixed request shapes",
+                "Pass either descriptor (with host hints in extra) or the older asset payload, not both",
+            )
+        return _import_descriptor(descriptor, material_mode, placement, target_collection, skip_existing, extra)
+    if asset is None:
+        return skill_error("Missing descriptor", "descriptor (an AssetDescriptor) is required")
+    legacy_mode = _MATERIAL_MODES.get(material_mode or "preserve", material_mode)
+    return _import_asset(asset, material_mode=legacy_mode, target_collection=target_collection, **legacy_options)
 
 
 @skill_entry
