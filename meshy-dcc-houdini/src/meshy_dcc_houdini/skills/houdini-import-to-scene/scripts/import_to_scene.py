@@ -140,13 +140,21 @@ def _import_file_to_houdini(
     container_path = container.path()
 
     # Read the asset inside the container: the File SOP cannot parse glTF,
-    # Houdini reads it with its GLTF SOP.
-    if expanded.lower().endswith((".glb", ".gltf")):
-        reader = container.createNode("gltf")
-        reader.parm("filename").set(expanded)
-    else:
-        reader = container.createNode("file")
-        reader.parm("file").set(expanded)
+    # Houdini reads it with its GLTF SOP. Houdini 22 creates gltf::2.0, whose
+    # file parm is gltffile; the earlier GLTF SOP calls it filename.
+    try:
+        if expanded.lower().endswith((".glb", ".gltf")):
+            reader = container.createNode("gltf")
+            file_parm = reader.parm("gltffile") or reader.parm("filename")
+        else:
+            reader = container.createNode("file")
+            file_parm = reader.parm("file")
+        if file_parm is None:
+            raise RuntimeError(f"The {reader.type().name()} SOP has no file parameter to read {expanded}")
+        file_parm.set(expanded)
+    except Exception:
+        container.destroy()
+        raise
 
     # A file Houdini cannot read is a failed import, not an empty container.
     try:

@@ -9,7 +9,15 @@ from unittest.mock import MagicMock
 import jsonschema
 import pytest
 import yaml
-from test_import_to_scene import FakeHipFile, FakeHou, FakeNode, _load_script, write_glb, write_obj_with_mtl
+from test_import_to_scene import (
+    _NODE_PARMS,
+    FakeHipFile,
+    FakeHou,
+    FakeNode,
+    _load_script,
+    write_glb,
+    write_obj_with_mtl,
+)
 
 SKILL_DIR = Path(__file__).parent.parent / "src" / "meshy_dcc_houdini" / "skills" / "houdini-import-to-scene"
 
@@ -133,6 +141,60 @@ def test_each_declared_format_imports_through_a_locked_reader(
     # Hard-locked: the cooked geometry is saved with the scene and the file is never read again.
     assert reader.hard_locked is True
     assert result["context"]["imported_nodes"][:2] == ["/obj/Stone_Golem", reader.path()]
+
+
+def test_a_glb_is_read_through_the_gltf_sop_file_parm(script: ModuleType, hou: FakeHou, tmp_path: Path):
+    source = _glb(tmp_path)
+
+    result = script.import_to_scene(**_standard_request(source, "glb"))
+
+    assert result["success"] is True, result
+    # Houdini 22 creates gltf::2.0, whose file parm is gltffile; it has no filename parm.
+    assert hou.registry["/obj/Stone_Golem/gltf1"].parms["gltffile"].value == source
+
+
+def test_an_older_gltf_sop_is_read_through_filename(
+    script: ModuleType, hou: FakeHou, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setitem(_NODE_PARMS, "gltf", {"filename": ""})
+    source = _glb(tmp_path)
+
+    result = script.import_to_scene(**_standard_request(source, "glb"))
+
+    assert result["success"] is True, result
+    assert hou.registry["/obj/Stone_Golem/gltf1"].parms["filename"].value == source
+
+
+def test_a_reader_without_a_file_parm_fails_and_leaves_no_container(
+    script: ModuleType, hou: FakeHou, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setitem(_NODE_PARMS, "gltf", {})
+
+    result = script.import_to_scene(**_standard_request(_glb(tmp_path), "glb"))
+
+    assert result["success"] is False
+    assert "/obj/Stone_Golem" not in hou.registry
+    assert result["context"]["imported_nodes"] == []
+    assert "file parameter" in result["context"]["error_message"]
+
+
+def test_a_reader_that_cannot_be_created_fails_and_leaves_no_container(
+    script: ModuleType, hou: FakeHou, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    create = FakeNode.createNode
+
+    def _no_gltf_sop(self: FakeNode, node_type: str, node_name=None) -> FakeNode:
+        if node_type == "gltf":
+            raise RuntimeError("Invalid node type name")
+        return create(self, node_type, node_name)
+
+    monkeypatch.setattr(FakeNode, "createNode", _no_gltf_sop)
+
+    result = script.import_to_scene(**_standard_request(_glb(tmp_path), "glb"))
+
+    assert result["success"] is False
+    assert "/obj/Stone_Golem" not in hou.registry
+    assert "Invalid node type name" in result["context"]["error_message"]
 
 
 def test_a_reader_that_returns_no_geometry_is_a_failure(

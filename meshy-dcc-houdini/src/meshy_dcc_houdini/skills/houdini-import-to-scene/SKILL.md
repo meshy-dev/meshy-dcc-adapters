@@ -56,7 +56,8 @@ cooks to no geometry, or whose reader reports errors, is a failed import (the
 container is removed), never an empty success. The import only adds a geo
 container and its reader node; the scene's frame rate, playbar range and units
 are never changed. Geometry is read at the current frame, so animation is not
-imported. Not verified on a real Houdini yet.
+imported. Checked on Houdini 22.0 on Windows; earlier versions are not
+verified on a real Houdini.
 
 The scene does not depend on the imported file afterwards, so the caller may
 delete it: the reader SOP is hard-locked, which saves its cooked geometry in

@@ -1,6 +1,6 @@
 tools:
   - name: import_to_scene
-    description: "Import an asset described by an AssetDescriptor into a Houdini geo container. Not verified on a real Houdini yet."
+    description: "Import an asset described by an AssetDescriptor into a Houdini geo container. Checked on Houdini 22.0 on Windows."
     source_file: scripts/import_to_scene.py
     execution: sync
     affinity: main
@@ -42,7 +42,7 @@ tools:
           description: >-
             Caller hints from the ImportToSceneRequest (for example animation).
             The scene's frame rate, playbar range and units are never changed
-            (read from the source; not verified on a real Houdini yet).
+            (checked on Houdini 22.0 on Windows).
     output_schema:
       type: object
       additionalProperties: true

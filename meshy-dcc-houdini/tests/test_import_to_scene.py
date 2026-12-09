@@ -82,7 +82,8 @@ _NODE_PARM_TUPLES = {"principledshader::2.0": {"basecolor": 3}, "principledshade
 _NODE_PARMS = {
     "geo": {"scale": 1.0, "shop_materialpath": ""},
     "file": {"file": ""},
-    "gltf": {"filename": ""},
+    # Houdini 22 creates gltf::2.0 for "gltf"; its file parm is gltffile.
+    "gltf": {"gltffile": ""},
     "principledshader::2.0": {
         "metallic": 0.0,
         "rough": 1.0,
@@ -715,7 +716,7 @@ class TestMaterialModeIsNotSilent:
         assert _extra(result)["materials_imported"] == 1
         assert _warnings(result) == []
         # The File SOP cannot parse glTF (Houdini 21: "Expected array object"); the GLTF SOP reads it.
-        assert hou.registry["/obj/showcase_gltf/gltf1"].parms["filename"].value == str(carrier)
+        assert hou.registry["/obj/showcase_gltf/gltf1"].parms["gltffile"].value == str(carrier)
 
     def test_missing_base_color_parm_warns_instead_of_reporting_success(
         self, script: ModuleType, hou: FakeHou, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
