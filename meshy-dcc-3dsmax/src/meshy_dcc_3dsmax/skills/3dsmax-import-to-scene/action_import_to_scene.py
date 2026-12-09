@@ -132,7 +132,7 @@ def main(
     if not any(getattr(node, "name", "") for node in imported_nodes):
         # A finished importer that adds nothing (empty or unreadable file) is not an import.
         message = "Import finished but added no nodes from {}".format(variant.local_path)
-        fbx_mode = str(request_obj.extra.get("fbx_mode", request_obj.extra.get("mode", "merge")))
+        fbx_mode = _fbx_mode(request_obj)
         if format_name == "fbx" and fbx_mode in ("merge", "exmerge"):
             message += (
                 "; in '{}' mode the FBX importer updates nodes with the same names already in the scene "
@@ -224,10 +224,9 @@ def _dispatch_import(
     if format_name == "fbx":
         units = _fbx_units(request.descriptor)
         up_axis = _fbx_up_axis(request.descriptor)
-        mode = request.extra.get("fbx_mode", request.extra.get("mode", "merge"))
         return module.main(
             file_path=str(variant.local_path),
-            mode=str(mode),
+            mode=_fbx_mode(request),
             units=units,
             up_axis=up_axis,
             include_animation=_include_animation(request),
@@ -603,6 +602,17 @@ def _best_effort(message: str, code: str, step: Callable[..., List[ImportWarning
         return list(step(*args))
     except Exception as exc:  # noqa: BLE001 - the nodes are already in the scene
         return [ImportWarning(code=code, message=message, detail="{}: {}".format(type(exc).__name__, exc))]
+
+
+def _fbx_mode(request: ImportToSceneRequest) -> str:
+    """``create`` unless the caller asks for another FBX import mode.
+
+    In 3ds Max 2027 ``merge`` and ``exmerge`` add nothing when the file's node
+    names are already in the scene, so a second import of the same asset, or of
+    another asset with the same node names, would fail. ``create`` adds new
+    nodes and leaves the existing ones alone.
+    """
+    return str(request.extra.get("fbx_mode", request.extra.get("mode", "create")))
 
 
 def _timeline_mode(request: ImportToSceneRequest) -> str:

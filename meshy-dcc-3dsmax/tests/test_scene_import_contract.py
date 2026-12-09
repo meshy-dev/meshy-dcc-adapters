@@ -463,13 +463,37 @@ def test_an_error_after_the_import_is_a_warning_and_the_nodes_stay_tagged(tmp_pa
     assert "out of memory" in warning["detail"]
 
 
+def test_an_fbx_is_added_as_new_nodes_by_default(tmp_path, runtime_factory):
+    # In 3ds Max 2027 only #create adds a file whose node names are already in
+    # the scene; #merge and #exmerge add nothing and leave those nodes as they are.
+    runtime = runtime_factory([_Node("Golem", 7)])
+
+    result = _executor.run_skill_script(SCRIPT, _standard_request(_model(tmp_path, ".fbx"), "fbx"))
+
+    assert result["success"] is True, result
+    assert runtime.fbx_params["Mode"] == "#create"
+
+
 def test_an_fbx_merged_into_nodes_already_there_says_why_nothing_was_added(tmp_path, runtime_factory):
+    runtime = runtime_factory([])
+    request = _standard_request(_model(tmp_path, ".fbx"), "fbx")
+    request["extra"]["fbx_mode"] = "merge"
+
+    result = _executor.run_skill_script(SCRIPT, request)
+
+    assert result["success"] is False
+    assert runtime.fbx_params["Mode"] == "#merge"
+    assert "updates nodes with the same names" in result["data"]["error_message"]
+
+
+def test_an_fbx_that_adds_nothing_in_create_mode_fails_without_blaming_merge(tmp_path, runtime_factory):
     runtime_factory([])
 
     result = _executor.run_skill_script(SCRIPT, _standard_request(_model(tmp_path, ".fbx"), "fbx"))
 
     assert result["success"] is False
-    assert "updates nodes with the same names" in result["data"]["error_message"]
+    assert "added no nodes" in result["data"]["error_message"]
+    assert "merge" not in result["data"]["error_message"]
 
 
 def test_a_null_material_mode_is_as_authored(tmp_path, runtime_factory):

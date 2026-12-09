@@ -58,9 +58,11 @@ failure. The scene's frame rate and animation range stay as they are: FBX is
 imported with `timeline_mode` `off`, and anything the importer still changes
 is put back with a warning. Pass `extra.timeline_mode` (`source` or `union`)
 to adopt the FBX file's timeline instead; any other value is refused. An FBX
-imported in the default `merge` mode updates nodes with the same names already
-in the scene instead of adding them, so importing the same file twice adds
-nothing and fails; `skip_existing` finds the earlier import.
+is imported in `create` mode by default: its nodes are added even when nodes
+with the same names are already in the scene, and those stay as they are. Use
+`skip_existing` to reuse an earlier import of the same asset instead. In the
+`merge` and `exmerge` modes (`extra.fbx_mode`) the importer updates nodes with
+the same names instead of adding them, so such an import adds nothing and fails.
 `extra.animation: false` imports an FBX without its animation. Imported nodes
 carry the `meshy_dcc_asset_id` user property, which `skip_existing` looks for;
 it is set before the texture steps below, and an error in those steps is
