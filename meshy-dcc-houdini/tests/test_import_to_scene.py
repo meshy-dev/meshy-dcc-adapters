@@ -78,7 +78,9 @@ class FakeScalarParmTuple:
 
 
 # parm tuples / scalar parms exposed per node type, mirroring real Houdini.
-_NODE_PARM_TUPLES = {"principledshader::2.0": {"basecolor": 3}, "principledshader": {"basecolor": 3}}
+# emitcolor starts black here so a test catches an import that leans on Houdini's
+# default for it (white on a fresh Houdini 22 node, but a user can change it).
+_NODE_PARM_TUPLES = {"principledshader::2.0": {"basecolor": 3, "emitcolor": 3}, "principledshader": {"basecolor": 3}}
 _NODE_PARMS = {
     "geo": {"scale": 1.0, "shop_materialpath": ""},
     "file": {"file": ""},
@@ -88,17 +90,23 @@ _NODE_PARMS = {
         "metallic": 0.0,
         "rough": 1.0,
         "opacity": 1.0,
-        "emitcolor": 0.0,
         "basecolor_texture": "",
         "basecolor_useTexture": 0,
         # Texture parms of the other channels, as SideFX documents them.
         "metallic_texture": "",
         "metallic_useTexture": 0,
+        # Which component a scalar map reads: 0 luminance, 1 red, 2 green, 3 blue.
+        "metallic_monoChannel": 0,
         "rough_texture": "",
         "rough_useTexture": 0,
+        "rough_monoChannel": 0,
         "baseBumpAndNormal_enable": 0,
         "baseBumpAndNormal_type": "bump",
         "baseNormal_texture": "",
+        "baseBump_bumpTexture": "",
+        "occlusion_texture": "",
+        "occlusion_useTexture": 0,
+        "occlusion_textureColorSpace": "auto",
         "emitcolor_texture": "",
         "emitcolor_useTexture": 0,
         "emitint": 0.0,

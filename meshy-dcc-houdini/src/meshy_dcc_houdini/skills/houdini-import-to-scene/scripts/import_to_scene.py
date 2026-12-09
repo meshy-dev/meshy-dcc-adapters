@@ -23,7 +23,6 @@ import shutil
 from typing import Any, Callable, Mapping, Optional
 
 from _asset_material_import import (
-    CHANNEL_TEXTURE_PARMS,
     build_materials,
     decode_materials_report,
     detect_material_format,
@@ -211,36 +210,72 @@ def _texture_dir(hou: Any, folder: str) -> str:
     return os.path.join(base, folder)
 
 
-def _copy_out(source: str, target_dir: str) -> str:
-    """Copy *source* into *target_dir*, reusing an identical copy, and return the copy's path."""
+def _copy_out(source: Any, target_dir: str) -> str:
+    """Copy *source* into *target_dir*, reusing an identical copy, and return the copy's path.
+
+    *source* is a file path, or an image embedded in the carrier (``name`` and
+    ``read()``), which is written out under its name.
+    """
     os.makedirs(target_dir, exist_ok=True)
-    stem, suffix = os.path.splitext(os.path.basename(source))
+    if isinstance(source, str):
+        name = os.path.basename(source)
+
+        def same(target: str) -> bool:
+            return filecmp.cmp(source, target, shallow=False)
+
+        def write(target: str) -> None:
+            shutil.copy2(source, target)
+
+    else:
+        name, data = source.name, source.read()
+
+        def same(target: str) -> bool:
+            with open(target, "rb") as handle:
+                return handle.read() == data
+
+        def write(target: str) -> None:
+            with open(target, "wb") as handle:
+                handle.write(data)
+
+    stem, suffix = os.path.splitext(name)
     target = os.path.join(target_dir, stem + suffix)
     index = 1
     while os.path.exists(target):
-        if filecmp.cmp(source, target, shallow=False):
+        if same(target):
             return target
         target = os.path.join(target_dir, f"{stem}_{index}{suffix}")
         index += 1
-    shutil.copy2(source, target)
+    write(target)
     return target
 
 
 def _persist_textures(specs: list, target_dir: Callable[[], str]) -> None:
-    """Point each spec's texture at a copy outside the source folder.
+    """Point each spec's textures at copies outside the source folder.
 
     A texture that cannot be copied is reported through the spec's texture
-    issue, so the import warns instead of binding a path that will vanish.
+    issues, so the import warns instead of binding a path that will vanish.
     """
     for spec in specs:
         texture = spec.get("base_color_texture")
-        if not texture or spec.get("base_color_texture_issue"):
-            continue
-        try:
-            spec["base_color_texture"] = _copy_out(texture, target_dir())
-        except Exception as exc:  # noqa: BLE001 - reported as an unapplied texture
-            spec["base_color_texture"] = None
-            spec["base_color_texture_issue"] = f"could not be copied out of the import folder: {exc}"
+        if texture and not spec.get("base_color_texture_issue"):
+            try:
+                spec["base_color_texture"] = _copy_out(texture, target_dir())
+            except Exception as exc:  # noqa: BLE001 - reported as an unapplied texture
+                spec["base_color_texture"] = None
+                spec["base_color_texture_issue"] = f"could not be copied out of the import folder: {exc}"
+        kept = {}
+        issues = spec.setdefault("channel_texture_issues", {})
+        for channel, texture in (spec.get("channel_textures") or {}).items():
+            try:
+                kept[channel] = _copy_out(texture, target_dir())
+            except Exception as exc:  # noqa: BLE001 - reported as an unapplied texture
+                issues[channel] = f"could not be copied out of the import folder: {exc}"
+        spec["channel_textures"] = kept
+
+
+# The channels of ``descriptor.extra.textures`` that become shader textures,
+# besides ``base_color``.
+_DESCRIPTOR_CHANNELS = ("metallic", "roughness", "normal", "emission", "height")
 
 
 def _channel_textures(desc: AssetDescriptor) -> dict:
@@ -261,7 +296,7 @@ def _texture_material(
     carrier's own materials; the returned warnings say why.
     """
     warnings: list = []
-    unused = sorted(set(textures) - set(CHANNEL_TEXTURE_PARMS) - {"base_color", "metallic_roughness"})
+    unused = sorted(set(textures) - set(_DESCRIPTOR_CHANNELS) - {"base_color", "metallic_roughness"})
     if "metallic_roughness" in textures and not {"metallic", "roughness"} <= set(textures):
         unused.append("metallic_roughness (the principled shader needs separate metallic and roughness maps)")
     if unused:
@@ -274,7 +309,7 @@ def _texture_material(
     copies: dict = {}
     missing = []
     for channel, path in textures.items():
-        if channel not in CHANNEL_TEXTURE_PARMS and channel != "base_color":
+        if channel not in _DESCRIPTOR_CHANNELS and channel != "base_color":
             continue
         try:
             copies[channel] = _copy_out(path, texture_dir())

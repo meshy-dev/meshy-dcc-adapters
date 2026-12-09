@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import struct
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import Optional
 from unittest.mock import MagicMock
 
 import jsonschema
@@ -128,10 +131,11 @@ def _source_folder(tmp_path: Path, fmt: str) -> Path:
     return source
 
 
-@pytest.mark.parametrize("fmt, reader_type", [("glb", "gltf"), ("fbx", "file"), ("obj", "file")])
-def test_each_declared_format_imports_through_a_locked_reader(
+@pytest.mark.parametrize("fmt, reader_type", [("glb", "gltf"), ("obj", "file"), ("fbx", "file")])
+def test_each_format_imports_through_a_locked_reader(
     script: ModuleType, hou: FakeHou, tmp_path: Path, fmt: str, reader_type: str
 ):
+    # FBX is not declared, but a direct call still imports it.
     source = _source_folder(tmp_path, fmt)
 
     result = script.import_to_scene(**_standard_request(str(source), fmt))
@@ -422,6 +426,312 @@ def test_channel_textures_are_not_used_when_materials_are_not_wanted(
     assert not (tmp_path / "houdini_home" / "meshy_dcc").exists()
 
 
+def test_an_emission_texture_makes_the_shader_emit_white_times_the_texture(
+    script: ModuleType, hou: FakeHou, tmp_path: Path
+):
+    source = _source_folder(tmp_path, "glb")
+    request = _standard_request(str(source), "glb")
+    request["descriptor"]["extra"]["textures"] = _channel_textures(source.parent, "base_color", "emission")
+
+    result = script.import_to_scene(**request)
+
+    assert result["success"] is True, result
+    shader = hou.registry["/mat/Stone_Golem_textures"]
+    # The shader multiplies the texture by emitcolor, so it is set rather than left to the node default.
+    assert shader.parmTuple("emitcolor").eval() == [1.0, 1.0, 1.0]
+    assert shader.parm("emitint").eval() == 1.0
+    assert shader.parm("emitcolor_useTexture").eval() == 1
+
+
+# ── textures inside a glb ──────────────────────────────────────────────────
+
+
+def _textured_glb(path: Path, material: dict, images: list, textures: Optional[list] = None) -> Path:
+    """A GLB with one *material* whose *images* (``(mime, bytes)`` or ``(mime, bytes, name)``) sit in its binary chunk.
+
+    Texture *i* reads image *i* unless *textures* says otherwise.
+    """
+    blob = b""
+    views, image_defs = [], []
+    for index, image in enumerate(images):
+        mime, data = image[0], image[1]
+        views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(data)})
+        image_defs.append({"bufferView": index, "mimeType": mime, **({"name": image[2]} if len(image) > 2 else {})})
+        blob += data + b"\0" * (-len(data) % 4)
+    document = {
+        "asset": {"version": "2.0"},
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+        "materials": [material],
+        "images": image_defs,
+        "textures": textures if textures is not None else [{"source": i} for i in range(len(images))],
+        "bufferViews": views,
+        "buffers": [{"byteLength": len(blob)}],
+    }
+    payload = json.dumps(document).encode("utf-8")
+    payload += b" " * (-len(payload) % 4)
+    chunks = struct.pack("<II", len(payload), 0x4E4F534A) + payload + struct.pack("<II", len(blob), 0x004E4942) + blob
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(struct.pack("<III", 0x46546C67, 2, 12 + len(chunks)) + chunks)
+    return path
+
+
+# Laid out like DamagedHelmet: base colour, packed metallic-roughness, normal, occlusion and emissive images.
+_HELMET = {
+    "name": "helmet",
+    "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicRoughnessTexture": {"index": 1}},
+    "normalTexture": {"index": 2},
+    "occlusionTexture": {"index": 3},
+    "emissiveTexture": {"index": 4},
+    "emissiveFactor": [1.0, 1.0, 1.0],
+}
+_HELMET_IMAGES = [
+    ("image/jpeg", b"albedo pixels", "albedo"),
+    ("image/png", b"metal-rough pixels"),
+    ("image/png", b"normal pixels"),
+    ("image/jpeg", b"occlusion pixels"),
+    ("image/jpeg", b"emissive pixels"),
+]
+
+
+def _helmet(tmp_path: Path, material: Optional[dict] = None, images: Optional[list] = None, **kwargs) -> Path:
+    return _textured_glb(tmp_path / "download" / "golem.glb", material or _HELMET, images or _HELMET_IMAGES, **kwargs)
+
+
+def test_a_glbs_own_textures_are_kept_beside_the_scene_and_bound(script: ModuleType, hou: FakeHou, tmp_path: Path):
+    import shutil
+
+    source = _helmet(tmp_path)
+
+    result = script.import_to_scene(**_standard_request(str(source), "glb"))
+    shutil.rmtree(source.parent)
+
+    assert result["success"] is True, result
+    assert result["context"]["warnings"] == []
+    assert result["context"]["extra"]["status"] == "as_authored"
+    shader = hou.registry["/mat/Stone_Golem_helmet"]
+    kept = tmp_path / "houdini_home" / "meshy_dcc" / "tex" / "Stone_Golem"
+    for parm, name, data in (
+        ("basecolor_texture", "albedo.jpg", b"albedo pixels"),
+        ("metallic_texture", "golem_image1.png", b"metal-rough pixels"),
+        ("rough_texture", "golem_image1.png", b"metal-rough pixels"),
+        ("baseNormal_texture", "golem_image2.png", b"normal pixels"),
+        ("occlusion_texture", "golem_image3.jpg", b"occlusion pixels"),
+        ("emitcolor_texture", "golem_image4.jpg", b"emissive pixels"),
+    ):
+        assert Path(shader.parm(parm).eval()) == kept / name, parm
+        assert (kept / name).read_bytes() == data
+    for parm in ("basecolor_useTexture", "metallic_useTexture", "rough_useTexture", "occlusion_useTexture"):
+        assert shader.parm(parm).eval() == 1, parm
+    # glTF packs metallic in blue and roughness in green, and leaves both factors at 1 here.
+    assert shader.parm("metallic_monoChannel").eval() == 3
+    assert shader.parm("rough_monoChannel").eval() == 2
+    assert shader.parm("metallic").eval() == 1.0
+    assert shader.parm("rough").eval() == 1.0
+    assert shader.parm("baseBumpAndNormal_enable").eval() == 1
+    assert shader.parm("baseBumpAndNormal_type").eval() == "normal"
+    # glTF occlusion is linear data.
+    assert shader.parm("occlusion_textureColorSpace").eval() == "linear"
+    assert shader.parm("emitcolor_useTexture").eval() == 1
+    assert shader.parm("emitint").eval() == 1.0
+    assert shader.parmTuple("emitcolor").eval() == [1.0, 1.0, 1.0]
+    assert hou.registry["/obj/Stone_Golem"].parm("shop_materialpath").eval() == "/mat/Stone_Golem_helmet"
+
+
+def test_a_saved_scene_keeps_a_glbs_textures_beside_the_hip_file(script: ModuleType, hou: FakeHou, tmp_path: Path):
+    hou.hipFile = FakeHipFile(tmp_path / "shot" / "scene.hip")
+
+    result = script.import_to_scene(**_standard_request(str(_helmet(tmp_path)), "glb"))
+
+    assert result["success"] is True, result
+    bound = Path(hou.registry["/mat/Stone_Golem_helmet"].parm("basecolor_texture").eval())
+    assert bound == tmp_path / "shot" / "tex" / "Stone_Golem" / "albedo.jpg"
+
+
+def test_a_glb_emission_texture_is_scaled_by_its_emissive_factor(script: ModuleType, hou: FakeHou, tmp_path: Path):
+    material = dict(_HELMET, emissiveFactor=[0.5, 0.25, 1.0])
+
+    script.import_to_scene(**_standard_request(str(_helmet(tmp_path, material)), "glb"))
+
+    assert hou.registry["/mat/Stone_Golem_helmet"].parmTuple("emitcolor").eval() == [0.5, 0.25, 1.0]
+
+
+def test_a_glb_emission_texture_with_a_black_factor_is_not_part_of_the_look(
+    script: ModuleType, hou: FakeHou, tmp_path: Path
+):
+    material = {key: value for key, value in _HELMET.items() if key != "emissiveFactor"}
+
+    result = script.import_to_scene(**_standard_request(str(_helmet(tmp_path, material)), "glb"))
+
+    # glTF multiplies the emissive texture by emissiveFactor, which is black when absent.
+    assert result["context"]["warnings"] == []
+    assert hou.registry["/mat/Stone_Golem_helmet"].parm("emitcolor_useTexture").eval() == 0
+
+
+def test_a_glb_with_channel_textures_uses_only_them(script: ModuleType, hou: FakeHou, tmp_path: Path):
+    source = _helmet(tmp_path)
+    request = _standard_request(str(source), "glb")
+    request["descriptor"]["extra"]["textures"] = _channel_textures(source.parent, "base_color")
+
+    result = script.import_to_scene(**request)
+
+    assert result["success"] is True, result
+    assert "/mat/Stone_Golem_helmet" not in hou.registry
+    kept = tmp_path / "houdini_home" / "meshy_dcc" / "tex" / "Stone_Golem"
+    assert sorted(path.name for path in kept.iterdir()) == ["golem_base_color.png"]
+
+
+@pytest.mark.parametrize(
+    "images, textures, reason",
+    [
+        ([("image/ktx2", b"basis")], None, "not PNG or JPEG"),
+        ([("image/png", b"png")], [{"extensions": {"KHR_texture_basisu": {"source": 0}}}], "no PNG or JPEG image"),
+        ([("image/png", b"png")], [{"source": 7}], "no PNG or JPEG image"),
+    ],
+)
+def test_a_glb_texture_that_cannot_be_read_is_reported_not_passed_off_as_authored(
+    script: ModuleType, hou: FakeHou, tmp_path: Path, images: list, textures: Optional[list], reason: str
+):
+    material = {"name": "helmet", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}
+
+    result = script.import_to_scene(
+        **_standard_request(str(_helmet(tmp_path, material, images, textures=textures)), "glb")
+    )
+
+    assert result["success"] is True, result
+    extra = result["context"]["extra"]
+    assert extra["status"] == "partial"
+    (missing,) = extra["unapplied_required"]
+    assert "base_color_texture" in missing and reason in missing
+    assert [w["code"] for w in result["context"]["warnings"]] == ["material_fallback"]
+    assert hou.registry["/mat/Stone_Golem_helmet"].parm("basecolor_useTexture").eval() == 0
+
+
+def test_a_glb_texture_on_a_second_uv_set_is_reported(script: ModuleType, hou: FakeHou, tmp_path: Path):
+    material = dict(_HELMET, normalTexture={"index": 2, "texCoord": 1})
+
+    result = script.import_to_scene(**_standard_request(str(_helmet(tmp_path, material)), "glb"))
+
+    (missing,) = result["context"]["extra"]["unapplied_required"]
+    assert "normal_texture" in missing and "texture coordinate set 1" in missing
+    assert [w["code"] for w in result["context"]["warnings"]] == ["material_fallback"]
+
+
+def test_occlusion_packed_into_the_metallic_roughness_image_is_reported(
+    script: ModuleType, hou: FakeHou, tmp_path: Path
+):
+    material = dict(_HELMET, occlusionTexture={"index": 1})
+
+    result = script.import_to_scene(**_standard_request(str(_helmet(tmp_path, material)), "glb"))
+
+    (missing,) = result["context"]["extra"]["unapplied_required"]
+    assert "occlusion_texture" in missing
+    assert [w["code"] for w in result["context"]["warnings"]] == ["material_fallback"]
+    shader = hou.registry["/mat/Stone_Golem_helmet"]
+    assert shader.parm("occlusion_useTexture").eval() == 0
+    assert shader.parm("metallic_useTexture").eval() == 1
+
+
+def test_a_glb_texture_that_cannot_be_kept_is_reported_not_bound(
+    script: ModuleType, hou: FakeHou, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(FakeHou, "homeHoudiniDirectory", lambda self: (_ for _ in ()).throw(OSError("read-only")))
+
+    result = script.import_to_scene(**_standard_request(str(_helmet(tmp_path)), "glb"))
+
+    assert result["success"] is True, result
+    assert result["context"]["extra"]["status"] == "partial"
+    assert len(result["context"]["extra"]["unapplied_required"]) == 6
+    assert all("could not be copied" in item for item in result["context"]["extra"]["unapplied_required"])
+    assert [w["code"] for w in result["context"]["warnings"]] == ["material_fallback"]
+    assert hou.registry["/mat/Stone_Golem_helmet"].parm("basecolor_texture").eval() == ""
+
+
+# ── OBJ texture maps beyond map_Kd ─────────────────────────────────────────
+
+
+def _obj_with_maps(tmp_path: Path, *lines: str, files: tuple = ()) -> Path:
+    source = write_obj_with_mtl(tmp_path / "download" / "golem.obj")
+    for name in files:
+        (source.parent / name).write_bytes(name.encode())
+    with (source.parent / "asset.mtl").open("a", encoding="utf-8") as handle:
+        handle.write("".join(line + "\n" for line in lines))
+    return source
+
+
+def test_obj_emission_and_normal_maps_are_bound_and_kept(script: ModuleType, hou: FakeHou, tmp_path: Path):
+    import shutil
+
+    source = _obj_with_maps(tmp_path, "map_Ke glow.png", "norm -bm 1.0 nrm.png", files=("glow.png", "nrm.png"))
+
+    result = script.import_to_scene(**_standard_request(str(source), "obj"))
+    shutil.rmtree(source.parent)
+
+    assert result["success"] is True, result
+    assert result["context"]["warnings"] == []
+    assert result["context"]["extra"]["status"] == "as_authored"
+    shader = hou.registry["/mat/Stone_Golem_brushed_metal"]
+    kept = tmp_path / "houdini_home" / "meshy_dcc" / "tex" / "Stone_Golem"
+    assert Path(shader.parm("emitcolor_texture").eval()) == kept / "glow.png"
+    assert (kept / "glow.png").read_bytes() == b"glow.png"
+    assert shader.parm("emitcolor_useTexture").eval() == 1
+    assert shader.parm("emitint").eval() == 1.0
+    assert shader.parmTuple("emitcolor").eval() == [1.0, 1.0, 1.0]
+    assert Path(shader.parm("baseNormal_texture").eval()) == kept / "nrm.png"
+    assert shader.parm("baseBumpAndNormal_enable").eval() == 1
+    assert shader.parm("baseBumpAndNormal_type").eval() == "normal"
+
+
+@pytest.mark.parametrize("statement", ["map_Bump -bm 0.5 height.png", "bump height.png"])
+def test_obj_bump_map_is_bound_as_bump(script: ModuleType, hou: FakeHou, tmp_path: Path, statement: str):
+    source = _obj_with_maps(tmp_path, statement, files=("height.png",))
+
+    result = script.import_to_scene(**_standard_request(str(source), "obj"))
+
+    assert result["context"]["warnings"] == []
+    shader = hou.registry["/mat/Stone_Golem_brushed_metal"]
+    kept = tmp_path / "houdini_home" / "meshy_dcc" / "tex" / "Stone_Golem"
+    assert Path(shader.parm("baseBump_bumpTexture").eval()) == kept / "height.png"
+    assert shader.parm("baseBumpAndNormal_enable").eval() == 1
+    assert shader.parm("baseBumpAndNormal_type").eval() == "bump"
+
+
+def test_obj_with_both_normal_and_bump_maps_uses_the_normal_map_and_reports_the_bump(
+    script: ModuleType, hou: FakeHou, tmp_path: Path
+):
+    source = _obj_with_maps(tmp_path, "norm nrm.png", "map_Bump height.png", files=("nrm.png", "height.png"))
+
+    result = script.import_to_scene(**_standard_request(str(source), "obj"))
+
+    shader = hou.registry["/mat/Stone_Golem_brushed_metal"]
+    assert shader.parm("baseBumpAndNormal_type").eval() == "normal"
+    assert shader.parm("baseBump_bumpTexture").eval() == ""
+    (missing,) = result["context"]["extra"]["unapplied_required"]
+    assert "bump_texture" in missing
+    assert [w["code"] for w in result["context"]["warnings"]] == ["material_fallback"]
+
+
+@pytest.mark.parametrize(
+    "statement, reason",
+    [
+        ("map_Ke missing.png", "local file"),
+        ("map_Ke -s 2 2 2 glow.png", "options"),
+        ("norm -mm 0 1 nrm.png", "options"),
+    ],
+)
+def test_an_obj_map_that_cannot_be_used_is_reported(
+    script: ModuleType, hou: FakeHou, tmp_path: Path, statement: str, reason: str
+):
+    source = _obj_with_maps(tmp_path, statement, files=("glow.png", "nrm.png"))
+
+    result = script.import_to_scene(**_standard_request(str(source), "obj"))
+
+    assert result["success"] is True, result
+    assert result["context"]["extra"]["status"] == "partial"
+    (missing,) = result["context"]["extra"]["unapplied_required"]
+    assert reason in missing
+    assert [w["code"] for w in result["context"]["warnings"]] == ["material_fallback"]
+
+
 def test_an_invalid_placement_fails_with_an_import_result(script: ModuleType, hou: FakeHou, tmp_path: Path):
     result = script.import_to_scene(placement={"translate": 5}, **_standard_request(_glb(tmp_path), "glb"))
 
@@ -453,7 +763,8 @@ def test_scene_import_declaration():
         "version": 1,
         "skill": "houdini-import-to-scene",
         "tool": "houdini_import_to_scene__import_to_scene",
-        "formats": ["glb", "fbx", "obj"],
+        # Only the formats it imports reliably: FBX comes in without unit conversion or materials.
+        "formats": ["glb", "obj"],
         "accepts_animation": False,
         "max_file_size_mb": 1024,
         "supports_project_open_options": False,

@@ -59,11 +59,17 @@ are never changed. Geometry is read at the current frame, so animation is not
 imported. Checked on Houdini 22.0 on Windows; earlier versions are not
 verified on a real Houdini.
 
+The adapter declares `glb` and `obj` as its scene-import formats, in that
+order. An FBX still imports when this tool is called with one, but the File
+SOP reads it without unit conversion and without its materials, so FBX is not
+declared.
+
 The scene does not depend on the imported file afterwards, so the caller may
 delete it: the reader SOP is hard-locked, which saves its cooked geometry in
-the .hip file, and an OBJ's `map_Kd` texture is copied before the shader points
-at it, into `tex/<container>/` beside a saved .hip file or, for an unsaved
-scene, into `meshy_dcc/tex/<container>/` in the user's Houdini directory.
+the .hip file, and every texture is copied before the shader points at it (a
+glTF image stored inside the file is written out), into `tex/<container>/`
+beside a saved .hip file or, for an unsaved scene, into
+`meshy_dcc/tex/<container>/` in the user's Houdini directory.
 
 With `material_mode: as_authored`, the textures in `descriptor.extra.textures`
 (`base_color`, `metallic`, `roughness`, `normal`, `emission`, `height`) are
@@ -73,6 +79,11 @@ texture is reported and not used unless separate `metallic` and `roughness`
 textures come with it. When none of the listed textures can be used or
 copied, the carrier's own materials are imported instead and the textures are
 reported.
+
+Whenever an emission texture is bound, `emitcolor` is set to white and
+`emitint` to 1: the shader multiplies the texture by `emitcolor`, so the import
+does not rely on the node's default. A glTF `emissiveFactor` then replaces the
+white, since glTF scales the texture by it.
 
 ## Tools
 
@@ -117,7 +128,8 @@ actual cause:
 
 A material can also be created with the wrong look: if the shader does not
 expose a channel that carries the base look (`base_color`, `metallic`,
-`roughness`, or an OBJ `map_Kd` texture), the import reports it in
+`roughness`), or a texture of the carrier cannot be read, copied or bound, the
+import reports it in
 `extra.unapplied_required` **and** warns, with `status` `partial` rather than a
 clean `as_authored`. Optional channels (`opacity`,
 `emissive`) are only recorded in `extra.unapplied_parameters`.
@@ -149,15 +161,28 @@ The asset path is expanded (`~`, environment variables) exactly once, before it
 is handed to both the File SOP and the material decoder, so `$ASSETS/x.glb`
 cannot reach the geometry import while missing the material decode.
 
-OBJ/MTL also binds `map_Kd` to the Principled base-colour texture and enables
-it. Nested relative `mtllib` paths and quoted filenames are kept; textures
-resolve relative to their MTL sidecar and must lie inside the OBJ's folder. A
-missing file, a URL or UNC path, a path or symlink that leaves the folder, or a
-texture option is reported as `partial` with `material_fallback`.
+glTF/GLB textures are bound to the Principled shader: `baseColorTexture` to
+base colour, the packed `metallicRoughnessTexture` to both metallic (blue
+component) and roughness (green component), `normalTexture` as a normal map,
+`occlusionTexture` as occlusion (read as linear data) and `emissiveTexture` as
+emission. Images stored in a GLB's binary chunk, in a data URI or as PNG or
+JPEG files inside the asset folder are read. An image that is not PNG or
+JPEG (KTX2, WebP), a texture on a second UV set, or occlusion packed into the
+metallic-roughness image is reported as `partial` with `material_fallback`.
 
-Known limits: only surface PBR values (base colour, metallic, roughness,
-emissive, opacity) and plain local OBJ diffuse textures are translated. Other
-texture slots, UDIM sets and non-PBR shader graphs are not rebuilt, and a
+OBJ/MTL binds `map_Kd` to the base-colour texture, `map_Ke` to emission,
+`norm` as a normal map and `bump`/`map_Bump` as a bump map, and enables each.
+When a material has both a `norm` and a bump map, the normal map is used and
+the bump map is reported. A `-bm` bump multiplier is accepted and not applied
+(the shader keeps its own bump scale); any other texture option is reported.
+Nested relative `mtllib` paths and quoted filenames are kept; textures resolve
+relative to their MTL sidecar and must lie inside the OBJ's folder. A missing
+file, a URL or UNC path, a path or symlink that leaves the folder, or a texture
+option is reported as `partial` with `material_fallback`.
+
+Known limits: surface PBR values (base colour, metallic, roughness, emissive,
+opacity) and the textures above are translated. Other texture slots, texture
+transforms, UDIM sets and non-PBR shader graphs are not rebuilt, and a
 multi-material carrier binds its first material to the container.
 
 ## Gateway flow

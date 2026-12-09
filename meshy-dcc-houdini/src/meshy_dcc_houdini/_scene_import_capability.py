@@ -18,9 +18,11 @@ SCENE_IMPORT_CAPABILITY: Dict[str, Any] = {
     "skill": "houdini-import-to-scene",
     "tool": "houdini_import_to_scene__import_to_scene",
     # In order of preference: the GLTF SOP and File SOP paths. The import reads
-    # geometry at the current frame, so it does not bring animation in. Read
-    # from the source and SideFX documentation, and checked on Houdini 22.0 on Windows.
-    "formats": ["glb", "fbx", "obj"],
+    # geometry at the current frame, so it does not bring animation in. Only the
+    # formats it imports reliably: the File SOP reads an FBX without unit
+    # conversion or materials, so FBX is accepted when called directly but not
+    # declared. Checked on Houdini 22.0 on Windows.
+    "formats": ["glb", "obj"],
     "accepts_animation": False,
     "max_file_size_mb": 1024,
     "supports_project_open_options": False,
