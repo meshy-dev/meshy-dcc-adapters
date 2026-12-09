@@ -14,6 +14,10 @@ _SKILLS_ROOT = Path(__file__).parent.parent / "src" / "meshy_dcc_zbrush" / "skil
 _SKILL_DIR = "zbrush-import-to-scene"
 
 
+#: The smallest OBJ ZBrush can import: one triangle.
+_TRIANGLE_OBJ = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
+
+
 def _load_script(script_name: str) -> ModuleType:
     path = _SKILLS_ROOT / _SKILL_DIR / "scripts" / script_name
     spec = importlib.util.spec_from_file_location(f"skill_{path.stem}", path)
@@ -45,7 +49,9 @@ def test_tools_yaml_exposes_asset_descriptor_schema() -> None:
     tool = yaml.safe_load(tools_path.read_text(encoding="utf-8"))["tools"][0]
 
     assert "inputSchema" not in tool
-    assert tool["input_schema"]["required"] == ["asset_id", "variants"]
+    # The standard descriptor and the older flat asset_id + variants are both accepted.
+    assert "required" not in tool["input_schema"]
+    assert {"descriptor", "asset_id", "variants", "extra"} <= set(tool["input_schema"]["properties"])
 
 
 def test_skill_in_index() -> None:
@@ -65,7 +71,7 @@ class TestImportToSceneSkill:
 
     def test_successful_obj_import(self, tmp_path) -> None:
         asset_file = tmp_path / "desk.obj"
-        asset_file.write_text("# obj placeholder")
+        asset_file.write_text(_TRIANGLE_OBJ)
 
         mock_zbc = self._make_mock_zbc("/ZBrush/desk.ZTL")
         lower_res_enabled = iter((True, True, False))
@@ -100,7 +106,7 @@ class TestImportToSceneSkill:
 
     def test_first_import_uses_empty_tool_without_duplicate(self, tmp_path) -> None:
         asset_file = tmp_path / "desk.obj"
-        asset_file.write_text("# obj placeholder")
+        asset_file.write_text(_TRIANGLE_OBJ)
 
         mock_zbc = self._make_mock_zbc("/ZBrush/desk.ZTL")
         mock_zbc.exists.return_value = False
@@ -122,7 +128,7 @@ class TestImportToSceneSkill:
 
     def test_duplicate_failure_does_not_overwrite_active_subtool(self, tmp_path) -> None:
         asset_file = tmp_path / "desk.obj"
-        asset_file.write_text("# obj placeholder")
+        asset_file.write_text(_TRIANGLE_OBJ)
 
         mock_zbc = self._make_mock_zbc()
         mock_zbc.get_subtool_count.side_effect = [1, 1]
@@ -191,9 +197,9 @@ class TestImportToSceneSkill:
 
     def test_preferred_variant_is_picked_first(self, tmp_path) -> None:
         non_preferred = tmp_path / "low.obj"
-        non_preferred.write_text("# low")
+        non_preferred.write_text("# low\n" + _TRIANGLE_OBJ)
         preferred = tmp_path / "high.fbx"
-        preferred.write_text("# high")
+        preferred.write_text("# high\n" + _TRIANGLE_OBJ)
 
         mock_zbc = self._make_mock_zbc("/ZBrush/low.ZTL")
         mod = _load_script("import_to_scene.py")

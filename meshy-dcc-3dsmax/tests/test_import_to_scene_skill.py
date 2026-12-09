@@ -160,7 +160,7 @@ def test_import_to_scene_prefers_fbx_and_applies_overrides(monkeypatch):
         extra={"include_animation": False},
     )
 
-    envelope = action.main(request.to_dict())
+    envelope = action.main(**request.to_dict())
     imported = ImportToSceneResult.from_dict(envelope["data"])
 
     assert envelope["success"] is True
@@ -211,7 +211,7 @@ def test_import_to_scene_routes_obj_through_generic_import(monkeypatch):
         skip_existing=False,
     )
 
-    envelope = action.main(request.to_dict())
+    envelope = action.main(**request.to_dict())
     imported = ImportToSceneResult.from_dict(envelope["data"])
 
     assert envelope["success"] is True

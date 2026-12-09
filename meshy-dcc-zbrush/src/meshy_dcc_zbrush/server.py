@@ -11,6 +11,7 @@ from meshy_dcc_core import DccServerOptions, MinimalModeConfig
 from meshy_dcc_core.server_base import DccServerBase
 
 from meshy_dcc_zbrush.__version__ import __version__
+from meshy_dcc_zbrush._scene_import_capability import publish_scene_import
 from meshy_dcc_zbrush._skill_loader import build_minimal_mode_config
 from meshy_dcc_zbrush._version_probe import get_zbrush_version_string
 
@@ -213,7 +214,9 @@ class ZBrushMcpServer(DccServerBase):
 
     def start(self, *, install_atexit_hook: bool = True) -> "ZBrushMcpServer":
         self._init_sidecar_bridge()
-        super().start(install_atexit_hook=install_atexit_hook)
+        handle = super().start(install_atexit_hook=install_atexit_hook)
+        # Declare scene import as soon as the instance is registered, not on first use.
+        self._gateway_capabilities = publish_scene_import(handle, getattr(self, "_gateway_capabilities", None))
         from meshy_dcc_zbrush._safe_stop import attach_safe_stop  # noqa: PLC0415
 
         attach_safe_stop(self)

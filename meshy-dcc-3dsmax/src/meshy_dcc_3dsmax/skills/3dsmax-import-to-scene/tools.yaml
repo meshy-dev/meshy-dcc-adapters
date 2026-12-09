@@ -34,7 +34,6 @@ tools:
                     minLength: 1
                   format:
                     type: string
-                    enum: [unknown, fbx, obj, "3ds"]
                   preferred:
                     type: boolean
                   mime:
@@ -65,6 +64,7 @@ tools:
                 type: string
             extra:
               type: object
+              additionalProperties: true
         material_mode:
           type: string
           enum: [as_authored, default_gray, skip]
@@ -100,6 +100,7 @@ tools:
           default: false
         extra:
           type: object
+          additionalProperties: true
     output_schema:
       type: object
       additionalProperties: true

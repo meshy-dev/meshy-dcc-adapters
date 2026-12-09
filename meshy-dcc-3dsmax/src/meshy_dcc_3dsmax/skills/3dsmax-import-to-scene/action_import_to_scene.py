@@ -1,11 +1,23 @@
-"""Import an asset descriptor into the current 3ds Max scene."""
+"""Import an asset descriptor into the current 3ds Max scene.
+
+The caller may delete the imported file and its folder as soon as the import
+returns, so every texture a new bitmap reads (including what the FBX importer
+extracts into a ``.fbm`` folder) is copied into the project's images folder and
+the bitmap repointed. Textures listed in ``descriptor.extra.textures`` become
+one Physical Material on the imported nodes when ``material_mode`` is
+``as_authored``.
+"""
 
 from __future__ import annotations
 
+import filecmp
 import importlib.util
+import os
+import re
+import shutil
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from meshy_dcc_core.asset_import import (
     AssetDescriptor,
@@ -21,6 +33,7 @@ from meshy_dcc_core.asset_import import (
 )
 
 from meshy_dcc_3dsmax._display_utils import assign_nodes_to_layer
+from meshy_dcc_3dsmax._fbx_time import _set_scene_timeline, scene_time_settings
 from meshy_dcc_3dsmax._scene_utils import iter_scene_nodes
 from meshy_dcc_3dsmax.api import get_runtime, with_max
 
@@ -28,11 +41,36 @@ _FORMAT_PRIORITY = ("fbx", "obj", "3ds")
 
 
 @with_max
-def main(request: Any) -> Dict[str, Any]:
-    """Import one asset request and return a serialized ImportToSceneResult."""
+def main(
+    descriptor: Mapping[str, Any],
+    material_mode: str = MaterialMode.AS_AUTHORED,
+    placement: Optional[Mapping[str, Any]] = None,
+    target_collection: Optional[str] = None,
+    skip_existing: bool = False,
+    extra: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Import one ImportToSceneRequest and return a serialized ImportToSceneResult.
+
+    The scene's frame rate and animation range stay as they were unless
+    ``extra.timeline_mode`` asks for the FBX file's timeline (``source`` or
+    ``union``).
+    """
     try:
+        request = {
+            "descriptor": descriptor,
+            "material_mode": material_mode or MaterialMode.AS_AUTHORED,
+            "placement": placement,
+            "target_collection": target_collection,
+            "skip_existing": skip_existing,
+            "extra": dict(extra or {}),
+        }
         request_obj = _coerce_request(request)
         request_obj.descriptor.validate()
+        timeline_mode = str(request_obj.extra.get("timeline_mode") or "off").lower()
+        if timeline_mode not in _TIMELINE_MODES:
+            raise ValueError(
+                "Unsupported extra.timeline_mode '{}'; use one of: {}".format(timeline_mode, ", ".join(_TIMELINE_MODES))
+            )
     except (AssetImportValidationError, KeyError, TypeError, ValueError) as exc:
         return _envelope(
             ImportToSceneResult(success=False, error_message=str(exc)),
@@ -43,10 +81,11 @@ def main(request: Any) -> Dict[str, Any]:
     before = _scene_keys(iter_scene_nodes(runtime))
     warnings: List[ImportWarning] = []
 
-    if request_obj.skip_existing and _scene_contains_asset(runtime, request_obj.descriptor.asset_id):
+    existing = _existing_asset_nodes(runtime, request_obj.descriptor.asset_id) if request_obj.skip_existing else []
+    if existing:
         result = ImportToSceneResult(
             success=True,
-            imported_nodes=[],
+            imported_nodes=existing,
             warnings=[],
             extra={"asset_id": request_obj.descriptor.asset_id, "skipped": True},
         )
@@ -59,7 +98,16 @@ def main(request: Any) -> Dict[str, Any]:
             message="Import request validation failed",
         )
 
-    dispatch_result = _dispatch_import(runtime, variant, format_name, request_obj, warnings)
+    timeline_before = scene_time_settings(runtime)
+    bitmaps_before = _bitmap_handles(runtime)
+    restored: List[ImportWarning] = []
+    try:
+        dispatch_result = _dispatch_import(runtime, variant, format_name, request_obj, warnings)
+    finally:
+        # Also when the importer raises after it changed the frame rate.
+        if _timeline_mode(request_obj) == "off":
+            restored = _restore_timeline(runtime, timeline_before)
+    warnings.extend(restored)
     if not dispatch_result.get("success"):
         return _envelope(
             ImportToSceneResult(
@@ -73,11 +121,32 @@ def main(request: Any) -> Dict[str, Any]:
 
     data = dispatch_result.get("data") if isinstance(dispatch_result, Mapping) else {}
     dispatch_data = data if isinstance(data, Mapping) else {}
-    warnings.extend(_warnings_from_result(dispatch_data))
+    dispatch_warnings = _warnings_from_result(dispatch_data)
+    if restored:
+        # The timeline was put back, so the importer's note that it was left changed no longer holds.
+        dispatch_warnings = [w for w in dispatch_warnings if _TIMELINE_LEFT_CHANGED not in w.message]
+    warnings.extend(dispatch_warnings)
     imported_nodes = _new_scene_nodes(runtime, before)
     if not imported_nodes and dispatch_data.get("created_nodes"):
         imported_nodes = _resolve_nodes_by_name(runtime, dispatch_data["created_nodes"])
+    if not any(getattr(node, "name", "") for node in imported_nodes):
+        # A finished importer that adds nothing (empty or unreadable file) is not an import.
+        message = "Import finished but added no nodes from {}".format(variant.local_path)
+        fbx_mode = _fbx_mode(request_obj)
+        if format_name == "fbx" and fbx_mode in ("merge", "exmerge"):
+            message += (
+                "; in '{}' mode the FBX importer updates nodes with the same names already in the scene "
+                "instead of adding them, so skip_existing finds an earlier import of this asset".format(fbx_mode)
+            )
+        return _envelope(
+            ImportToSceneResult(success=False, warnings=warnings, error_message=message),
+            message=message,
+        )
 
+    asset_id = request_obj.descriptor.asset_id
+    # The nodes are in the scene now: tag them first, so skip_existing finds
+    # them whatever the steps below do. Those steps are best effort.
+    _tag_nodes(runtime, imported_nodes, asset_id)
     warnings.extend(
         _apply_post_import_overrides(
             runtime,
@@ -86,6 +155,37 @@ def main(request: Any) -> Dict[str, Any]:
             format_name,
         )
     )
+    folder: List[str] = []
+
+    def target_dir() -> str:
+        if not folder:
+            folder.append(_texture_dir(runtime, asset_id))
+        return folder[0]
+
+    warnings.extend(
+        _best_effort(
+            "The imported textures could not be copied into the project",
+            ImportWarningCode.MISSING_TEXTURES,
+            _keep_bitmap_textures,
+            runtime,
+            bitmaps_before,
+            target_dir,
+        )
+    )
+    textures = _channel_textures(request_obj.descriptor)
+    if textures and str(request_obj.material_mode or MaterialMode.AS_AUTHORED) == MaterialMode.AS_AUTHORED:
+        warnings.extend(
+            _best_effort(
+                "The textures in descriptor.extra.textures could not be applied",
+                ImportWarningCode.MATERIAL_FALLBACK,
+                _bind_texture_channels,
+                runtime,
+                imported_nodes,
+                textures,
+                asset_id,
+                target_dir,
+            )
+        )
 
     result = ImportToSceneResult(
         success=True,
@@ -124,13 +224,13 @@ def _dispatch_import(
     if format_name == "fbx":
         units = _fbx_units(request.descriptor)
         up_axis = _fbx_up_axis(request.descriptor)
-        mode = request.extra.get("fbx_mode", request.extra.get("mode", "merge"))
         return module.main(
             file_path=str(variant.local_path),
-            mode=str(mode),
+            mode=_fbx_mode(request),
             units=units,
             up_axis=up_axis,
-            include_animation=bool(request.extra.get("include_animation", True)),
+            include_animation=_include_animation(request),
+            timeline_mode=_timeline_mode(request),
         )
 
     if request.descriptor.up_axis == AxisHint.Y:
@@ -147,6 +247,13 @@ def _dispatch_import(
         format=format_name,
         mode=str(request.extra.get("mode", "merge")),
     )
+
+
+def _include_animation(request: ImportToSceneRequest) -> bool:
+    """``extra.animation`` (the standard hint) wins over the older ``include_animation``."""
+    if "animation" in request.extra:
+        return bool(request.extra["animation"])
+    return bool(request.extra.get("include_animation", True))
 
 
 def _apply_post_import_overrides(
@@ -439,16 +546,263 @@ def _node_key(node: Any) -> Tuple[Optional[int], str]:
     return object_id, str(getattr(node, "name", ""))
 
 
-def _scene_contains_asset(runtime: Any, asset_id: str) -> bool:
+#: User property an import writes on its nodes, so ``skip_existing`` can find them.
+_ASSET_ID_PROP = "meshy_dcc_asset_id"
+
+
+def _tag_nodes(runtime: Any, nodes: Sequence[Any], asset_id: str) -> None:
+    setter = getattr(runtime, "setUserProp", None)
+    if not callable(setter):
+        return
+    for node in nodes:
+        try:
+            setter(node, _ASSET_ID_PROP, asset_id)
+        except Exception:  # noqa: BLE001 - an untagged node is only found by name
+            pass
+
+
+def _tagged_with(runtime: Any, node: Any, asset_id: str) -> bool:
+    getter = getattr(runtime, "getUserProp", None)
+    if not callable(getter):
+        return False
+    try:
+        return str(getter(node, _ASSET_ID_PROP) or "") == asset_id
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _existing_asset_nodes(runtime: Any, asset_id: str) -> List[str]:
+    """Names of the scene nodes that already carry *asset_id*."""
+    names = []
     for node in iter_scene_nodes(runtime):
-        if str(getattr(node, "name", "")) == str(asset_id):
-            return True
         custom = getattr(node, "custom_properties", None) or getattr(node, "user_properties", None) or {}
-        if isinstance(custom, Mapping) and str(custom.get("asset_id") or custom.get("dcc_asset_id") or "") == asset_id:
-            return True
-        if str(getattr(node, "asset_id", "")) == asset_id:
-            return True
-    return False
+        if (
+            _tagged_with(runtime, node, asset_id)
+            or str(getattr(node, "name", "")) == str(asset_id)
+            or (
+                isinstance(custom, Mapping)
+                and str(custom.get("asset_id") or custom.get("dcc_asset_id") or "") == asset_id
+            )
+            or str(getattr(node, "asset_id", "")) == asset_id
+        ):
+            names.append(str(getattr(node, "name", "")))
+    return [name for name in names if name]
+
+
+#: How geometry-io words its note that the importer's timeline change was kept.
+_TIMELINE_LEFT_CHANGED = "left it there"
+
+
+_TIMELINE_MODES = ("off", "source", "union")
+
+
+def _best_effort(message: str, code: str, step: Callable[..., List[ImportWarning]], *args: Any) -> List[ImportWarning]:
+    """Run a step that follows a finished import; an error in it becomes a warning, not a failed import."""
+    try:
+        return list(step(*args))
+    except Exception as exc:  # noqa: BLE001 - the nodes are already in the scene
+        return [ImportWarning(code=code, message=message, detail="{}: {}".format(type(exc).__name__, exc))]
+
+
+def _fbx_mode(request: ImportToSceneRequest) -> str:
+    """``create`` unless the caller asks for another FBX import mode.
+
+    In 3ds Max 2027 ``merge`` and ``exmerge`` add nothing when the file's node
+    names are already in the scene, so a second import of the same asset, or of
+    another asset with the same node names, would fail. ``create`` adds new
+    nodes and leaves the existing ones alone.
+    """
+    return str(request.extra.get("fbx_mode", request.extra.get("mode", "create")))
+
+
+def _timeline_mode(request: ImportToSceneRequest) -> str:
+    """``off`` unless the caller explicitly asks for the FBX file's timeline."""
+    mode = str(request.extra.get("timeline_mode") or "off").lower()
+    return mode if mode in _TIMELINE_MODES else "off"
+
+
+def _restore_timeline(runtime: Any, before: Mapping[str, Any]) -> List[ImportWarning]:
+    """Put back the scene frame rate and animation range if the importer changed them."""
+    after = scene_time_settings(runtime)
+    if after == before:
+        return []
+    errors = _set_scene_timeline(runtime, before["frame_rate"], before["frame_start"], before["frame_end"])
+    kept = "{:g} fps, {}-{}".format(before["frame_rate"], before["frame_start"], before["frame_end"])
+    if errors:
+        # Callers may drop ``detail``, so the message itself says it was not put back.
+        message = "The importer changed the scene frame rate or animation range and it could not be put back to {}: {}"
+        message = message.format(kept, "; ".join(errors))
+    else:
+        message = "The importer changed the scene frame rate or animation range; the scene keeps its own ({})".format(
+            kept
+        )
+    return [
+        ImportWarning(
+            code=ImportWarningCode.UNSUPPORTED_FEATURE,
+            message=message,
+            detail="; ".join(errors) or None,
+        )
+    ]
+
+
+# ── textures the scene keeps after the source folder is gone ───────────────
+
+#: Physical Material map for each channel of ``descriptor.extra.textures``.
+_CHANNEL_MAPS = {
+    "base_color": "base_color_map",
+    "metallic": "metalness_map",
+    "roughness": "roughness_map",
+    "normal": "bump_map",
+    "emission": "emit_color_map",
+    "height": "displacement_map",
+}
+_KNOWN_CHANNELS = set(_CHANNEL_MAPS) | {"metallic_roughness"}
+#: Channels that hold data rather than colour.
+_DATA_CHANNELS = {"metallic", "roughness", "normal", "height"}
+
+
+def _texture_dir(runtime: Any, asset_id: str) -> str:
+    """``<project>/sceneassets/images/<asset>``: where an import keeps its textures."""
+    images = str(runtime.getDir(runtime.Name("image")))
+    return os.path.join(images, re.sub(r"[^A-Za-z0-9_.-]", "_", asset_id))
+
+
+def _copy_out(source: str, target_dir: str) -> str:
+    """Copy *source* into *target_dir*, reusing an identical copy, and return the copy's path."""
+    if not os.path.isfile(source):
+        raise FileNotFoundError("no file at {}".format(source))
+    os.makedirs(target_dir, exist_ok=True)
+    stem, suffix = os.path.splitext(os.path.basename(source))
+    target = os.path.join(target_dir, stem + suffix)
+    index = 1
+    while os.path.exists(target):
+        if filecmp.cmp(source, target, shallow=False):
+            return target
+        target = os.path.join(target_dir, "{}_{}{}".format(stem, index, suffix))
+        index += 1
+    shutil.copy2(source, target)
+    return target
+
+
+def _missing_textures(problems: List[str]) -> List[ImportWarning]:
+    if not problems:
+        return []
+    return [
+        ImportWarning(
+            code=ImportWarningCode.MISSING_TEXTURES,
+            message="{} texture(s) could not be kept in the project".format(len(problems)),
+            detail="; ".join(problems),
+        )
+    ]
+
+
+def _bitmaps(runtime: Any) -> List[Any]:
+    try:
+        return list(runtime.getClassInstances(runtime.BitmapTexture))
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _bitmap_handles(runtime: Any) -> set:
+    return {runtime.getHandleByAnim(bitmap) for bitmap in _bitmaps(runtime)}
+
+
+def _keep_bitmap_textures(runtime: Any, before: set, target_dir: Callable[[], str]) -> List[ImportWarning]:
+    """Copy every texture a new bitmap reads into the project and repoint the bitmap."""
+    problems = []
+    for bitmap in _bitmaps(runtime):
+        path = str(getattr(bitmap, "filename", "") or "")
+        if runtime.getHandleByAnim(bitmap) in before or not path:
+            continue
+        try:
+            bitmap.filename = _copy_out(path, target_dir())
+        except Exception as exc:  # noqa: BLE001 - reported, the import itself succeeded
+            problems.append("{}: {}".format(getattr(bitmap, "name", "bitmap"), exc))
+    return _missing_textures(problems)
+
+
+def _channel_textures(descriptor: AssetDescriptor) -> Dict[str, str]:
+    textures = (descriptor.extra or {}).get("textures")
+    if not isinstance(textures, Mapping):
+        return {}
+    return {str(channel): path for channel, path in textures.items() if isinstance(path, str) and path}
+
+
+def _bind_texture_channels(
+    runtime: Any, nodes: Sequence[Any], textures: Mapping[str, str], name: str, target_dir: Callable[[], str]
+) -> List[ImportWarning]:
+    """Build one Physical Material from the channel *textures* and assign it to *nodes*.
+
+    It replaces the materials the file carried: the caller lists these
+    textures because they are the asset's look.
+    """
+    warnings: List[ImportWarning] = []
+    unused = sorted(set(textures) - _KNOWN_CHANNELS)
+    if "metallic_roughness" in textures and not {"metallic", "roughness"} <= set(textures):
+        unused.append("metallic_roughness (a Physical Material needs separate metallic and roughness maps)")
+    if unused:
+        warnings.append(
+            ImportWarning(
+                code=ImportWarningCode.UNSUPPORTED_FEATURE,
+                message="Texture channel(s) not used: {}".format(", ".join(unused)),
+            )
+        )
+    if not nodes:
+        return warnings
+    problems = []
+    copies: Dict[str, str] = {}
+    for channel in _CHANNEL_MAPS:
+        if channel not in textures:
+            continue
+        try:
+            copies[channel] = _copy_out(textures[channel], target_dir())
+        except Exception as exc:  # noqa: BLE001 - reported, the import itself succeeded
+            problems.append("{}: {}".format(channel, exc))
+    warnings.extend(_missing_textures(problems))
+    if not copies:
+        # Nothing to build from: the file's own materials stay.
+        return warnings
+
+    material = runtime.PhysicalMaterial()
+    material.name = "{}_material".format(re.sub(r"[^A-Za-z0-9_]", "_", name))
+    as_colour = []
+    for channel, path in copies.items():
+        bitmap = runtime.BitmapTexture(filename=path)
+        if channel in _DATA_CHANNELS:
+            try:
+                # Data, not colour: read the file with gamma 1.0 instead of the 8-bit sRGB default.
+                bitmap.bitmap = runtime.openBitMap(path, gamma=1.0)
+            except Exception as exc:  # noqa: BLE001 - still bound, read as colour
+                as_colour.append("{}: {}".format(channel, exc))
+        if channel == "normal":
+            wrapper = runtime.Normal_Bump()
+            wrapper.normal_map = bitmap
+            material.bump_map = wrapper
+            material.bump_map_amt = 1.0
+            continue
+        setattr(material, _CHANNEL_MAPS[channel], bitmap)
+        if channel == "emission":
+            material.emission = 1.0
+    if as_colour:
+        warnings.append(
+            ImportWarning(
+                code=ImportWarningCode.UNSUPPORTED_FEATURE,
+                message="Data texture(s) are read as colour",
+                detail="; ".join(as_colour),
+            )
+        )
+    for node in nodes:
+        try:
+            node.material = material
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(
+                ImportWarning(
+                    code=ImportWarningCode.MATERIAL_FALLBACK,
+                    message="Could not assign the texture material to {}".format(getattr(node, "name", "a node")),
+                    detail=str(exc),
+                )
+            )
+    return warnings
 
 
 def _warnings_from_result(result: Mapping[str, Any]) -> List[ImportWarning]:
@@ -479,7 +833,8 @@ def _envelope(result: ImportToSceneResult, *, message: str) -> Dict[str, Any]:
 
 @lru_cache(maxsize=None)
 def _load_action_module(script_name: str):
-    path = Path(__file__).with_name(script_name)
+    # The FBX and geometry import actions belong to the sibling geometry-io skill.
+    path = Path(__file__).resolve().parent.parent / "3dsmax-geometry-io" / script_name
     module_name = "_meshy_dcc_3dsmax_{}".format(path.stem)
     spec = importlib.util.spec_from_file_location(module_name, str(path))
     if spec is None or spec.loader is None:

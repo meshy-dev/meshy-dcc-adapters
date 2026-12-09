@@ -266,7 +266,7 @@ def _scan_obj_oversized_faces(path, max_faces=_PREFLIGHT_MAX_FACES, max_bytes=_P
         return result
 
     oversized = []
-    faces_checked = 0
+    faces_checked = polygon_faces = quad_faces = 0
     try:
         with open(path, "r", encoding="utf-8", errors="strict") as stream:
             for line_number, line in _iter_obj_lines(stream):
@@ -276,6 +276,8 @@ def _scan_obj_oversized_faces(path, max_faces=_PREFLIGHT_MAX_FACES, max_bytes=_P
 
                 faces_checked += 1
                 vertex_count = len([token for token in tokens[1:] if token])
+                polygon_faces += vertex_count >= 3
+                quad_faces += vertex_count == 4
                 if vertex_count > _MAX_FACE_VERTICES:
                     oversized.append({"line": line_number, "vertex_count": vertex_count})
                     if len(oversized) >= max_faces:
@@ -287,6 +289,8 @@ def _scan_obj_oversized_faces(path, max_faces=_PREFLIGHT_MAX_FACES, max_bytes=_P
 
     result["ok"] = True
     result["faces_checked"] = faces_checked
+    result["polygon_faces"] = polygon_faces
+    result["quad_faces"] = quad_faces
     result["oversized"] = oversized
     return result
 
@@ -945,6 +949,14 @@ def _capture_turntable(
                 os.remove(stage_path)
 
 
+def _face_count(zbc):
+    """Faces of the active subtool, or ``None`` when ZBrush cannot say."""
+    try:
+        return int(zbc.query_mesh3d(1)[0])
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _import_to_scene(file_path: str) -> Dict[str, Any]:
     if not file_path:
         return {
@@ -975,12 +987,21 @@ def _import_to_scene(file_path: str) -> Dict[str, Any]:
         return _obj_preflight_unverifiable_error(preflight)
     if preflight["oversized"]:
         return _obj_preflight_error(preflight)
+    if preflight["faces_checked"] == 0:
+        # Tool:Import does nothing with it and leaves the active subtool in place.
+        return {
+            "success": False,
+            "message": f"{abs_path} has no faces to import",
+            "error": "NOTHING_IMPORTED",
+            "imported_nodes": [],
+        }
     zbc = _import_zbc()
     subtool_count_before = int(zbc.get_subtool_count())
     duplicate_failed = False
+    faces_before = None
 
     def import_obj() -> None:
-        nonlocal duplicate_failed
+        nonlocal duplicate_failed, faces_before
         if zbc.exists("Tool:SubTool:Duplicate") and zbc.is_enabled("Tool:SubTool:Duplicate"):
             zbc.press("Tool:SubTool:Duplicate")
             if int(zbc.get_subtool_count()) != subtool_count_before + 1:
@@ -990,6 +1011,7 @@ def _import_to_scene(file_path: str) -> Dict[str, Any]:
                 zbc.press("Tool:Geometry:Lower Res")
             if zbc.exists("Tool:Geometry:Del Higher") and zbc.is_enabled("Tool:Geometry:Del Higher"):
                 zbc.press("Tool:Geometry:Del Higher")
+        faces_before = _face_count(zbc)
         zbc.set_next_filename(abs_path)
         zbc.press("Tool:Import")
 
@@ -1004,6 +1026,13 @@ def _import_to_scene(file_path: str) -> Dict[str, Any]:
     subtool_count_after = int(zbc.get_subtool_count())
     active_path = str(zbc.get_active_tool_path() or "")
     subtool_name = _subtool_name(active_path)
+    faces_after = _face_count(zbc)
+    # A file ZBrush could not read leaves the import target as it was: still the
+    # copy of the subtool that was active, which is not what the file holds.
+    if faces_after is not None and (
+        faces_after <= 0 or (faces_after == faces_before and not _could_be_file_faces(faces_after, preflight))
+    ):
+        return _not_read(abs_path, active_path, subtool_count_after > subtool_count_before)
     imported_nodes = [subtool_name] if subtool_name else []
     return {
         "success": True,
@@ -1011,6 +1040,27 @@ def _import_to_scene(file_path: str) -> Dict[str, Any]:
         "imported_nodes": imported_nodes,
         "subtool_count_before": subtool_count_before,
         "subtool_count_after": subtool_count_after,
+        "active_tool_path": active_path,
+    }
+
+
+def _could_be_file_faces(faces, preflight):
+    """Whether *faces* could be the OBJ's own count: every polygon, quads kept or split in two."""
+    polygons = preflight.get("polygon_faces", preflight["faces_checked"])
+    return faces == preflight["faces_checked"] or polygons <= faces <= polygons + preflight.get("quad_faces", 0)
+
+
+def _not_read(abs_path, active_path, target_left):
+    if target_left:
+        # Deleting it would open ZBrush's confirmation Note, which blocks the bridge.
+        left = f"the copy of the active subtool made as the import target is still in the tool ({active_path})"
+    else:
+        left = "the active subtool was left as it was"
+    return {
+        "success": False,
+        "message": f"ZBrush did not read {abs_path}; {left}",
+        "error": "NOTHING_IMPORTED",
+        "imported_nodes": [],
         "active_tool_path": active_path,
     }
 

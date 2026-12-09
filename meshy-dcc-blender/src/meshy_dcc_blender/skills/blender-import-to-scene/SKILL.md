@@ -50,6 +50,36 @@ node names and any non-fatal warnings.
 
 Load this skill after `asset-source` resolves the descriptor.
 
+The request fields are tool arguments: `descriptor`, `material_mode`,
+`placement`, `target_collection`, `skip_existing` and `extra`. An import that
+adds no object is a failure, never an empty success. The scene keeps its own
+frame rate and frame range: Blender's FBX importer writes the file's frame
+rate into the scene (its USD importer writes the frame range), so those
+settings are put back after the import and a warning names what the file
+asked for. Imported keys stay on the file's frame numbers.
+
+`placement` moves the imported root objects: the hint is applied on top of
+the transform the importer gave each root (its axis and unit conversion
+included), and children keep their place under their root. With
+`parent_name`, the roots are parented to that object and the hint is relative
+to it. Imported objects are tagged with `meshy_dcc_asset_id` before any of
+this, and an error in a step that follows the import (placement, textures) is
+reported as a warning; the import itself still succeeds.
+
+With `material_mode: as_authored`, the textures in `descriptor.extra.textures`
+(`base_color`, `metallic`, `roughness`, `metallic_roughness` with roughness in
+green and metallic in blue, `normal`, `emission`, `height`) become one
+Principled BSDF material that replaces the file's materials on the imported
+meshes; other channel names are reported and not used. When none of the
+listed textures can be loaded, the file's own materials stay and the textures
+are reported as `missing_textures`.
+
+The scene does not depend on the imported file afterwards, so the caller may
+delete it: every image the import loads from disk, including textures the FBX
+and OBJ importers only reference by path, is packed into the .blend data
+before the import reports success. An image that cannot be packed is reported
+as `missing_textures`.
+
 ## Tools
 
 | Tool | Category | Description |

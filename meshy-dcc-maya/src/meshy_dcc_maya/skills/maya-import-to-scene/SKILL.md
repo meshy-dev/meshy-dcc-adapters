@@ -39,16 +39,63 @@ consumes **`AssetDescriptor`** records from `maya-asset-source` and
 writes geometry into the current scene, returning an
 **`ImportToSceneResult`**.
 
-## Typical workflow
+## Standard request
+
+`import_to_scene` takes the shared `ImportToSceneRequest` from
+`meshy_dcc_core.asset_import` and returns an `ImportToSceneResult`:
+
+```json
+{
+  "descriptor": {"asset_id": "golem", "variants": [{"local_path": "/abs/golem.fbx", "format": "fbx"}]},
+  "material_mode": "as_authored",
+  "placement": {"translate": [0, 0, 0]},
+  "target_collection": "props_grp",
+  "skip_existing": false,
+  "extra": {"namespace": "golem"}
+}
+```
+
+- `material_mode`: `as_authored` (= `preserve`), `default_gray`
+  (= `assign_lambert`) or `skip`.
+- `extra` carries Maya hints: `namespace`, `group_name`, `axis_conversion`,
+  `unit_scale`, `merge_namespaces`, `source_unit`, `source_up_axis`,
+  `require_semantics`. For OBJ, the descriptor's `unit_hint` and `up_axis`
+  fill `source_unit` / `source_up_axis` when `extra` does not.
+- The result's `imported_nodes` lists the new world-root transforms. An
+  import that adds no node is a failure, never an empty success.
+- The scene's frame rate and playback range are never changed: FBX imports
+  run with `FBXImportSetMayaFrameRate` and `FBXImportFillTimeline` off, and
+  anything an importer still changes is put back with a warning.
+- The scene does not depend on the imported file afterwards, so the caller
+  may delete it: every texture a new `file` node reads, including what the
+  FBX importer extracts into a `.fbm` folder, is copied into
+  `<project>/sourceimages/<asset_id>/` and the node repointed. A texture
+  that cannot be copied is reported as `missing_textures`.
+- With `as_authored`, the textures in `descriptor.extra.textures`
+  (`base_color`, `metallic`, `roughness`, `metallic_roughness` with roughness
+  in green and metallic in blue, `normal`, `emission`, `height`) become one
+  `standardSurface` material, copied into the same folder, that replaces the
+  file's materials on the imported meshes. Other channel names are reported
+  and not used. When none of the listed textures can be copied, the file's
+  own materials stay and the textures are reported as `missing_textures`.
+- `placement` is applied on top of each imported root's world transform, so
+  the unit and axis conversion the import applied stay in place. Imported
+  roots are tagged with `meshy_dcc_asset_id` first, and an error in the
+  texture steps is reported as a warning, not a failed import.
+- Runs synchronously, so the call returns the result itself.
+
+## Older `asset` payload
+
+The `{path, format, ...}` payload from `maya-asset-source`, with the options
+below as top-level arguments, is still accepted for one release and returns
+the result shape below. New callers should send `descriptor`. It cannot be
+combined with `descriptor`, `placement`, `skip_existing` or `extra`.
 
 ```
 maya-asset-source: search_assets / resolve_asset
-         ↓  AssetDescriptor
-import_to_scene(descriptor, axis_conversion=..., material_mode=..., ...)
-         ↓  ImportToSceneResult
+         ↓  asset
+import_to_scene(asset, axis_conversion=..., material_mode=..., ...)
 ```
-
-## ImportToSceneResult schema
 
 ```json
 {

@@ -78,18 +78,40 @@ class FakeScalarParmTuple:
 
 
 # parm tuples / scalar parms exposed per node type, mirroring real Houdini.
-_NODE_PARM_TUPLES = {"principledshader::2.0": {"basecolor": 3}, "principledshader": {"basecolor": 3}}
+# emitcolor starts black here so a test catches an import that leans on Houdini's
+# default for it (white on a fresh Houdini 22 node, but a user can change it).
+_NODE_PARM_TUPLES = {"principledshader::2.0": {"basecolor": 3, "emitcolor": 3}, "principledshader": {"basecolor": 3}}
 _NODE_PARMS = {
     "geo": {"scale": 1.0, "shop_materialpath": ""},
     "file": {"file": ""},
-    "gltf": {"filename": ""},
+    # Houdini 22 creates gltf::2.0 for "gltf"; its file parm is gltffile.
+    "gltf": {"gltffile": ""},
     "principledshader::2.0": {
         "metallic": 0.0,
         "rough": 1.0,
         "opacity": 1.0,
-        "emitcolor": 0.0,
         "basecolor_texture": "",
         "basecolor_useTexture": 0,
+        # Texture parms of the other channels, as SideFX documents them.
+        "metallic_texture": "",
+        "metallic_useTexture": 0,
+        # Which component a scalar map reads: 0 luminance, 1 red, 2 green, 3 blue.
+        "metallic_monoChannel": 0,
+        "rough_texture": "",
+        "rough_useTexture": 0,
+        "rough_monoChannel": 0,
+        "baseBumpAndNormal_enable": 0,
+        "baseBumpAndNormal_type": "bump",
+        "baseNormal_texture": "",
+        "baseBump_bumpTexture": "",
+        "occlusion_texture": "",
+        "occlusion_useTexture": 0,
+        "occlusion_textureColorSpace": "auto",
+        "emitcolor_texture": "",
+        "emitcolor_useTexture": 0,
+        "emitint": 0.0,
+        "dispTex_enable": 0,
+        "dispTex_texture": "",
     },
     "principledshader": {
         "metallic": 0.0,
@@ -117,6 +139,8 @@ class FakeNode:
         self.comment = ""
         self.user_data: Dict[str, Any] = {}
         self.cooked = 0
+        self.hard_locked = False
+        self.cook_errors: List[str] = []
         registry[path] = self
 
     # -- identity ---------------------------------------------------------
@@ -174,25 +198,55 @@ class FakeNode:
     def cook(self, force: bool = False) -> None:
         self.cooked += 1
 
+    def errors(self) -> List[str]:
+        return list(self.cook_errors)
+
+    def geometry(self) -> Any:
+        # A reader that cooked a triangle; tests replace this for empty reads.
+        return SimpleNamespace(intrinsicValue={"pointcount": 3, "primitivecount": 1}.get)
+
+    def setHardLocked(self, on: bool) -> None:
+        self.hard_locked = on
+
     def destroy(self) -> None:
         self.registry.pop(self._path, None)
+
+
+class FakeHipFile:
+    """``hou.hipFile`` for an unsaved scene unless *path* is given."""
+
+    def __init__(self, path: Optional[Path] = None) -> None:
+        self._path = path
+
+    def isNewFile(self) -> bool:
+        return self._path is None
+
+    def path(self) -> str:
+        return str(self._path) if self._path else "untitled.hip"
 
 
 class FakeHou:
     """Minimal HOM stand-in with a path registry rooted at ``/``."""
 
-    def __init__(self) -> None:
+    def __init__(self, home: Optional[Path] = None) -> None:
         self.registry: Dict[str, Any] = {}
         self.root = FakeNode("/", "root", None, self.registry)
         self.obj = self.root.createNode("obj", "obj")
+        self.hipFile = FakeHipFile()
+        self._home = home
 
     def node(self, path: str) -> Any:
         return self.registry.get(path)
 
+    def homeHoudiniDirectory(self) -> str:
+        if self._home is None:
+            raise RuntimeError("this FakeHou has no Houdini home directory")
+        return str(self._home)
+
 
 @pytest.fixture()
-def hou(monkeypatch: pytest.MonkeyPatch) -> FakeHou:
-    fake = FakeHou()
+def hou(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeHou:
+    fake = FakeHou(tmp_path / "houdini_home")
     monkeypatch.setitem(sys.modules, "hou", fake)
     return fake
 
@@ -429,7 +483,10 @@ class TestObjDiffuseTextures:
         assert _extra(result)["status"] == "as_authored"
         assert _warnings(result) == []
         shader = hou.registry["/mat/showcase_gltf_hull_paint"]
-        assert Path(shader.parm("basecolor_texture").eval()) == texture.resolve()
+        # The shader reads a copy kept outside the import folder, which the caller may delete.
+        bound = Path(shader.parm("basecolor_texture").eval())
+        assert bound == tmp_path / "houdini_home" / "meshy_dcc" / "tex" / "showcase_gltf" / "hull paint.png"
+        assert bound.read_bytes() == b"texture"
         assert shader.parm("basecolor_useTexture").eval() == 1
 
     @pytest.mark.parametrize(
@@ -667,7 +724,7 @@ class TestMaterialModeIsNotSilent:
         assert _extra(result)["materials_imported"] == 1
         assert _warnings(result) == []
         # The File SOP cannot parse glTF (Houdini 21: "Expected array object"); the GLTF SOP reads it.
-        assert hou.registry["/obj/showcase_gltf/gltf1"].parms["filename"].value == str(carrier)
+        assert hou.registry["/obj/showcase_gltf/gltf1"].parms["gltffile"].value == str(carrier)
 
     def test_missing_base_color_parm_warns_instead_of_reporting_success(
         self, script: ModuleType, hou: FakeHou, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

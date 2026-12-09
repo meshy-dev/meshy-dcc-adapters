@@ -83,7 +83,10 @@ def resolve_asset(path: str) -> Dict[str, Any]:
         return skill_success(
             "Resolved asset: {}".format(descriptor["name"]),
             asset=descriptor,
-            prompt=("Pass context.asset to maya_import_to_scene__import_to_scene to load into the current Maya scene."),
+            prompt=(
+                "Pass context.asset as `asset` to maya_import_to_scene__import_to_scene "
+                "to load into the current Maya scene."
+            ),
         )
     except Exception as exc:  # noqa: BLE001
         return skill_exception(exc, message="Failed to resolve asset: {}".format(path))

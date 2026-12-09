@@ -289,27 +289,58 @@ class TestObjectNameAlias:
         assert "object_name" in str(result)
 
 
-def test_import_placement_rotates_quaternion_objects():
-    """Imported glTF objects use QUATERNION; placement.rotate used to write rotation_euler."""
+def _placement(bpy, names, **hint):
     from types import SimpleNamespace
 
-    bpy = make_mock_bpy()
-    obj = _make_obj("Imported")
-    obj.rotation_mode = "QUATERNION"
-    before = obj.rotation_quaternion
-    bpy.data.objects.get.return_value = obj
-    placement = SimpleNamespace(translate=None, rotate=[0, 0, 90], scale=None, parent_name=None)
-
-    warnings = load_and_call(
+    placement = SimpleNamespace(translate=None, rotate=None, scale=None, parent_name=None)
+    vars(placement).update(hint)
+    return load_and_call(
         "blender-import-to-scene/scripts/import_to_scene.py",
         bpy,
         func_name="_apply_placement",
         bpy=bpy,
-        imported_names=["Imported"],
+        imported_names=names,
         placement=placement,
     )
 
+
+def _objects_by_name(bpy, *objects):
+    by_name = {obj.name: obj for obj in objects}
+    bpy.data.objects.get.side_effect = by_name.get
+
+
+def test_import_placement_composes_with_the_roots_transform():
+    """The hint goes on top of what the importer set (e.g. an FBX root's axis rotation), never replaces it.
+
+    Writing the result through matrix_basis also covers glTF objects, whose QUATERNION mode ignores
+    rotation_euler.
+    """
+    bpy = make_mock_bpy()
+    root = _make_obj("Imported")
+    root.rotation_mode = "QUATERNION"
+    before = root.matrix_basis
+    _objects_by_name(bpy, root)
+
+    warnings = _placement(bpy, ["Imported"], rotate=[0, 0, 90])
+
     assert warnings == []
-    assert obj.rotation_euler == [0.0, 0.0, 0.0]
-    assert obj.rotation_quaternion is not before
+    assert root.matrix_basis is not before
+    assert root.rotation_euler == [0.0, 0.0, 0.0]
+
+
+def test_import_placement_moves_the_roots_and_leaves_children_under_them():
+    bpy = make_mock_bpy()
+    root, child, target = _make_obj("Rig"), _make_obj("Body"), _make_obj("Shelf")
+    child.parent = root
+    child_basis = child.matrix_basis
+    _objects_by_name(bpy, root, child, target)
+
+    warnings = _placement(bpy, ["Rig", "Body"], translate=[5, 0, 0], parent_name="Shelf")
+
+    assert warnings == []
+    assert root.parent is target
+    root.matrix_parent_inverse.identity.assert_called_once_with()
+    assert child.parent is root
+    assert child.matrix_basis is child_basis
+    child.matrix_parent_inverse.identity.assert_not_called()
 

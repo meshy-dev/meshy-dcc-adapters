@@ -88,7 +88,7 @@ SKILL_DEFAULTS: Dict[str, ExecAffinity] = {
     "maya-asset-source": ("sync", "any", None),
     "maya-gpu-cache": ("sync", "main", None),
     "maya-hdri": ("sync", "main", None),
-    "maya-import-to-scene": ("async", "main", 120),
+    "maya-import-to-scene": ("sync", "main", 120),
     "maya-instancer": ("sync", "main", None),
     "maya-light-rig": ("sync", "main", None),
     "maya-geometry": ("sync", "main", None),
@@ -268,7 +268,8 @@ def annotate_tool(tool: dict, skill: str) -> bool:
         tool["affinity"] = affinity
         changed = True
 
-    if execution == "async":
+    if execution == "async" or timeout is not None:
+        # A sync tool with a hint keeps it: the main-thread dispatcher waits that long.
         if tool.get("timeout_hint_secs") != timeout:
             tool["timeout_hint_secs"] = timeout
             changed = True

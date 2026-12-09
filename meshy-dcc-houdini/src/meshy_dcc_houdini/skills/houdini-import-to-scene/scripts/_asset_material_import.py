@@ -14,12 +14,14 @@ the look of the asset.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
 import shlex
 import struct
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+from urllib.parse import unquote
 
 # Material assignment parm on OBJ nodes.  ``houdini-lookdev`` reads exactly
 # these two names when listing assignments, so binding through them keeps the
@@ -39,11 +41,36 @@ _OPACITY_PARMS = ("opacity", "opac")
 _BASE_COLOR_TEXTURE_PARMS = ("basecolor_texture",)
 _BASE_COLOR_TEXTURE_ENABLE_PARMS = ("basecolor_useTexture",)
 
+# Principled shader parms for the texture channels other than base colour:
+# (texture parms, enable parms, further settings as (parms, value) pairs).
+CHANNEL_TEXTURE_PARMS: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[Tuple[Tuple[str, ...], Any], ...]]] = {
+    "metallic": (("metallic_texture",), ("metallic_useTexture",), ()),
+    "roughness": (("rough_texture",), ("rough_useTexture",), ()),
+    "normal": (("baseNormal_texture",), ("baseBumpAndNormal_enable",), ((("baseBumpAndNormal_type",), "normal"),)),
+    "bump": (("baseBump_bumpTexture",), ("baseBumpAndNormal_enable",), ((("baseBumpAndNormal_type",), "bump"),)),
+    # The shader multiplies the texture by emitcolor, so it is set to white
+    # rather than left to the node default, which a user can change.
+    "emission": (
+        ("emitcolor_texture",),
+        ("emitcolor_useTexture",),
+        ((("emitint",), 1.0), (("emitcolor",), (1.0, 1.0, 1.0))),
+    ),
+    # Occlusion maps hold linear data; the shader would read an 8-bit one as sRGB.
+    "occlusion": (("occlusion_texture",), ("occlusion_useTexture",), ((("occlusion_textureColorSpace",), "linear"),)),
+    "height": (("dispTex_texture",), ("dispTex_enable",), ()),
+}
+
+# A scalar map can read one component of a packed image: the shader's channel
+# menu is 0 luminance, 1 red, 2 green, 3 blue.
+_MONO_CHANNEL_PARMS = {"metallic": ("metallic_monoChannel",), "roughness": ("rough_monoChannel",)}
+_COMPONENTS = {"red": 1, "green": 2, "blue": 3}
+
 # Suffix -> decoder key, longest first so ``.usda`` beats ``.usd``.
 _MATERIAL_SUFFIXES = (".gltf", ".glb", ".obj", ".usd", ".usda", ".usdc", ".usdz")
 
 _GLB_MAGIC = 0x46546C67
 _GLB_JSON_CHUNK = 0x4E4F534A
+_GLB_BIN_CHUNK = 0x004E4942
 
 
 class CarrierUnreadableError(Exception):
@@ -139,9 +166,10 @@ def _material_spec(
     }
 
 
-def _read_gltf_json(file_path: str) -> Dict[str, Any]:
-    """Return the glTF JSON document for a ``.gltf`` or ``.glb`` file.
+def _read_gltf(file_path: str) -> Tuple[Any, Optional[Tuple[int, int]]]:
+    """Return the glTF JSON document of a ``.gltf`` or ``.glb`` file and where its binary chunk lies.
 
+    The chunk is ``(file offset, length)``, or ``None`` when there is none.
     Raises :class:`CarrierUnreadableError` for a truncated binary container: a
     file cut short would otherwise read as "no materials", the one quiet outcome.
     """
@@ -150,13 +178,15 @@ def _read_gltf_json(file_path: str) -> Dict[str, Any]:
     if len(blob) < 4:
         raise CarrierUnreadableError("glTF carrier is truncated: {0} byte(s), too short for a header".format(len(blob)))
     if struct.unpack_from("<I", blob, 0)[0] != _GLB_MAGIC:
-        return json.loads(blob.decode("utf-8", "replace"))
+        return json.loads(blob.decode("utf-8", "replace")), None
 
     # Binary container: header (magic, version, length) then chunks.
     if len(blob) < 20:
         raise CarrierUnreadableError(
             "GLB carrier is truncated: {0} byte(s), too short for a header and a JSON chunk".format(len(blob))
         )
+    document = None
+    bin_chunk = None
     offset = 12
     while offset + 8 <= len(blob):
         chunk_length, chunk_type = struct.unpack_from("<II", blob, offset)
@@ -166,21 +196,171 @@ def _read_gltf_json(file_path: str) -> Dict[str, Any]:
                     offset, chunk_length, len(blob) - offset - 8
                 )
             )
-        if chunk_type == _GLB_JSON_CHUNK:
+        if chunk_type == _GLB_JSON_CHUNK and document is None:
             payload = blob[offset + 8 : offset + 8 + chunk_length]
-            return json.loads(payload.decode("utf-8", "replace"))
+            document = json.loads(payload.decode("utf-8", "replace"))
+        elif chunk_type == _GLB_BIN_CHUNK and bin_chunk is None:
+            bin_chunk = (offset + 8, chunk_length)
         offset += 8 + chunk_length
-    raise CarrierUnreadableError("GLB carrier holds no JSON chunk")
+    if document is None:
+        raise CarrierUnreadableError("GLB carrier holds no JSON chunk")
+    return document, bin_chunk
+
+
+class EmbeddedImage:
+    """An image stored inside a carrier: *length* bytes at *offset* of *path*, or *data* itself.
+
+    The import writes it out beside the scene under *name* before a shader
+    points at it.
+    """
+
+    def __init__(self, name: str, path: str = "", offset: int = 0, length: int = 0, data: Optional[bytes] = None):
+        self.name = name
+        self.path = path
+        self.offset = offset
+        self.length = length
+        self.data = data
+
+    def read(self) -> bytes:
+        if self.data is not None:
+            return self.data
+        with open(self.path, "rb") as handle:
+            handle.seek(self.offset)
+            data = handle.read(self.length)
+        if len(data) != self.length:
+            raise OSError("{0} ends before its image does".format(self.path))
+        return data
+
+
+# The image types the glTF core allows; extensions such as KTX2 or WebP point
+# at their image through the texture's extension, not its ``source``.
+_GLTF_IMAGE_SUFFIXES = {"image/png": ".png", "image/jpeg": ".jpg"}
+
+
+def _data_uri(uri: str) -> Tuple[str, bytes]:
+    """Decode a base64 ``data:`` URI into ``(mime type, bytes)``."""
+    header, _, payload = uri.partition(",")
+    if not header.endswith(";base64"):
+        raise ValueError("only base64 data URIs are read")
+    return header[len("data:") : -len(";base64")], base64.b64decode(payload)
+
+
+def _gltf_image_name(image: Mapping[str, Any], carrier: str, index: int) -> str:
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.splitext(str(image.get("name") or ""))[0]).strip("._")
+    return name or "{0}_image{1}".format(os.path.splitext(os.path.basename(carrier))[0], index)
+
+
+def _gltf_texture_source(
+    document: Mapping[str, Any], info: Any, carrier: str, bin_chunk: Optional[Tuple[int, int]]
+) -> Tuple[Any, Optional[str], Optional[int]]:
+    """Resolve a glTF texture reference to ``(source, issue, image index)``.
+
+    *source* is a local file path or an :class:`EmbeddedImage`; *issue* says
+    why there is none. External images must lie in the carrier's folder.
+    """
+    if not isinstance(info, Mapping) or not isinstance(info.get("index"), int):
+        return None, "the texture reference names no texture", None
+    if info.get("texCoord", 0) != 0:
+        return None, "it reads texture coordinate set {0}; the shader reads the first".format(info["texCoord"]), None
+    textures = document.get("textures") or []
+    images = document.get("images") or []
+    texture = textures[info["index"]] if 0 <= info["index"] < len(textures) else {}
+    index = texture.get("source") if isinstance(texture, Mapping) else None
+    if not isinstance(index, int) or not 0 <= index < len(images) or not isinstance(images[index], Mapping):
+        return None, "texture {0} has no PNG or JPEG image".format(info["index"]), None
+    try:
+        source, issue = _gltf_image(document, index, carrier, bin_chunk)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:  # a malformed image entry
+        source, issue = None, "image {0} could not be read: {1}".format(index, exc)
+    return source, issue, (index if issue is None else None)
+
+
+def _gltf_image(
+    document: Mapping[str, Any], index: int, carrier: str, bin_chunk: Optional[Tuple[int, int]]
+) -> Tuple[Any, Optional[str]]:
+    """Locate glTF image *index*: a file beside the carrier, a data URI, or a slice of the GLB's binary chunk."""
+    image = document["images"][index]
+    name = _gltf_image_name(image, carrier, index)
+    uri = image.get("uri")
+    if isinstance(uri, str) and not uri.startswith("data:"):
+        folder = os.path.dirname(os.path.abspath(carrier))
+        path = _local_file_path(folder, unquote(uri), folder)
+        if path is None:
+            return None, "image {0} is not an existing local file in the asset folder: {1}".format(index, uri)
+        if not path.lower().endswith((".png", ".jpg", ".jpeg")):
+            return None, "image {0} is not PNG or JPEG: {1}".format(index, uri)
+        return path, None
+    mime, data = _data_uri(uri) if isinstance(uri, str) else (image.get("mimeType"), None)
+    suffix = _GLTF_IMAGE_SUFFIXES.get(mime)
+    if suffix is None:
+        return None, "image {0} is {1}, not PNG or JPEG".format(index, mime or "of an unknown type")
+    if data is not None:
+        return EmbeddedImage(name + suffix, data=data), None
+    views = document.get("bufferViews") or []
+    view = views[image["bufferView"]] if 0 <= image.get("bufferView", -1) < len(views) else None
+    buffers = document.get("buffers") or []
+    if view is None or view.get("buffer") != 0 or not buffers or "uri" in buffers[0] or bin_chunk is None:
+        return None, "image {0} is not in the GLB's binary chunk".format(index)
+    offset, length = int(view.get("byteOffset", 0)), int(view["byteLength"])
+    start, size = bin_chunk
+    if offset < 0 or length <= 0 or offset + length > size:
+        return None, "image {0} runs past the GLB's binary chunk".format(index)
+    return EmbeddedImage(name + suffix, path=carrier, offset=start + offset, length=length), None
+
+
+def _gltf_material_textures(
+    spec: Dict[str, Any],
+    material: Mapping[str, Any],
+    document: Mapping[str, Any],
+    carrier: str,
+    bin_chunk: Optional[Tuple[int, int]],
+) -> None:
+    """Add the textures of a glTF *material* that the principled shader can take to *spec*."""
+    pbr = material.get("pbrMetallicRoughness") or {}
+    slots = {
+        "base_color": pbr.get("baseColorTexture"),
+        "metallic_roughness": pbr.get("metallicRoughnessTexture"),
+        "normal": material.get("normalTexture"),
+        "occlusion": material.get("occlusionTexture"),
+        # glTF multiplies the emissive texture by emissiveFactor, which is
+        # black when absent: under a black factor it is not part of the look.
+        "emission": material.get("emissiveTexture") if spec.get("emissive") else None,
+    }
+    textures: Dict[str, Any] = {}
+    issues: Dict[str, str] = {}
+    images: Dict[str, Optional[int]] = {}
+    for slot, info in slots.items():
+        if info is None:
+            continue
+        source, issue, image = _gltf_texture_source(document, info, carrier, bin_chunk)
+        if issue:
+            issues[slot] = issue
+        else:
+            textures[slot], images[slot] = source, image
+    if "occlusion" in textures and images["occlusion"] == images.get("metallic_roughness"):
+        del textures["occlusion"]
+        issues["occlusion"] = "it is packed into the metallic-roughness image, and the shader reads all of its channels"
+    if "base_color" in textures:
+        spec["base_color_texture"] = textures.pop("base_color")
+    if "base_color" in issues:
+        spec["base_color_texture_issue"] = issues.pop("base_color")
+    packed = textures.pop("metallic_roughness", None)
+    if packed is not None:
+        # glTF packs roughness in green and metallic in blue.
+        textures["metallic"] = textures["roughness"] = packed
+        spec["channel_components"] = {"metallic": "blue", "roughness": "green"}
+    spec["channel_textures"] = textures
+    spec["channel_texture_issues"] = issues
 
 
 def _decode_gltf(file_path: str) -> Optional[List[Dict[str, Any]]]:
-    """Extract PBR material specs from a glTF/GLB carrier.
+    """Extract PBR material specs from a glTF/GLB carrier, with the textures the shader can take.
 
     Returns ``None`` when the carrier simply declares no materials, and raises
     :class:`CarrierUnreadableError` when it references materials that are not
     there (a mesh pointing at an out-of-range material index).
     """
-    document = _read_gltf_json(file_path)
+    document, bin_chunk = _read_gltf(file_path)
     if not isinstance(document, dict):
         raise CarrierUnreadableError("glTF carrier holds a JSON document that is not an object")
 
@@ -217,16 +397,18 @@ def _decode_gltf(file_path: str) -> Optional[List[Dict[str, Any]]]:
         if isinstance(base_color_factor, (list, tuple)) and len(base_color_factor) > 3:
             alpha = _clamp01(base_color_factor[3], 1.0)
         opacity = alpha if alpha is not None else (1.0 if raw.get("alphaMode", "OPAQUE") == "OPAQUE" else 0.5)
-        specs.append(
-            _material_spec(
-                name=name,
-                base_color=_rgb(base_color_factor, [1.0, 1.0, 1.0]),
-                metallic=pbr.get("metallicFactor", 0.0),
-                roughness=pbr.get("roughnessFactor", 1.0),
-                emissive=_rgb(raw.get("emissiveFactor"), [0.0, 0.0, 0.0]) if raw.get("emissiveFactor") else None,
-                opacity=opacity,
-            )
+        emissive = _rgb(raw.get("emissiveFactor"), [0.0, 0.0, 0.0]) if raw.get("emissiveFactor") else None
+        spec = _material_spec(
+            name=name,
+            base_color=_rgb(base_color_factor, [1.0, 1.0, 1.0]),
+            # glTF's defaults; each factor multiplies its texture.
+            metallic=pbr.get("metallicFactor", 1.0),
+            roughness=pbr.get("roughnessFactor", 1.0),
+            emissive=emissive if emissive and any(emissive) else None,
+            opacity=opacity,
         )
+        _gltf_material_textures(spec, raw, document, file_path, bin_chunk)
+        specs.append(spec)
     return specs
 
 
@@ -298,14 +480,37 @@ def _parse_mtl(mtl_path: str, root: str) -> Dict[str, Dict[str, Any]]:
                 alpha = 1.0
             current["d"] = alpha if keyword == "d" else 1.0 - alpha
         elif keyword == "map_kd":
-            reference = " ".join(values)
-            if not values or values[0].startswith("-"):
-                texture, issue = None, "map_Kd has no filename or uses unsupported texture options"
-            else:
-                texture = _local_file_path(os.path.dirname(mtl_path), reference, root)
-                issue = None if texture else "map_Kd is not an existing local file in the asset folder: " + reference
-            current["map_Kd"], current["map_Kd_issue"] = texture, issue
+            current["map_Kd"], current["map_Kd_issue"] = _mtl_texture("map_Kd", values, mtl_path, root)
+        elif keyword in _MTL_CHANNEL_MAPS:
+            channel = _MTL_CHANNEL_MAPS[keyword]
+            # A bump multiplier is accepted; the shader keeps its own bump scale.
+            options = ("-bm",) if channel in ("bump", "normal") else ()
+            current.setdefault("maps", {})[channel] = _mtl_texture(tokens[0], values, mtl_path, root, options)
     return materials
+
+
+# MTL texture statements beyond ``map_Kd`` and the shader channel each one binds.
+# ``bump``/``map_Bump`` hold a bump (height) map; ``norm`` holds a normal map.
+_MTL_CHANNEL_MAPS = {"map_ke": "emission", "map_bump": "bump", "bump": "bump", "norm": "normal"}
+
+
+def _mtl_texture(
+    statement: str, values: List[str], mtl_path: str, root: str, options: Tuple[str, ...] = ()
+) -> Tuple[Optional[str], Optional[str]]:
+    """Resolve an MTL texture statement to ``(path, issue)``.
+
+    *options* are the one-value flags that may come before the file name; any
+    other flag is an issue, since the shader could not honour it.
+    """
+    while len(values) > 2 and values[0].lower() in options:
+        values = values[2:]
+    if not values or values[0].startswith("-"):
+        return None, "{0} has no filename or uses unsupported texture options".format(statement)
+    reference = " ".join(values)
+    texture = _local_file_path(os.path.dirname(mtl_path), reference, root)
+    return texture, None if texture else "{0} is not an existing local file in the asset folder: {1}".format(
+        statement, reference
+    )
 
 
 def _phong_to_roughness(shininess: float) -> float:
@@ -397,6 +602,11 @@ def _decode_obj(obj_path: str) -> Optional[List[Dict[str, Any]]]:
         if "map_Kd" in record:
             spec["base_color_texture"] = record["map_Kd"]
             spec["base_color_texture_issue"] = record["map_Kd_issue"]
+        maps = dict(record.get("maps") or {})
+        if "normal" in maps and "bump" in maps:
+            maps["bump"] = (None, "the shader takes a bump or a normal map, and the norm map is used")
+        spec["channel_textures"] = {channel: path for channel, (path, issue) in maps.items() if not issue}
+        spec["channel_texture_issues"] = {channel: issue for channel, (_path, issue) in maps.items() if issue}
         specs.append(spec)
     return specs
 
@@ -675,6 +885,23 @@ def _create_shader(network: Any, spec: Dict[str, Any], node_name: str) -> Tuple[
     ):
         unapplied_required.append("base_color_texture")
 
+    components = spec.get("channel_components") or {}
+    for channel, path in (spec.get("channel_textures") or {}).items():
+        texture_parms, enable_parms, settings = CHANNEL_TEXTURE_PARMS[channel]
+        if channel in components:
+            settings = settings + ((_MONO_CHANNEL_PARMS[channel], _COMPONENTS[components[channel]]),)
+        applied = (
+            _set_first_parm(material, texture_parms, path) is not None
+            and _set_first_parm(material, enable_parms, 1) is not None
+        )
+        for names, value in settings:
+            applied = applied and _set_first_parm(material, names, value) is not None
+        if not applied:
+            unapplied_required.append("{0}_texture".format(channel))
+    for channel, issue in (spec.get("channel_texture_issues") or {}).items():
+        unapplied_required.append("{0}_texture ({1})".format(channel, issue))
+
+    # After the emission texture's white emitcolor: a glTF emissiveFactor scales the texture.
     emissive = spec.get("emissive")
     if emissive and any(emissive):
         if _set_first_parm(material, _EMISSIVE_PARMS, emissive) is None:

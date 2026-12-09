@@ -11,6 +11,8 @@ from pathlib import Path
 from types import ModuleType
 from unittest.mock import MagicMock, call
 
+import pytest
+
 
 def _load_bridge_plugin() -> ModuleType:
     path = Path(__file__).parent.parent / "bridge" / "plugin" / "mcp_socket_bridge.py"
@@ -551,6 +553,78 @@ def test_bridge_rejects_empty_brush_path_before_resolving_it() -> None:
     assert response["result"]["error"] == "BRUSH_PATH_MISSING"
 
 
+_TRIANGLE_OBJ = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
+
+
+def test_bridge_refuses_an_obj_without_faces_before_pressing_anything(tmp_path) -> None:
+    """Tool:Import ignores it, and the duplicated active subtool would pass for the import."""
+    bridge = _load_bridge_plugin()
+    asset_file = tmp_path / "empty.obj"
+    asset_file.write_text("# nothing but a comment\nv 0 0 0\n", encoding="utf-8")
+    mock_zbc = MagicMock()
+    mock_zbc.get_active_tool_path.return_value = "/ZBrush/Golem"
+    bridge._import_zbc = lambda: mock_zbc
+
+    result = bridge._import_to_scene(str(asset_file))
+
+    assert (result["success"], result["error"], result["imported_nodes"]) == (False, "NOTHING_IMPORTED", [])
+    mock_zbc.press.assert_not_called()
+
+
+def test_bridge_does_not_report_the_old_subtool_when_zbrush_cannot_read_the_obj(tmp_path) -> None:
+    bridge = _load_bridge_plugin()
+    asset_file = tmp_path / "broken.obj"
+    asset_file.write_text(_TRIANGLE_OBJ + "f 1 2 3\n", encoding="utf-8")
+    mock_zbc = MagicMock()
+    mock_zbc.exists.return_value = True
+    mock_zbc.is_enabled.side_effect = lambda path: path == "Tool:SubTool:Duplicate"
+    mock_zbc.get_subtool_count.side_effect = [1, 2, 2]
+    mock_zbc.get_active_tool_path.return_value = "/ZBrush/Golem"
+    # The copy of the active subtool keeps its 5000 faces: Tool:Import read nothing.
+    mock_zbc.query_mesh3d.return_value = [5000.0]
+    bridge._import_zbc = lambda: mock_zbc
+
+    result = bridge._import_to_scene(str(asset_file))
+
+    assert (result["success"], result["error"], result["imported_nodes"]) == (False, "NOTHING_IMPORTED", [])
+    assert "still in the tool (/ZBrush/Golem)" in result["message"]
+
+
+@pytest.mark.parametrize("zbrush_faces", [2.0, 3.0, 4.0])
+def test_bridge_accepts_reimporting_an_obj_over_its_own_copy(tmp_path, zbrush_faces) -> None:
+    bridge = _load_bridge_plugin()
+    asset_file = tmp_path / "quads.obj"
+    asset_file.write_text("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\nf 1 3 4 2\nf 1 2\n", encoding="utf-8")
+    mock_zbc = MagicMock()
+    mock_zbc.exists.return_value = True
+    mock_zbc.is_enabled.side_effect = lambda path: path == "Tool:SubTool:Duplicate"
+    mock_zbc.get_subtool_count.side_effect = [1, 2, 2]
+    mock_zbc.get_active_tool_path.return_value = "/ZBrush/quads"
+    mock_zbc.query_mesh3d.return_value = [zbrush_faces]
+    bridge._import_zbc = lambda: mock_zbc
+
+    result = bridge._import_to_scene(str(asset_file))
+
+    assert result["success"] is True, result
+
+
+def test_bridge_accepts_an_import_whose_faces_match_the_file(tmp_path) -> None:
+    bridge = _load_bridge_plugin()
+    asset_file = tmp_path / "asset.obj"
+    asset_file.write_text(_TRIANGLE_OBJ, encoding="utf-8")
+    mock_zbc = MagicMock()
+    mock_zbc.exists.return_value = False
+    mock_zbc.get_subtool_count.side_effect = [1, 1]
+    mock_zbc.get_active_tool_path.return_value = "/ZBrush/asset"
+    mock_zbc.query_mesh3d.return_value = [1.0]
+    bridge._import_zbc = lambda: mock_zbc
+
+    result = bridge._import_to_scene(str(asset_file))
+
+    assert result["success"] is True
+    assert result["imported_nodes"] == ["asset"]
+
+
 def test_bridge_rejects_fbx_before_importing_zbrush_commands(tmp_path) -> None:
     bridge = _load_bridge_plugin()
     asset_file = tmp_path / "asset.fbx"
@@ -566,7 +640,7 @@ def test_bridge_rejects_fbx_before_importing_zbrush_commands(tmp_path) -> None:
 def test_bridge_duplicates_active_subtool_before_obj_import(tmp_path) -> None:
     bridge = _load_bridge_plugin()
     asset_file = tmp_path / "asset.obj"
-    asset_file.write_bytes(b"obj")
+    asset_file.write_text(_TRIANGLE_OBJ, encoding="utf-8")
     mock_zbc = MagicMock()
     mock_zbc.exists.return_value = True
     lower_res_enabled = iter((True, True, False))
@@ -636,7 +710,7 @@ def test_bridge_imports_quad_obj(tmp_path) -> None:
 def test_bridge_imports_into_empty_tool_without_duplicate(tmp_path) -> None:
     bridge = _load_bridge_plugin()
     asset_file = tmp_path / "asset.obj"
-    asset_file.write_bytes(b"obj")
+    asset_file.write_text(_TRIANGLE_OBJ, encoding="utf-8")
     mock_zbc = MagicMock()
     mock_zbc.exists.return_value = False
     mock_zbc.get_subtool_count.side_effect = [1, 1]
@@ -653,7 +727,7 @@ def test_bridge_imports_into_empty_tool_without_duplicate(tmp_path) -> None:
 def test_bridge_aborts_import_when_duplicate_fails(tmp_path) -> None:
     bridge = _load_bridge_plugin()
     asset_file = tmp_path / "asset.obj"
-    asset_file.write_bytes(b"obj")
+    asset_file.write_text(_TRIANGLE_OBJ, encoding="utf-8")
     mock_zbc = MagicMock()
     mock_zbc.exists.return_value = True
     mock_zbc.is_enabled.return_value = True

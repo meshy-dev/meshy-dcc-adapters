@@ -127,7 +127,7 @@ def search_assets(
             root_dir=normalized_root.replace("\\", "/"),
             query=query,
             prompt=(
-                "Pass an AssetDescriptor from context.assets to "
+                "Pass an AssetDescriptor from context.assets as `asset` to "
                 "maya_import_to_scene__import_to_scene to load into the scene."
             ),
         )

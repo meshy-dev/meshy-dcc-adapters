@@ -78,7 +78,9 @@ def scan_obj_oversized_faces(
     Streams the file and stops early once ``max_faces`` offenders are found, so
     a hostile or pathological mesh cannot produce an unbounded report.
 
-    Returns a dict with ``ok``, ``faces_checked``, ``oversized`` (a list of
+    Returns a dict with ``ok``, ``faces_checked`` (every ``f`` record),
+    ``polygon_faces`` (those with at least three vertices), ``quad_faces``,
+    ``oversized`` (a list of
     ``{"line": int, "vertex_count": int}``), ``truncated``, ``size_bytes`` and
     an optional ``reason``. A caller must treat ``ok=False`` as "could not
     verify" and refuse the import: failing open would reintroduce the Note.
@@ -105,7 +107,7 @@ def scan_obj_oversized_faces(
         return result
 
     oversized: List[Dict[str, int]] = []
-    faces_checked = 0
+    faces_checked = polygon_faces = quad_faces = 0
     truncated = False
 
     try:
@@ -117,6 +119,8 @@ def scan_obj_oversized_faces(
 
                 faces_checked += 1
                 vertex_count = _face_vertex_count(tokens[1:])
+                polygon_faces += vertex_count >= 3
+                quad_faces += vertex_count == 4
                 if vertex_count > MAX_FACE_VERTICES:
                     oversized.append({"line": line_number, "vertex_count": vertex_count})
                     if len(oversized) >= max_faces:
@@ -128,6 +132,8 @@ def scan_obj_oversized_faces(
 
     result["ok"] = True
     result["faces_checked"] = faces_checked
+    result["polygon_faces"] = polygon_faces
+    result["quad_faces"] = quad_faces
     result["oversized"] = oversized
     result["truncated"] = truncated
     return result

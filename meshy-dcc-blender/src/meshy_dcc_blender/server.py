@@ -39,6 +39,7 @@ from . import (
     _semantic_index,
 )
 from .__version__ import __version__
+from ._scene_import_capability import publish_scene_import
 from .context_snapshot import BlenderContextSnapshotProvider, collect_gateway_metadata
 from .host import BlenderInlineCallableDispatcher
 
@@ -402,7 +403,9 @@ class BlenderMcpServer(DccServerBase):
         """
         from ._safe_stop import attach_safe_stop  # noqa: PLC0415
 
-        super().start(install_atexit_hook=install_atexit_hook)
+        handle = super().start(install_atexit_hook=install_atexit_hook)
+        # Declare scene import as soon as the instance is registered, not on first use.
+        self._gateway_capabilities = publish_scene_import(handle, getattr(self, "_gateway_capabilities", None))
         attach_safe_stop(self)
         # The adapter dispatcher owns the host timer pump; core's inline bridge
         # wrapper in ``_blender_dispatcher`` has no ``start()``.
