@@ -49,6 +49,7 @@ PLUGINS_DIR_ENV = "MESHY_DCC_C4D_PLUGINS_DIR"
 PREFS_ROOT_ENV = "MESHY_DCC_C4D_PREFS_ROOT"
 STATE_ENV = "MESHY_DCC_C4D_STATE_DIR"
 PLUGIN_SOURCE = Path(__file__).resolve().parents[1] / "c4d_plugin" / PLUGIN_FILE
+_WINDOWS = os.name == "nt"
 _PREFS_NAME = re.compile(r"^(?P<install>.+)_(?P<hash>[0-9A-Fa-f]{8})$")
 # "Maxon Cinema 4D R21", "CINEMA 4D R20": releases before R23 run Python 2.7.
 _OLD_RELEASE = re.compile(r"\b[RS](?P<release>\d{2})\b", re.I)
@@ -71,7 +72,7 @@ def default_prefs_root(environ: Optional[Mapping[str, str]] = None) -> Optional[
     configured = source.get(PREFS_ROOT_ENV, "").strip()
     if configured:
         return Path(configured).expanduser()
-    if os.name == "nt":
+    if _WINDOWS:
         appdata = source.get("APPDATA", "").strip()
         return Path(appdata) / "Maxon" if appdata else None
     if sys.platform == "darwin":

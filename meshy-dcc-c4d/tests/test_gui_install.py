@@ -214,7 +214,8 @@ def test_uninstall_with_the_plugins_dir_variable_leaves_the_real_preferences_alo
 
 
 def test_macos_preferences_follow_the_given_home(monkeypatch, tmp_path):
-    monkeypatch.setattr(plugin_install.os, "name", "posix")
+    # Not os.name: pathlib reads it too, and Windows cannot make a PosixPath.
+    monkeypatch.setattr(plugin_install, "_WINDOWS", False)
     monkeypatch.setattr(plugin_install.sys, "platform", "darwin")
 
     root = plugin_install.default_prefs_root({"HOME": str(tmp_path)})
