@@ -732,6 +732,34 @@ def test_an_mtl_in_a_subfolder_brings_the_maps_it_names(download, tmp_path):
 
     assert result["success"] is True
     assert transport.seen_files == ["chair.obj", "custom/bump.png", "mtl/chair.mtl", "mtl/wood.png"]
+    # Cinema 4D reads an OBJ's map names from the OBJ's folder, not the MTL's.
+    folder = Path(result["context"]["extra"]["import_folder"])
+    assert (folder / "mtl" / "chair.mtl").read_text(encoding="utf-8") == (
+        "newmtl m\nmap_Kd mtl/wood.png\nmap_Bump custom/bump.png\n"
+    )
+
+
+def test_an_mtl_in_a_subfolder_may_name_maps_from_the_obj_folder(download, tmp_path):
+    (download / "maps").mkdir()
+    (download / "maps" / "wood.png").write_bytes(b"\x89PNG")
+    (download / "mtl").mkdir()
+    model = _obj(
+        download,
+        "mtllib mtl/chair.mtl\nv 0 0 0\n",
+        "newmtl m\nmap_Kd maps\\wood.png\nmap_Ks maps/gone.png\n",
+        name="mtl/chair.mtl",
+    )
+    transport = FakeTransport(folder=str(tmp_path))
+
+    result = scene_import.import_model(transport, **_request(model))
+
+    assert transport.seen_files == ["chair.obj", "maps/wood.png", "mtl/chair.mtl"]
+    folder = Path(result["context"]["extra"]["import_folder"])
+    assert (folder / "mtl" / "chair.mtl").read_text(encoding="utf-8") == (
+        "newmtl m\nmap_Kd maps/wood.png\nmap_Ks maps/gone.png\n"
+    )
+    missing = [w for w in result["context"]["warnings"] if w["code"] == "missing_textures"]
+    assert missing and "gone.png" in missing[0]["message"]
 
 
 def test_absolute_and_backslashed_map_paths_inside_the_download_are_kept(download, tmp_path):

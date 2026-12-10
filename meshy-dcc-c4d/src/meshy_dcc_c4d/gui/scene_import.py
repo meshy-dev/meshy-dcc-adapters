@@ -327,7 +327,9 @@ def _obj_references(model: Path) -> _ObjFiles:
 
     Nothing outside that folder is opened: a library or map that leaves it, or
     a library that is not ``.mtl`` or a map that is not a picture, is skipped.
-    Map names are read from the MTL's own folder.
+    A map name is read from the MTL's own folder, then from the OBJ's.
+    Cinema 4D's OBJ importer reads map names from the OBJ's folder, so a map
+    of an MTL in a subfolder is rewritten relative to the OBJ's folder.
     """
     source_dir = model.parent
     found = _ObjFiles()
@@ -368,6 +370,8 @@ def _obj_references(model: Path) -> _ObjFiles:
                 continue
             name = match.group(2).strip().strip('"')
             texture = _inside(name, mtl.parent, source_dir)
+            if (texture is None or not texture[0].is_file()) and mtl.parent != source_dir:
+                texture = _inside(name, source_dir, source_dir) or texture
             absolute = Path(name.replace("\\", "/")).is_absolute()
             if texture is None or texture[1].suffix.lower() not in TEXTURE_EXTENSIONS:
                 # An absolute path elsewhere still works once the download is gone.
@@ -378,7 +382,7 @@ def _obj_references(model: Path) -> _ObjFiles:
                 note_missing(name)
                 continue
             found.files.append(texture)
-            usable = Path(os.path.relpath(texture[1], mtl_relative.parent)).as_posix()
+            usable = texture[1].as_posix()
             if usable != name:
                 rewrites[name] = usable
         if rewrites:
@@ -387,7 +391,7 @@ def _obj_references(model: Path) -> _ObjFiles:
 
 
 def _rewrite_mtl(copied: Path, rewrites: Mapping[str, str]) -> None:
-    """Point the copied MTL's maps at the copied pictures (relative, forward slashes)."""
+    """Point the copied MTL's maps at the copied pictures, from the OBJ's folder."""
     try:
         # Bytes that are not UTF-8 (a Latin-1 material name) go back out unchanged.
         text = copied.read_text(encoding="utf-8", errors="surrogateescape")

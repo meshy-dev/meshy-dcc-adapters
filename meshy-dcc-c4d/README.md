@@ -70,9 +70,11 @@ arrive within 5 seconds.
   MTL name: a reference that leaves the folder (an absolute path elsewhere,
   `..` past it, a symbolic link out of it) or that is not a picture is never
   read or copied, and one the copy cannot keep is reported as
-  `missing_textures`. Map paths in the copied MTL become relative with forward
-  slashes. No file overwrites another in the copy; an extra texture whose name
-  is taken gets a numbered one.
+  `missing_textures`. Map paths in the copied MTL are rewritten relative to
+  the OBJ's folder with forward slashes, because Cinema 4D's OBJ importer
+  reads them from there even when the MTL is in a subfolder. No file
+  overwrites another in the copy; an extra texture whose name is taken gets a
+  numbered one.
 - Cinema 4D merges the copy without importer dialogs. The document's frame
   rate and time range stay as they were; a change the importer made is put
   back and reported as a warning. The new objects, materials and layers are

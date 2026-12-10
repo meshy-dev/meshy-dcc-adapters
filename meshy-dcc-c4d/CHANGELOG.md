@@ -37,7 +37,8 @@ adapter this one was forked from.
   with animation) and serves the `cinema4d-scene` skill: `import_model`, `get_scene` and
   `get_status`. Imports copy the model and its textures to a folder that
   stays (only pictures and MTL files inside the model's folder, never over
-  one another), merge without dialogs on the main thread, keep the frame rate
+  one another; MTL map paths are rewritten from the OBJ's folder, where
+  Cinema 4D reads them), merge without dialogs on the main thread, keep the frame rate
   and time range, and make the import one undo step; a merge that fails or
   adds no object is taken back out of the scene. An import answers within
   Core's 120 seconds, and a merge Cinema 4D could not start in time never
