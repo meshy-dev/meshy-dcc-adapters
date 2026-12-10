@@ -20,14 +20,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import mmap
 import os
 import re
 import struct
 import urllib.parse
 import zipfile
 from pathlib import Path
-from typing import Any, Iterator, Optional, Tuple
+from typing import Any, BinaryIO, Iterator, List, Optional, Tuple
 
 from meshy_dcc_touchdesigner.operations import (
     _bounded_text,
@@ -55,16 +54,22 @@ _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 _GLB_MAGIC = b"glTF"
 _GLB_JSON = 0x4E4F534A
 # Where an FBX keeps a path TouchDesigner opens: the FileName, Filename and
-# RelativeFilename of a texture or video, and a KString property flagged
-# XRefUrl (a video's Path). Comments and embedded image data are not paths.
-_FBX_PATH_KEY = re.compile(rb"RelativeFilename|FileName|Filename|XRefUrl")
-_FBX_ASCII_NODE = re.compile(rb':[ \t]*"([^"\r\n]*)"')
-_FBX_ASCII_XREF = re.compile(
-    rb'[ \t]*P:[ \t]*"[^"\r\n]*",[ \t]*"KString",[ \t]*"XRefUrl",[ \t]*"[^"\r\n]*",[ \t]*"([^"\r\n]*)"'
+# RelativeFilename of a texture or video, a KString property flagged XRefUrl
+# (FBX 7, such as a video's Path) and the charptr Path or RelPath of FBX 6.
+# Comments and embedded image data are not paths.
+_FBX_PATH_KEY = re.compile(rb"RelativeFilename|FileName|Filename|XRefUrl|charptr")
+_FBX_ASCII_PATH = re.compile(
+    rb'(?<![\w|])(?:RelativeFilename|FileName|Filename)\s*:\s*"([^"]*)"'
+    rb'|"[^"]*",\s*"KString",\s*"XRefUrl",\s*"[^"]*",\s*"([^"]*)"'
+    rb'|"(?:Rel)?Path",\s*"charptr",\s*"[^"]*",\s*"([^"]*)"'
 )
-_FBX_KSTRING = b"KStringS\x07\x00\x00\x00"
+# What comes before the key in a binary FBX property: the type before XRefUrl,
+# the name before charptr (each a string property: S, a 4-byte length, bytes).
+_FBX_BINARY_BEFORE = {b"XRefUrl": (b"KStringS\x07\x00\x00\x00",), b"charptr": (b"PathS\x07\x00\x00\x00",)}
+_FBX_CHUNK = 8 * 1024 * 1024
 _MAX_PATH_BYTES = 4096
-_MAX_INDENT = 256
+_CONTROL = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_MAX_FBX_PATHS = 100_000
 
 
 class MeshyModelError(RuntimeError):
@@ -253,52 +258,88 @@ def _check_usdz(model: Path) -> None:
             raise MeshyModelError("external_reference", f"{model.name} has an entry outside the package: {name!r}")
 
 
-def _binary_string(data: Any, at: int) -> Optional[Tuple[bytes, int]]:
+def _read_at(stream: BinaryIO, at: int, size: int) -> bytes:
+    stream.seek(at)
+    return stream.read(size)
+
+
+def _binary_string(stream: BinaryIO, at: int) -> Optional[Tuple[bytes, int]]:
     """The binary FBX string property at *at* (``S``, a 4-byte length, the bytes) and the offset after it."""
-    if data[at : at + 1] != b"S" or at + 5 > len(data):
+    head = _read_at(stream, at, 5)
+    if len(head) < 5 or head[:1] != b"S":
         return None
-    length = int.from_bytes(data[at + 1 : at + 5], "little")
-    return data[at + 5 : at + 5 + min(length, _MAX_PATH_BYTES)], at + 5 + length
+    length = int.from_bytes(head[1:], "little")
+    return stream.read(min(length, _MAX_PATH_BYTES)), at + 5 + length
 
 
-def _starts_line(data: Any, at: int) -> bool:
-    """Whether only spaces and tabs come between the start of the line and *at*."""
-    begin = at
-    while begin > 0 and at - begin < _MAX_INDENT and data[begin - 1 : begin] in (b" ", b"\t"):
-        begin -= 1
-    return begin == 0 or data[begin - 1 : begin] in (b"\n", b"\r")
+def _uncommented(line: bytes) -> bytes:
+    """An ASCII FBX line up to its ``;`` comment, if it has one outside quotes."""
+    if b";" not in line:
+        return line
+    quoted = False
+    for index, byte in enumerate(line):
+        if byte == 0x22:
+            quoted = not quoted
+        elif byte == 0x3B and not quoted:
+            return line[:index]
+    return line
 
 
-def _fbx_paths(data: Any) -> Iterator[bytes]:
-    """Each path an FBX (binary or ASCII) gives TouchDesigner to open, as written.
+def _fbx_paths_at(stream: BinaryIO, at: int, key: bytes) -> List[bytes]:
+    """The paths the FBX gives where *key* starts at *at*, read as binary and as ASCII.
 
-    In a binary FBX a node name follows its length byte and is followed by its string property; a P
-    entry is a run of string properties (name, KString, XRefUrl, label, value). In an ASCII FBX the
-    node or the P entry starts a line, so a comment (after ``;``) is never read as one.
+    In a binary FBX a node name follows its length byte and comes before its string property, and a
+    property is a run of string properties (name, type, flag, label, value). In an ASCII FBX the line
+    is read without its comment, and a line of text longer than what is read is refused rather than
+    left unchecked.
     """
-    for match in _FBX_PATH_KEY.finditer(data):
-        start, end, key = match.start(), match.end(), match.group()
-        if key == b"XRefUrl":
-            if data[max(0, start - len(_FBX_KSTRING)) : start] == _FBX_KSTRING:
-                label = _binary_string(data, end)
-                value = _binary_string(data, label[1]) if label is not None else None
-                if value is not None:
-                    yield value[0]
+    begin = max(0, at - _MAX_PATH_BYTES)
+    before = _read_at(stream, begin, at - begin)
+    end = at + len(key)
+    if key in _FBX_BINARY_BEFORE:
+        binary = before.endswith(_FBX_BINARY_BEFORE[key])
+        label = _binary_string(stream, end) if binary else None
+        value = _binary_string(stream, label[1]) if label is not None else None
+    else:
+        value = _binary_string(stream, end) if before[-1:] == bytes([len(key)]) else None
+    paths = [] if value is None else [value[0]]
+    after = _read_at(stream, at, 2 * _MAX_PATH_BYTES)
+    window = before + after
+    line_start = window.rfind(b"\n", 0, len(before)) + 1
+    line_end = window.find(b"\n", len(before))
+    line = window[line_start : len(window) if line_end < 0 else line_end]
+    cut = (begin > 0 and not line_start) or (line_end < 0 and len(after) == 2 * _MAX_PATH_BYTES)
+    if value is None and cut and not _CONTROL.search(line):
+        raise MeshyModelError("model_unreadable", "a line of the FBX is too long to check for texture paths")
+    for match in _FBX_ASCII_PATH.finditer(_uncommented(line)):
+        paths.append(next(group for group in match.groups() if group is not None))
+    return paths
+
+
+def _fbx_paths(stream: BinaryIO) -> Iterator[bytes]:
+    """Each path an FBX (binary or ASCII) gives TouchDesigner to open, as written; read in pieces.
+
+    The file is read, never memory mapped: an exporter can cut it short meanwhile, and reading a
+    mapping past the new end crashes the process instead of raising.
+    """
+    offset, tail, keys = 0, b"", 0
+    while True:
+        stream.seek(offset + len(tail))
+        chunk = stream.read(_FBX_CHUNK)
+        if not chunk:
+            return
+        data = tail + chunk
+        for match in _FBX_PATH_KEY.finditer(data):
+            # A key that ends inside the tail was found with the previous piece.
+            if match.end() <= len(tail):
                 continue
-            line = data.rfind(b"\n", max(0, start - _MAX_PATH_BYTES), start) + 1
-            if line or start < _MAX_PATH_BYTES:
-                found = _FBX_ASCII_XREF.match(data, line)
-                if found is not None:
-                    yield found.group(1)
-            continue
-        if data[start - 1 : start] == bytes([len(key)]):
-            value = _binary_string(data, end)
-            if value is not None:
-                yield value[0]
-        elif _starts_line(data, start):
-            found = _FBX_ASCII_NODE.match(data, end)
-            if found is not None:
-                yield found.group(1)
+            keys += 1
+            if keys > _MAX_FBX_PATHS:
+                raise MeshyModelError("model_unreadable", f"the FBX gives more than {_MAX_FBX_PATHS} paths to check")
+            yield from _fbx_paths_at(stream, offset + match.start(), match.group())
+        # A key cut by the end of this piece is found whole with the next one.
+        keep = min(len(data), len(b"RelativeFilename") - 1)
+        offset, tail = offset + len(data) - keep, data[len(data) - keep :]
 
 
 def _other_host(name: str) -> bool:
@@ -316,22 +357,23 @@ def _check_fbx(model: Path) -> None:
     a network path can authenticate to the remote host. Every path in the file is read."""
     try:
         with model.open("rb") as stream:
-            if os.fstat(stream.fileno()).st_size == 0:
-                return
-            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                for raw in _fbx_paths(data):
-                    # A path that is not UTF-8 still reaches the host.
-                    name = raw.decode("utf-8", "replace")
-                    if _other_host(name):
-                        raise MeshyModelError(
-                            "external_reference",
-                            f"{model.name} names a texture on another host: {name[:200]!r}",
-                            [
-                                "Import the GLB Meshy produced, which embeds its textures, or copy the textures "
-                                "next to the FBX and name them there."
-                            ],
-                        )
-    except (OSError, ValueError) as exc:
+            for raw in _fbx_paths(stream):
+                # A path that is not UTF-8 still reaches the host.
+                name = raw.decode("utf-8", "replace")
+                if _other_host(name):
+                    raise MeshyModelError(
+                        "external_reference",
+                        f"{model.name} names a texture on another host: {name[:200]!r}",
+                        [
+                            "Import the GLB Meshy produced, which embeds its textures, or copy the textures "
+                            "next to the FBX and name them there."
+                        ],
+                    )
+    except MeshyModelError as exc:
+        if exc.code == "model_unreadable":
+            raise MeshyModelError("model_unreadable", f"{model.name}: {exc}") from None
+        raise
+    except OSError as exc:
         raise MeshyModelError("model_unreadable", f"{model.name} could not be read: {exc}") from None
 
 
