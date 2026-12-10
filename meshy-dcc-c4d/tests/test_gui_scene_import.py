@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import shutil
+import sys
 import threading
 import types
 from pathlib import Path
@@ -87,6 +88,12 @@ class FakeTransport(SceneTransport):
         return {"quitting": True, "discarded": ["scene.c4d"] if discard_unsaved else []}
 
 
+@pytest.fixture(autouse=True)
+def _connector_imports(tmp_path: Path, monkeypatch) -> None:
+    """Imports into an unsaved document land in the test's folder, not the real data folder."""
+    monkeypatch.setenv(scene_import.IMPORT_DIR_ENV, str(tmp_path / "connector-imports"))
+
+
 @pytest.fixture
 def download(tmp_path: Path) -> Path:
     """A download folder like the one Core deletes after the import."""
@@ -94,6 +101,14 @@ def download(tmp_path: Path) -> Path:
     folder.mkdir(parents=True)
     (folder / "chair.glb").write_bytes(b"glTF\x02\x00\x00\x00")
     return folder
+
+
+def _symlink(link: Path, target: Path, directory: bool = False) -> None:
+    """Make a symbolic link, or skip where this account may not (Windows without the privilege)."""
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip("cannot make a symbolic link here: %s" % exc)
 
 
 def _request(model: Path, **overrides: Any) -> dict[str, Any]:
@@ -647,7 +662,7 @@ def test_symlinks_out_of_the_download_folder_are_not_followed(download, tmp_path
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "secret.png").write_bytes(b"\x89PNG")
-    (download / "linked").symlink_to(outside, target_is_directory=True)
+    _symlink(download / "linked", outside, directory=True)
     model = _obj(download, "mtllib chair.mtl\nv 0 0 0\n", "newmtl m\nmap_Kd linked/secret.png\n")
 
     persisted = scene_import.persist_sources(model, {}, tmp_path / "kept", "a")
@@ -802,7 +817,7 @@ def test_textures_left_in_a_symlinked_download_folder_are_noticed(tmp_path):
     real = tmp_path / "private"
     (real / "dl").mkdir(parents=True)
     link = tmp_path / "var"
-    link.symlink_to(real, target_is_directory=True)
+    _symlink(link, real, directory=True)
     result = {"textures": [{"file": "a.png", "resolved": str(real / "dl" / "a.png")}]}
 
     warnings = scene_import._texture_warnings(result, link / "dl", link / "kept")
@@ -1007,3 +1022,359 @@ def test_get_scene_refuses_a_build_the_matrix_rules_out(monkeypatch):
 
     assert result["success"] is False
     assert result["error"] == "unsupported_host"
+
+
+# ---------------------------------------------------------------------------
+# Paths that must never reach the file system
+# ---------------------------------------------------------------------------
+
+
+class FileSystemSpy:
+    """Records the paths the file system is asked about.
+
+    ``followed`` holds the ``stat`` calls that follow a link; ``touched`` holds
+    every call (stat, lstat, readlink, realpath, listing, open).
+    """
+
+    def __init__(self, monkeypatch) -> None:
+        import io
+        import os
+
+        self.touched: list[str] = []
+        self.followed: list[str] = []
+        real_stat = os.stat
+
+        def stat(path, *args, follow_symlinks=True, **kwargs):
+            self.touched.append(os.fspath(path) if not isinstance(path, int) else "")
+            if follow_symlinks:
+                self.followed.append(os.fspath(path) if not isinstance(path, int) else "")
+            return real_stat(path, *args, follow_symlinks=follow_symlinks, **kwargs)
+
+        monkeypatch.setattr(os, "stat", stat)
+        for module, name in (
+            (os, "lstat"),
+            (os, "readlink"),
+            (os, "scandir"),
+            (os, "listdir"),
+            (os.path, "realpath"),
+            (os.path, "exists"),
+            (os.path, "isfile"),
+            (os.path, "isdir"),
+            (io, "open"),
+        ):
+            monkeypatch.setattr(module, name, self._recording(getattr(module, name)))
+
+    def _recording(self, function):
+        import os
+
+        def call(path=".", *args, **kwargs):
+            self.touched.append(str(os.fspath(path)) if not isinstance(path, int) else "")
+            return function(path, *args, **kwargs)
+
+        return call
+
+    def saw(self, needle: str) -> list[str]:
+        return [path for path in self.touched if needle in path.replace("\\", "/")]
+
+
+NETWORK_REFERENCES = [
+    "\\\\attacker.invalid\\share\\a.png",
+    "//attacker.invalid/share/a.png",
+    "\\\\?\\UNC\\attacker.invalid\\share\\a.png",
+    "\\\\?\\C:\\attacker.invalid\\a.png",
+    "\\\\.\\attacker.invalid\\a.png",
+    "//?/C:/attacker.invalid/a.png",
+    "smb://attacker.invalid/share/a.png",
+    "file://attacker.invalid/a.png",
+]
+
+
+@pytest.mark.parametrize("windows", [False, True])
+@pytest.mark.parametrize("reference", NETWORK_REFERENCES)
+def test_a_network_or_device_reference_never_reaches_the_file_system(
+    download, monkeypatch, windows, reference
+):
+    monkeypatch.setattr(scene_import, "_WINDOWS", windows)
+    spy = FileSystemSpy(monkeypatch)
+
+    assert scene_import._inside(reference, download, download) is None
+    assert spy.saw("attacker.invalid") == []
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_an_obj_naming_network_paths_imports_without_touching_them(
+    download, tmp_path, monkeypatch, windows
+):
+    monkeypatch.setattr(scene_import, "_WINDOWS", windows)
+    (download / "wood.png").write_bytes(b"\x89PNG")
+    model = _obj(
+        download,
+        "mtllib \\\\attacker.invalid\\share\\evil.mtl\n"
+        "mtllib //attacker.invalid/share/evil2.mtl\n"
+        "mtllib chair.mtl\nv 0 0 0\n",
+        "newmtl m\n"
+        "map_Kd \\\\attacker.invalid\\share\\a.png\n"
+        "map_Ks //attacker.invalid/share/b.png\n"
+        "map_Ka smb://attacker.invalid/share/c.png\n"
+        "map_d \\\\?\\UNC\\attacker.invalid\\share\\d.png\n"
+        "map_Bump wood.png\n",
+    )
+    transport = FakeTransport(folder=str(tmp_path))
+    spy = FileSystemSpy(monkeypatch)
+
+    result = scene_import.import_model(transport, **_request(model))
+
+    assert spy.saw("attacker.invalid") == []
+    assert result["success"] is True
+    assert transport.seen_files == ["chair.mtl", "chair.obj", "wood.png"]
+    folder = Path(result["context"]["extra"]["import_folder"])
+    # Cinema 4D reads the copies, so they name no network path it would open.
+    for kept in ("chair.obj", "chair.mtl"):
+        lines = (folder / kept).read_text(encoding="utf-8").splitlines()
+        assert all("attacker.invalid" not in line for line in lines if not line.startswith("#"))
+    assert "map_Bump wood.png" in (folder / "chair.mtl").read_text(encoding="utf-8")
+    assert "mtllib chair.mtl" in (folder / "chair.obj").read_text(encoding="utf-8")
+    warnings = [w for w in result["context"]["warnings"] if w["code"] == "missing_textures"]
+    assert any("network" in warning["message"] for warning in warnings)
+
+
+def test_listed_textures_on_a_network_share_are_skipped_without_touching_them(
+    download, tmp_path, monkeypatch
+):
+    request = _request(download / "chair.glb")
+    request["descriptor"]["extra"] = {
+        "textures": {"channel_%d" % index: value for index, value in enumerate(NETWORK_REFERENCES)}
+    }
+    transport = FakeTransport(folder=str(tmp_path))
+    spy = FileSystemSpy(monkeypatch)
+
+    result = scene_import.import_model(transport, **request)
+
+    assert spy.saw("attacker.invalid") == []
+    assert result["success"] is True
+    assert transport.seen_files == ["chair.glb"]
+    skipped = [w for w in result["context"]["warnings"] if w["code"] == "missing_textures"]
+    assert len(skipped) == len(NETWORK_REFERENCES)
+
+
+@pytest.mark.parametrize("reference", NETWORK_REFERENCES[:3])
+def test_a_model_on_a_network_share_is_refused_without_touching_it(
+    tmp_path, monkeypatch, reference
+):
+    spy = FileSystemSpy(monkeypatch)
+    transport = FakeTransport(folder=str(tmp_path))
+
+    result = scene_import.import_model(
+        transport, **_request(Path(reference.replace("a.png", "chair.glb")))
+    )
+
+    assert spy.saw("attacker.invalid") == []
+    assert result["error"] == "invalid_path"
+    assert transport.imports == []
+
+
+def test_on_windows_a_reference_on_another_drive_is_never_resolved(download, monkeypatch):
+    monkeypatch.setattr(scene_import, "_WINDOWS", True)
+    spy = FileSystemSpy(monkeypatch)
+
+    assert scene_import._inside("Q:/elsewhere/a.png", download, download) is None
+    assert scene_import._inside("Q:\\elsewhere\\a.png", download, download) is None
+    assert spy.saw("elsewhere") == []
+
+
+# ---------------------------------------------------------------------------
+# NUL bytes and paths that cannot be resolved
+# ---------------------------------------------------------------------------
+
+
+def test_a_nul_byte_in_an_obj_or_mtl_is_skipped_without_crashing(download, tmp_path):
+    (download / "wood.png").write_bytes(b"\x89PNG")
+    model = _obj(
+        download,
+        "mtllib %s\x00.mtl\nmtllib evil\x00.mtl\nmtllib chair.mtl\nv 0 0 0\n" % download,
+        "newmtl m\nmap_Kd %s/evil\x00.png\nmap_Ks evil\x00.png\nmap_Bump wood.png\n" % download,
+    )
+    transport = FakeTransport(folder=str(tmp_path))
+
+    result = scene_import.import_model(transport, **_request(model))
+
+    assert result["success"] is True
+    assert transport.seen_files == ["chair.mtl", "chair.obj", "wood.png"]
+    folder = Path(result["context"]["extra"]["import_folder"])
+    for kept in ("chair.obj", "chair.mtl"):
+        lines = (folder / kept).read_text(encoding="utf-8").splitlines()
+        assert all("\x00" not in line for line in lines if not line.startswith("#"))
+
+
+def test_a_nul_byte_in_a_listed_texture_or_the_model_path_is_refused(download, tmp_path):
+    request = _request(download / "chair.glb")
+    request["descriptor"]["extra"] = {"textures": {"normal": "%s/evil\x00.png" % download}}
+    transport = FakeTransport(folder=str(tmp_path))
+
+    result = scene_import.import_model(transport, **request)
+
+    assert result["success"] is True
+    assert transport.seen_files == ["chair.glb"]
+    assert any(w["code"] == "missing_textures" for w in result["context"]["warnings"])
+
+    refused = scene_import.import_model(transport, **_request(download / "chair\x00.glb"))
+
+    assert refused["error"] == "invalid_path"
+
+
+def test_a_path_that_cannot_be_resolved_counts_as_outside(download, monkeypatch):
+    (download / "wood.png").write_bytes(b"\x89PNG")
+
+    def broken(self, strict=False):
+        raise OSError("cannot resolve")
+
+    monkeypatch.setattr(Path, "resolve", broken)
+
+    assert scene_import._resolved(download / "wood.png") is None
+    assert scene_import._within(download / "wood.png", download) is False
+    assert scene_import._inside("wood.png", download, download) is None
+
+
+def test_an_unexpected_error_is_reported_without_a_traceback(download, tmp_path, monkeypatch):
+    def broken(*args, **kwargs):
+        raise ValueError("boom at /Users/someone/private/path")
+
+    monkeypatch.setattr(scene_import, "persist_sources", broken)
+    monkeypatch.setattr(tools, "transport_from_env", lambda: FakeTransport(folder=str(tmp_path)))
+
+    result = tools.import_model(**_request(download / "chair.glb"))
+
+    assert result["success"] is False
+    assert result["error"] == "import_failed"
+    text = json.dumps(result)
+    assert "Traceback" not in text and "/Users/someone" not in text
+
+
+# ---------------------------------------------------------------------------
+# Links in the folders beside the model and in listed textures
+# ---------------------------------------------------------------------------
+
+
+def test_links_beside_the_model_are_never_followed(download, tmp_path, monkeypatch):
+    outside = tmp_path / "outside"
+    (outside / "deep").mkdir(parents=True)
+    (outside / "secret.png").write_bytes(b"\x89PNG")
+    (outside / "deep" / "more.png").write_bytes(b"\x89PNG")
+    (download / "chair.glb").unlink()
+    (download / "chair.fbx").write_bytes(b"Kaydara FBX Binary")
+    (download / "textures").mkdir()
+    (download / "textures" / "real.png").write_bytes(b"\x89PNG")
+    _symlink(download / "textures" / "secret.png", outside / "secret.png")
+    _symlink(download / "textures" / "inner.png", download / "textures" / "real.png")
+    _symlink(download / "textures" / "deep", outside / "deep", directory=True)
+    _symlink(download / "chair.fbm", outside, directory=True)
+    _symlink(download / "beside.png", outside / "secret.png")
+    transport = FakeTransport(folder=str(tmp_path / "project"))
+    (tmp_path / "project").mkdir()
+    spy = FileSystemSpy(monkeypatch)
+
+    scene_import.import_model(transport, **_request(download / "chair.fbx"))
+
+    assert transport.seen_files == ["chair.fbx", "textures/real.png"]
+    links = (
+        "textures/secret.png",
+        "textures/inner.png",
+        "textures/deep",
+        "chair.fbm",
+        "beside.png",
+    )
+    followed = [path.replace("\\", "/") for path in spy.followed]
+    assert not [path for path in followed if path.endswith(links) or "/outside" in path]
+
+
+def test_a_junction_beside_the_model_is_not_followed(download, tmp_path, monkeypatch):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.png").write_bytes(b"\x89PNG")
+    (download / "chair.glb").unlink()
+    (download / "chair.fbx").write_bytes(b"Kaydara FBX Binary")
+    (download / "textures" / "maps").mkdir(parents=True)
+    (download / "textures" / "maps" / "secret.png").write_bytes(b"\x89PNG")
+    (download / "textures" / "own.png").write_bytes(b"\x89PNG")
+    # Python before 3.12 cannot tell a junction on its own; the package's check stands in here.
+    junction = download / "textures" / "maps"
+    real_check = scene_import._is_link_or_reparse
+    monkeypatch.setattr(
+        scene_import, "_is_link_or_reparse", lambda path: path == junction or real_check(path)
+    )
+    transport = FakeTransport(folder=str(tmp_path / "project"))
+    (tmp_path / "project").mkdir()
+
+    scene_import.import_model(transport, **_request(download / "chair.fbx"))
+
+    assert transport.seen_files == ["chair.fbx", "textures/own.png"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="NTFS junctions exist on Windows only")
+def test_a_real_ntfs_junction_beside_the_model_is_not_followed(download, tmp_path):
+    import _winapi
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.png").write_bytes(b"\x89PNG")
+    (download / "chair.glb").unlink()
+    (download / "chair.fbx").write_bytes(b"Kaydara FBX Binary")
+    (download / "textures").mkdir()
+    (download / "textures" / "own.png").write_bytes(b"\x89PNG")
+    _winapi.CreateJunction(str(outside), str(download / "textures" / "maps"))
+    _winapi.CreateJunction(str(outside), str(download / "chair.fbm"))
+    transport = FakeTransport(folder=str(tmp_path / "project"))
+    (tmp_path / "project").mkdir()
+
+    scene_import.import_model(transport, **_request(download / "chair.fbx"))
+
+    assert transport.seen_files == ["chair.fbx", "textures/own.png"]
+
+
+def test_a_listed_texture_that_is_a_link_is_skipped(download, tmp_path):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("PRIVATE", encoding="utf-8")
+    picture = tmp_path / "real.png"
+    picture.write_bytes(b"\x89PNG")
+    _symlink(tmp_path / "disguised.png", secret)
+    _symlink(tmp_path / "alias.png", picture)
+    request = _request(download / "chair.glb")
+    request["descriptor"]["extra"] = {
+        "textures": {
+            "normal": str(tmp_path / "disguised.png"),
+            "rough": str(tmp_path / "alias.png"),
+        }
+    }
+    transport = FakeTransport(folder=str(tmp_path / "project"))
+    (tmp_path / "project").mkdir()
+
+    result = scene_import.import_model(transport, **request)
+
+    assert transport.seen_files == ["chair.glb"]
+    folder = Path(result["context"]["extra"]["import_folder"])
+    assert all(b"PRIVATE" not in item.read_bytes() for item in folder.rglob("*") if item.is_file())
+    skipped = [w for w in result["context"]["warnings"] if w["code"] == "missing_textures"]
+    assert len(skipped) == 2
+
+
+def test_a_crlf_mtl_keeps_its_line_ends(download, tmp_path):
+    (download / "custom").mkdir()
+    (download / "custom" / "albedo.png").write_bytes(b"\x89PNG")
+    model = _obj(download, "mtllib chair.mtl\r\nv 0 0 0\r\n")
+    (download / "chair.mtl").write_bytes(
+        b"newmtl m\r\nmap_Kd " + str(download / "custom" / "albedo.png").encode() + b"\r\n"
+    )
+
+    persisted = scene_import.persist_sources(model, {}, tmp_path / "kept", "a")
+
+    assert (persisted.folder / "chair.mtl").read_bytes() == (
+        b"newmtl m\r\nmap_Kd custom/albedo.png\r\n"
+    )
+
+
+def test_imported_node_names_carry_no_control_characters(download, tmp_path):
+    transport = FakeTransport(folder=str(tmp_path), nodes=("Chair\x1b[31m\nRed\x00", "\x07"))
+
+    result = scene_import.import_model(transport, **_request(download / "chair.glb"))
+
+    assert result["context"]["imported_nodes"] == ["Chair[31mRed", "Null"]

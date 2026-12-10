@@ -197,7 +197,10 @@ class PluginBridgeTransport(SceneTransport):
             raise TransportError(
                 "Cinema 4D returned an invalid response", "bad_response", outcome_unknown=unknown
             )
-        if not hmac.compare_digest(str(response.get("id") or ""), request_id):
+        # Bytes: compare_digest refuses str with characters outside ASCII.
+        if not hmac.compare_digest(
+            str(response.get("id") or "").encode("utf-8"), request_id.encode("utf-8")
+        ):
             raise TransportError(
                 "Cinema 4D answered another request", "bad_response", outcome_unknown=unknown
             )

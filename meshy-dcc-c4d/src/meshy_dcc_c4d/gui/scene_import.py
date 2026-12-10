@@ -27,10 +27,20 @@ Only files inside the model's folder are taken from what the model and its MTL
 name: a reference that leaves the folder (an absolute path elsewhere, ``..``
 past the folder, a symbolic link out of it) or that is not a picture is never
 read or copied. A file never overwrites another in the copy.
+
+Nothing on a network share is opened, and no path with a NUL byte reaches the
+file system: a UNC or device path (``\\\\server\\share``, ``//server``,
+``\\\\?\\``, ``\\\\.\\``), a URL, a drive mapped to a share, or a link to one is
+refused before anything resolves or stats it (on Windows, opening such a path
+already authenticates to the remote host). The copied OBJ and MTL keep no
+such reference, so Cinema 4D does not open it either. The folders beside the
+model are listed without following a link or junction, and a listed texture
+may not be a link.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -51,7 +61,10 @@ from meshy_dcc_core.asset_import import (
 )
 from meshy_dcc_core.skill import skill_error, skill_success
 
+from ..bridge import _is_link_or_reparse
 from .transport import SceneTransport, TransportError
+
+logger = logging.getLogger(__name__)
 
 #: Formats this connector declares, most preferred first.
 FORMATS = ("glb", "fbx", "obj")
@@ -88,6 +101,9 @@ UNSAVED_DOCUMENT = "unsaved_document"
 IMPORT_BUDGET_SECS = 110.0
 # Less than this left for the merge after the copy: give up before asking Cinema 4D.
 MIN_MERGE_SECS = 5.0
+_WINDOWS = os.name == "nt"
+_DRIVE_REMOTE = 4
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 # A texture statement, its options (on/off, channel and type arguments included)
 # and the file name.
 _MTL_MAP = re.compile(
@@ -167,12 +183,24 @@ def _parse_descriptor(descriptor: Any) -> AssetDescriptor:
 
 
 def _model_file(variant: AssetFileVariant) -> Path:
-    path = Path(variant.local_path)
+    text = str(variant.local_path or "")
+    if _unsafe(text):
+        raise ImportRefused(
+            "invalid_path",
+            "local_path must be a local file: not a network path, a URL or a path with a NUL byte",
+        )
+    path = Path(text)
     if not path.is_absolute():
         raise ImportRefused("invalid_path", "local_path must be absolute: %s" % path)
-    if not path.is_file():
-        raise ImportRefused("file_not_found", "The model file does not exist: %s" % path)
-    if path.stat().st_size > MAX_FILE_SIZE_MB * 1024 * 1024:
+    if _links_to_network(path):
+        raise ImportRefused("invalid_path", "local_path leads to a network path: %s" % path)
+    try:
+        if not path.is_file():
+            raise ImportRefused("file_not_found", "The model file does not exist: %s" % path)
+        size = path.stat().st_size
+    except OSError as exc:
+        raise ImportRefused("file_not_found", "The model file cannot be read: %s" % path) from exc
+    if size > MAX_FILE_SIZE_MB * 1024 * 1024:
         raise ImportRefused(
             "file_too_large", "The model is larger than %d MB: %s" % (MAX_FILE_SIZE_MB, path)
         )
@@ -239,17 +267,86 @@ def _slug(value: str) -> str:
     return text or "asset"
 
 
-def _resolved(path: Path) -> Path:
+def _remote_drive(text: str) -> bool:
+    """On Windows, whether *text* starts with a drive mapped to a network share; opens nothing."""
+    match = re.match(r"^([A-Za-z]:)[\\/]", text)
+    if not _WINDOWS or match is None:
+        return False
     try:
-        return path.resolve()
-    except (OSError, RuntimeError):
-        return path.absolute()
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        return kernel32.GetDriveTypeW(match.group(1) + "\\") == _DRIVE_REMOTE
+    except (AttributeError, OSError):
+        return False
+
+
+def _unsafe(text: str) -> bool:
+    """Whether a path must never reach the file system.
+
+    A NUL byte, a URL, a UNC or device path in any mix of slashes
+    (``\\\\server\\share``, ``//server/share``, ``\\\\?\\``, ``\\\\.\\``), or on
+    Windows a drive mapped to a network share. Read from the text alone.
+    """
+    if "\x00" in text or "://" in text:
+        return True
+    slashed = text.strip().strip('"').replace("\\", "/")
+    return slashed.startswith("//") or _remote_drive(slashed)
+
+
+def _unsafe_target(target: str) -> bool:
+    """`_unsafe` for where a link points; Windows writes a local target as ``\\\\?\\C:\\...``."""
+    local = re.match(r"^[\\/]{2}\?[\\/]([A-Za-z]:(?:[\\/].*)?)$", target, re.DOTALL)
+    return _unsafe(local.group(1) if local else target)
+
+
+def _links_to_network(path: Path) -> bool:
+    """Whether a link (or junction) on the way to *path* leads to a network path.
+
+    Reads each link with ``os.readlink`` and never opens what it points at.
+    """
+    pending = list(path.parts)
+    if not pending:
+        return False
+    current = Path(pending.pop(0))
+    hops = 0
+    while pending:
+        current = current / pending.pop(0)
+        try:
+            target = os.readlink(current)
+        except (OSError, ValueError):
+            continue
+        hops += 1
+        if hops > 40 or _unsafe_target(target):
+            return True
+        followed = Path(target) if Path(target).is_absolute() else current.parent / target
+        parts = list(followed.parts)
+        current = Path(parts[0])
+        pending = parts[1:] + pending
+    return False
+
+
+def _resolved(path: Path) -> Optional[Path]:
+    """*path* with links followed; ``None`` when it may not be resolved or cannot be.
+
+    A network path, or one a link leads to the network, is never resolved.
+    """
+    if _unsafe(str(path)) or _links_to_network(path):
+        return None
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return None if _unsafe_target(str(resolved)) else resolved
 
 
 def _within(path: Path, root: Path) -> bool:
-    """Whether *path* is *root* or below it once symbolic links are followed."""
+    """Whether *path* is *root* or below it once links are followed; ``False`` when unsure."""
+    resolved, resolved_root = _resolved(path), _resolved(root)
+    if resolved is None or resolved_root is None:
+        return False
     try:
-        _resolved(path).relative_to(_resolved(root))
+        resolved.relative_to(resolved_root)
     except ValueError:
         return False
     return True
@@ -265,17 +362,29 @@ def _inside(reference: str, base: Path, source_dir: Path) -> Optional[tuple[Path
     A relative *reference* is read from *base*. Backslashes count as
     separators. ``None`` for a reference that leaves the folder: an absolute
     path elsewhere, ``..`` past the folder, a symbolic link out of it, a
-    Windows drive path on another system or a drive-relative one (``D:x.png``).
+    Windows drive path on another system, a drive-relative one (``D:x.png``)
+    or one on another drive than the folder's. A network, device or URL path
+    or one with a NUL byte is ``None`` before anything touches the file system.
     """
-    text = reference.strip().strip('"').replace("\\", "/")
-    if not text or (os.name != "nt" and PureWindowsPath(text).drive):
+    text = reference.strip().strip('"')
+    if not text or _unsafe(text):
         return None
-    candidate = Path(text)
-    if candidate.drive and not candidate.root:
+    text = text.replace("\\", "/")
+    written = PureWindowsPath(text)
+    if written.drive and (
+        not _WINDOWS
+        or not written.root
+        or written.drive.casefold() != PureWindowsPath(str(source_dir)).drive.casefold()
+    ):
         return None
     root = _resolved(source_dir)
+    if root is None:
+        return None
+    candidate = Path(text)
     if candidate.is_absolute():
         source = _resolved(candidate)
+        if source is None:
+            return None
         try:
             relative = source.relative_to(root)
         except ValueError:
@@ -299,12 +408,23 @@ class _ObjFiles:
     files: list[tuple[Path, Path]] = field(default_factory=list)
     #: Relative names the OBJ or its MTL use that cannot be kept with the copy.
     missing: list[str] = field(default_factory=list)
-    #: Per MTL (relative path in the copy): written map name -> name that works in the copy.
-    rewrites: dict[Path, dict[str, str]] = field(default_factory=dict)
+    #: Per MTL (relative path in the copy): written map name -> name that works in the copy,
+    #: or ``None`` to leave the map out of the copy.
+    rewrites: dict[Path, dict[str, Optional[str]]] = field(default_factory=dict)
+    #: Network, device, URL or NUL names the OBJ or its MTL use; never opened or kept.
+    unsafe: list[str] = field(default_factory=list)
+    #: Whether an ``mtllib`` line of the OBJ names such a path.
+    unsafe_library: bool = False
 
 
-def _mtl_libraries(model: Path) -> list[str]:
+def _unsafe_library_line(rest: str) -> bool:
+    return _unsafe(rest) or any(_unsafe(name) for name in rest.split())
+
+
+def _mtl_libraries(model: Path) -> tuple[list[str], bool]:
+    """The MTL names an OBJ gives, and whether any ``mtllib`` line names a network path."""
     libraries: list[str] = []
+    unsafe = False
     try:
         with model.open("r", encoding="utf-8", errors="surrogateescape") as stream:
             for line in stream:
@@ -312,14 +432,15 @@ def _mtl_libraries(model: Path) -> list[str]:
                 if len(parts) != 2 or parts[0] != "mtllib":
                     continue
                 rest = parts[1].strip()
+                unsafe = unsafe or _unsafe_library_line(rest)
+                if len(libraries) >= MAX_MTL_LIBRARIES:
+                    continue
                 # One name with spaces, else several names.
                 whole = _inside(rest, model.parent, model.parent)
                 libraries.extend([rest] if whole and whole[0].is_file() else rest.split())
-                if len(libraries) >= MAX_MTL_LIBRARIES:
-                    break
     except OSError:
         pass
-    return libraries[:MAX_MTL_LIBRARIES]
+    return libraries[:MAX_MTL_LIBRARIES], unsafe
 
 
 def _obj_references(model: Path) -> _ObjFiles:
@@ -338,7 +459,15 @@ def _obj_references(model: Path) -> _ObjFiles:
         if name not in found.missing:
             found.missing.append(name)
 
-    for library in _mtl_libraries(model):
+    def note_unsafe(name: str) -> None:
+        if name not in found.unsafe:
+            found.unsafe.append(name)
+
+    libraries, found.unsafe_library = _mtl_libraries(model)
+    for library in libraries:
+        if _unsafe(library):
+            note_unsafe(library)
+            continue
         place = _inside(library, source_dir, source_dir)
         # The copied OBJ keeps its mtllib lines, so only a relative library works from the copy.
         absolute = Path(library.replace("\\", "/")).is_absolute() or bool(
@@ -369,6 +498,11 @@ def _obj_references(model: Path) -> _ObjFiles:
             if not match:
                 continue
             name = match.group(2).strip().strip('"')
+            if _unsafe(name):
+                # Left out of the copy, so Cinema 4D does not open it either.
+                note_unsafe(name)
+                rewrites[name] = None
+                continue
             texture = _inside(name, mtl.parent, source_dir)
             if (texture is None or not texture[0].is_file()) and mtl.parent != source_dir:
                 texture = _inside(name, source_dir, source_dir) or texture
@@ -390,11 +524,15 @@ def _obj_references(model: Path) -> _ObjFiles:
     return found
 
 
-def _rewrite_mtl(copied: Path, rewrites: Mapping[str, str]) -> None:
-    """Point the copied MTL's maps at the copied pictures, from the OBJ's folder."""
+def _rewrite_mtl(copied: Path, rewrites: Mapping[str, Optional[str]]) -> None:
+    """Point the copied MTL's maps at the copied pictures, from the OBJ's folder.
+
+    A map rewritten to ``None`` is commented out. Line ends are kept as they are.
+    """
     try:
         # Bytes that are not UTF-8 (a Latin-1 material name) go back out unchanged.
-        text = copied.read_text(encoding="utf-8", errors="surrogateescape")
+        with copied.open("r", encoding="utf-8", errors="surrogateescape", newline="") as stream:
+            text = stream.read()
     except OSError:
         return
     changed = False
@@ -403,13 +541,99 @@ def _rewrite_mtl(copied: Path, rewrites: Mapping[str, str]) -> None:
         body = line.rstrip("\r\n")
         match = _MTL_MAP.match(body)
         if match:
-            usable = rewrites.get(match.group(2).strip().strip('"'))
-            if usable is not None:
-                line = match.group(1) + usable + line[len(body) :]
+            name = match.group(2).strip().strip('"')
+            if name in rewrites:
+                usable = rewrites[name]
+                if usable is None:
+                    line = "# " + line
+                else:
+                    line = match.group(1) + usable + line[len(body) :]
                 changed = True
         lines.append(line)
     if changed:
-        copied.write_text("".join(lines), encoding="utf-8", errors="surrogateescape")
+        with copied.open("w", encoding="utf-8", errors="surrogateescape", newline="") as stream:
+            stream.write("".join(lines))
+
+
+def _drop_unsafe_libraries(copied: Path) -> None:
+    """Comment out the copied OBJ's ``mtllib`` lines that name a network path, as bytes."""
+    partial = copied.with_name(copied.name + ".partial")
+    with copied.open("rb") as source, partial.open("wb") as target:
+        for line in source:
+            parts = line.split(None, 1)
+            if len(parts) == 2 and parts[0] == b"mtllib":
+                if _unsafe_library_line(parts[1].decode("utf-8", "surrogateescape").strip()):
+                    line = b"# " + line
+            target.write(line)
+    os.replace(str(partial), str(copied))
+
+
+def _listed_texture(value: str) -> Optional[Path]:
+    """The picture a ``descriptor.extra.textures`` entry names, or ``None`` when it is not copied.
+
+    Only a local picture file that is not itself a link or junction, judged by
+    the file it is; nothing is opened before the path is known to be local.
+    """
+    if _unsafe(value):
+        return None
+    source = Path(value)
+    if not source.is_absolute() or source.suffix.lower() not in TEXTURE_EXTENSIONS:
+        return None
+    if _links_to_network(source) or _is_link_or_reparse(source):
+        return None
+    resolved = _resolved(source)
+    if resolved is None or resolved.suffix.lower() not in TEXTURE_EXTENSIONS:
+        return None
+    try:
+        return resolved if resolved.is_file() else None
+    except OSError:
+        return None
+
+
+def _files_beside(model: Path, source_root: Path, root: Path) -> list[tuple[Path, Path]]:
+    """Pictures and MTLs beside *model* and in its texture folders, as (file, path in the copy).
+
+    No link or junction is followed: each is skipped before anything stats
+    what it points at. *source_root* is the model's folder with links
+    followed; files under *root* (earlier copies) are skipped.
+    """
+    source_dir = model.parent
+    root_real = _resolved(root)
+    if root_real is None:
+        return []
+
+    def earlier_copy(path: Path) -> bool:
+        # No link below the model's folder is followed, so this is where *path* really is.
+        real = source_root / path.relative_to(source_dir)
+        return real == root_real or root_real in real.parents
+
+    def listing(folder: Path) -> list[Path]:
+        try:
+            with os.scandir(folder) as entries:
+                return [folder / name for name in sorted(entry.name for entry in entries)]
+        except OSError:
+            return []
+
+    found: list[tuple[Path, Path]] = []
+    folders = []
+    for entry in listing(source_dir):
+        if entry == model or _is_link_or_reparse(entry) or earlier_copy(entry):
+            continue
+        name = entry.name.lower()
+        if entry.suffix.lower() in SIDECAR_EXTENSIONS and entry.is_file():
+            found.append((entry, Path(entry.name)))
+        elif (name in TEXTURE_FOLDERS or name == model.stem.lower() + ".fbm") and entry.is_dir():
+            folders.append(entry)
+    while folders:
+        folder = folders.pop(0)
+        for item in listing(folder):
+            if _is_link_or_reparse(item) or earlier_copy(item):
+                continue
+            if item.is_dir():
+                folders.append(item)
+            elif item.suffix.lower() in SIDECAR_EXTENSIONS and item.is_file():
+                found.append((item, item.relative_to(source_dir)))
+    return found
 
 
 def persist_sources(
@@ -438,6 +662,8 @@ def _persist_into(
     source_dir = model.parent
     persisted = PersistedSources(folder=folder, model=folder / model.name)
     source_root = _resolved(source_dir)
+    if source_root is None:
+        raise OSError("The model's folder cannot be resolved: %s" % source_dir)
 
     planned: dict[Path, Path] = {}
     # Case-folded name in the copy -> the file bound for it.
@@ -452,13 +678,16 @@ def _persist_into(
             return None
         if not _within(folder / relative, folder):
             return None
+        real = _resolved(source)
+        if real is None:
+            return None
         name = relative.as_posix().casefold()
         if name in used:
             # The same file reached another way keeps its place; another file
             # never overwrites it.
-            return relative if used[name] == _resolved(source) else None
+            return relative if used[name] == real else None
         planned[key] = relative
-        used[name] = _resolved(source)
+        used[name] = real
         return relative
 
     def plan_unique(source: Path, relative: Path) -> Optional[Path]:
@@ -476,50 +705,24 @@ def _persist_into(
     inside: list[tuple[str, Path, Path]] = []
     outside: list[tuple[str, Path]] = []
     for channel, value in list(textures.items())[:MAX_EXTRA_TEXTURES]:
-        source = Path(value)
-        if (
-            not source.is_absolute()
-            or source.suffix.lower() not in TEXTURE_EXTENSIONS
-            or not source.is_file()
-        ):
+        source = _listed_texture(value)
+        if source is None:
             persisted.warnings.append(
                 ImportWarning(
                     code=ImportWarningCode.MISSING_TEXTURES,
-                    message="The %s texture is not a picture file and was skipped" % channel,
+                    message="The %s texture is not a local picture file (a network path or a "
+                    "link is never read) and was skipped" % channel,
                 )
             )
             continue
-        resolved = _resolved(source)
         try:
-            inside.append((channel, source, resolved.relative_to(source_root)))
+            inside.append((channel, source, source.relative_to(source_root)))
         except ValueError:
             outside.append((channel, source))
 
     extras: list[tuple[Path, Path]] = []
-    entries: list[Path] = []
     if model.suffix.lower() != ".glb":
-        try:
-            entries = sorted(source_dir.iterdir())
-        except OSError:
-            entries = []
-    for entry in entries:
-        if entry.is_symlink() or entry == model or _within(entry, root):
-            continue
-        if entry.is_file() and entry.suffix.lower() in SIDECAR_EXTENSIONS:
-            extras.append((entry, Path(entry.name)))
-        elif entry.is_dir() and (
-            entry.name.lower() in TEXTURE_FOLDERS
-            or entry.name.lower() == model.stem.lower() + ".fbm"
-        ):
-            for item in sorted(entry.rglob("*")):
-                if (
-                    item.suffix.lower() in SIDECAR_EXTENSIONS
-                    and item.is_file()
-                    and not item.is_symlink()
-                    and _within(item, source_root)
-                    and not _within(item, root)
-                ):
-                    extras.append((item, item.relative_to(source_dir)))
+        extras = _files_beside(model, source_root, root)
     references = _obj_references(model) if model.suffix.lower() == ".obj" else _ObjFiles()
     extras.extend(references.files)
     missing = list(references.missing)
@@ -567,6 +770,15 @@ def _persist_into(
                 % (len(missing), shown),
             )
         )
+    if references.unsafe:
+        persisted.warnings.append(
+            ImportWarning(
+                code=ImportWarningCode.MISSING_TEXTURES,
+                message="%d file(s) the model names are on a network share, a URL or not a valid "
+                "path; they were not opened and were left out of the copy"
+                % len(references.unsafe),
+            )
+        )
 
     for source, relative in planned.items():
         target = folder / relative
@@ -575,6 +787,8 @@ def _persist_into(
         rewrites = references.rewrites.get(relative)
         if rewrites:
             _rewrite_mtl(target, rewrites)
+        if references.unsafe_library and source == _normalized(model):
+            _drop_unsafe_libraries(target)
         persisted.files.append(target)
     return persisted
 
@@ -683,8 +897,42 @@ def import_model(
     *host_health* is a ``bridge.health`` answer the caller already has.
     *deadline* (``time.monotonic()``) is when the whole call must be answered,
     by default ``IMPORT_BUDGET_SECS`` from now; Cinema 4D gets what is left of
-    it for the merge.
+    it for the merge. An unexpected error is logged here and answered without
+    its traceback.
     """
+    try:
+        return _import_model(
+            transport,
+            descriptor,
+            material_mode,
+            placement,
+            target_collection,
+            skip_existing,
+            environ,
+            host_health,
+            deadline,
+        )
+    except Exception as exc:  # noqa: BLE001 - the caller gets a result, the log the details
+        logger.exception("cinema4d_scene import_model failed")
+        return _failure(
+            "import_failed",
+            "The import stopped on an unexpected %s; the connector log has the details"
+            % type(exc).__name__,
+            "Import again; if it fails again, send the connector log to support.",
+        )
+
+
+def _import_model(
+    transport: SceneTransport,
+    descriptor: Any,
+    material_mode: Optional[str],
+    placement: Any,
+    target_collection: Any,
+    skip_existing: Any,
+    environ: Optional[Mapping[str, str]],
+    host_health: Optional[Mapping[str, Any]],
+    deadline: Optional[float],
+) -> dict[str, Any]:
     if deadline is None:
         deadline = time.monotonic() + IMPORT_BUDGET_SECS
     warnings = _unapplied(placement, target_collection, skip_existing)
@@ -777,7 +1025,9 @@ def import_model(
 
     objects = [item for item in result.get("objects") or [] if isinstance(item, Mapping)]
     nodes = [
-        str(item.get("name") or "").strip() or str(item.get("type") or "Object")
+        _CONTROL.sub("", str(item.get("name") or "")).strip()
+        or _CONTROL.sub("", str(item.get("type") or "")).strip()
+        or "Object"
         for item in objects
     ]
     warnings.extend(_settings_warnings(result.get("restored_settings")))

@@ -865,6 +865,32 @@ def test_a_token_with_non_ascii_characters_is_unauthorized(bridge):
     assert caught.value.code == "unauthorized"
 
 
+def test_an_answer_with_a_non_ascii_id_is_a_bad_response():
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+
+    def answer():
+        connection, _ = listener.accept()
+        with connection:
+            connection.recv(65536)
+            connection.sendall(b'{"jsonrpc":"2.0","id":"\xc3\xa9","result":{}}\n')
+
+    server = threading.Thread(target=answer, daemon=True)
+    server.start()
+    transport = PluginBridgeTransport(
+        BridgeConfig(host="127.0.0.1", port=listener.getsockname()[1], token="t" * 64)
+    )
+    try:
+        with pytest.raises(TransportError) as caught:
+            transport.health()
+    finally:
+        server.join(5)
+        listener.close()
+
+    assert caught.value.code == "bad_response"
+
+
 def _serve_one(instance, envelope):
     """Run one ``_serve`` over a socket pair and return the answer."""
     server_side, client_side = socket.socketpair()
