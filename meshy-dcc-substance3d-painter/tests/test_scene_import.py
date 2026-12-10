@@ -79,6 +79,10 @@ class Painter:
         self.resources = []
         self.next_sets = [FakeTextureSet(name) for name in texture_sets]
         self.texture_sets = []
+        # Like Painter, a new project loads its mesh after project.create returns.
+        self.load_polls = 2
+        self.loading = 0
+        self.polls = 0
 
         project = ModuleType("substance_painter.project")
         project.is_open = lambda: self.open
@@ -89,9 +93,10 @@ class Painter:
         project.ProjectWorkflow = SimpleNamespace(Default="default", TextureSetPerUVTile="legacy", UVTile="uv-tile")
         project.create = self._create
         project.close = self._close
+        project.is_in_edition_state = self._edition
 
         textureset = ModuleType("substance_painter.textureset")
-        textureset.all_texture_sets = lambda: list(self.texture_sets)
+        textureset.all_texture_sets = self._all_texture_sets
         textureset.ChannelType = SimpleNamespace(
             BaseColor="BaseColor",
             Normal="Normal",
@@ -126,7 +131,20 @@ class Painter:
         self.created.append((mesh, kwargs))
         self.open = True
         self.dirty = True
+        self.loading = self.load_polls
         self.texture_sets = list(self.next_sets)
+
+    def _edition(self):
+        self.polls += 1
+        if self.loading:
+            self.loading -= 1
+            return False
+        return self.open
+
+    def _all_texture_sets(self):
+        if self.loading:
+            raise ValueError("Failed to get the document. There is no project opened or the project is corrupted.")
+        return list(self.texture_sets)
 
     def _close(self):
         self.closed += 1
@@ -300,6 +318,38 @@ def test_project_options_come_from_the_arguments_or_extra(monkeypatch, profile, 
         "dx",
         "uv-tile",
     )
+
+
+def test_the_import_waits_for_painter_to_load_the_mesh(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    painter.load_polls = 5
+    model = _glb(downloads / "golem.glb")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is True, result
+    assert result["context"]["imported_nodes"] == ["CubeMat", "MonkeyMat"]
+    assert painter.polls == 6
+
+
+def test_a_mesh_still_loading_at_the_deadline_is_a_failure_and_the_project_is_left_alone(
+    monkeypatch, profile, downloads
+):
+    from meshy_dcc_substance3d_painter import scene_import
+
+    painter = Painter(monkeypatch)
+    painter.load_polls = 10**6
+    monkeypatch.setattr(scene_import, "CALL_SECONDS", 0.2)
+    model = _glb(downloads / "golem.glb")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is False
+    assert result["error"] == "import_failed"
+    assert "still loading golem.glb" in result["message"]
+    assert result["context"]["imported_nodes"] == []
+    assert painter.open is True
+    assert painter.closed == 0
 
 
 def test_no_texture_set_is_a_failure_and_the_new_project_is_closed(monkeypatch, profile, downloads):
@@ -493,6 +543,27 @@ def test_a_texture_failure_is_a_warning_and_the_project_stays(monkeypatch, profi
     assert painter.closed == 0
 
 
+def test_textures_left_when_the_import_runs_out_of_time_are_a_warning(monkeypatch, profile, downloads):
+    from meshy_dcc_substance3d_painter import scene_import
+
+    painter = Painter(monkeypatch)
+    painter.load_polls = 0
+    monkeypatch.setattr(scene_import, "CALL_SECONDS", 0)
+    model = _glb(downloads / "golem.glb")
+    image = downloads / "golem.png"
+    image.write_bytes(b"png")
+
+    result = _load_script().main(**_request(model, textures={"base_color": str(image)}))
+
+    assert result["success"] is True
+    assert result["context"]["imported_nodes"] == ["CubeMat", "MonkeyMat"]
+    assert result["context"]["extra"]["layers"] == []
+    warning = result["context"]["warnings"][0]
+    assert warning["code"] == "material_fallback"
+    assert "ran out of time" in warning["message"]
+    assert painter.resources == []
+
+
 def test_a_glb_with_its_own_images_says_painter_does_not_apply_them(monkeypatch, profile, downloads):
     Painter(monkeypatch)
     model = _glb(downloads / "golem.glb", {"asset": {"version": "2.0"}, "images": [{"bufferView": 0}]})
@@ -567,6 +638,7 @@ def test_the_older_arguments_still_create_a_project(monkeypatch, tmp_path):
     assert "imported_nodes" not in result["context"]
     missing = _load_script().main(mesh_path=str(mesh))
     assert missing["success"] is False
+    assert missing["error"] == "invalid_arguments"
 
 
 def test_texture_set_names_read_the_property_or_the_older_method():

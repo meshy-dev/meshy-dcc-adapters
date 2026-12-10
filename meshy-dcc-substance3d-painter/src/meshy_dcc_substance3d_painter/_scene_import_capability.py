@@ -17,8 +17,9 @@ SCENE_IMPORT_CAPABILITY: Dict[str, Any] = {
     "version": 1,
     "skill": "painter-project",
     "tool": "painter_project__create_project",
-    # In order of preference; all three checked on Painter 12.2. Painter creates
-    # a project from the mesh and does not import animation.
+    # In order of preference; all three checked on Painter 12.2 for Windows (other
+    # versions and macOS unverified). Painter creates a project from the mesh and
+    # does not import animation.
     "formats": ["glb", "fbx", "obj"],
     "accepts_animation": False,
     # Creating a project runs on Painter's main thread within one call, which

@@ -2,7 +2,9 @@
 
 The arguments are the same as before; the model goes into /Game/Meshy/<name>
 (a number added when that folder already holds assets) and is placed with its
-base at ``location``.
+base at ``location``. The result keeps the fields this tool returned before
+(``folder``, ``imported_assets``, ``pbr``, ``meshes``, ``actor``, ``unsaved``)
+next to the standard ones.
 """
 
 from __future__ import annotations
@@ -10,7 +12,7 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List, Optional
 
-from _meshy import MODEL_EXTENSIONS, MODEL_ROOT
+from _meshy import MODEL_EXTENSIONS, MODEL_ROOT, actor_info, find_actor, mesh_info, unsaved_packages
 from meshy_dcc_core.skill import skill_entry, skill_error
 
 from meshy_dcc_unreal.scene_import import FORMATS, import_to_scene
@@ -22,7 +24,9 @@ MESHY_SUFFIXES = {"base_color": "", "normal": "_normal", "metallic": "_metallic"
 
 def meshy_texture_set(source_path: str) -> Dict[str, str]:
     stem = os.path.splitext(source_path)[0]
-    return {key: f"{stem}{suffix}.png" for key, suffix in MESHY_SUFFIXES.items() if os.path.isfile(f"{stem}{suffix}.png")}
+    return {
+        key: f"{stem}{suffix}.png" for key, suffix in MESHY_SUFFIXES.items() if os.path.isfile(f"{stem}{suffix}.png")
+    }
 
 
 @skill_entry
@@ -60,4 +64,32 @@ def import_model(
     }
     if location is not None:
         request["placement"] = {"translate": list(location)}
-    return import_to_scene(request)
+    return _with_older_fields(import_to_scene(request), texture_files)
+
+
+def _with_older_fields(result: Dict[str, Any], textures: Dict[str, str]) -> Dict[str, Any]:
+    """Add the fields this tool returned before, read back from the editor; a failed read adds none."""
+    context = result.get("context")
+    if not result.get("success") or not isinstance(context, dict):
+        return result
+    extra = context.get("extra") or {}
+    try:
+        import unreal  # noqa: PLC0415 - only inside the editor
+
+        library = unreal.EditorAssetLibrary
+        meshes = [mesh for mesh in map(library.load_asset, extra.get("meshes") or []) if mesh is not None]
+        older: Dict[str, Any] = {
+            "folder": extra.get("folder"),
+            "imported_assets": list(extra.get("assets") or []),
+            "pbr": {"material": extra["material"], "textures": textures} if extra.get("material") else None,
+            "meshes": [mesh_info(unreal, mesh) for mesh in meshes],
+            "unsaved": unsaved_packages(unreal),
+        }
+        actors = extra.get("actors") or []
+        actor = find_actor(unreal, actors[0]["label"]) if actors else None
+        if actor is not None:
+            older["actor"] = actor_info(unreal, actor)
+    except Exception:  # noqa: BLE001 - the import itself succeeded
+        return result
+    context.update(older)
+    return result

@@ -37,6 +37,7 @@ class FakeEditor:
         self.skeletal_meshes = True
         self.fail_spawn = None
         self.fail_material = None
+        self.fail_labels = None
         self.mesh_names = ["SM_Golem"]
 
     # The same methods as scene_import.UnrealEditor.
@@ -104,6 +105,8 @@ class FakeEditor:
         return True
 
     def level_labels(self):
+        if self.fail_labels:
+            raise RuntimeError(self.fail_labels)
         return list(self.labels)
 
     def spawn(self, name, placements, base):
@@ -375,6 +378,18 @@ def test_a_placement_failure_is_a_warning(downloads):
     assert _codes(result) == ["unsupported_feature"]
 
 
+def test_a_level_that_cannot_be_read_is_a_warning(downloads):
+    editor = FakeEditor()
+    editor.fail_labels = "the level is still loading"
+
+    result = scene_import.import_to_scene(_request(_glb(downloads / "golem.glb")), editor)
+
+    assert result["success"] is True
+    assert result["context"]["imported_nodes"] == ["SM_Golem"]
+    assert "the level is still loading" in result["context"]["warnings"][0]["message"]
+    assert editor.spawned == [] and editor.saved == ["/Game/Imports/Stone_Golem"]
+
+
 def test_placement_and_the_outliner_folder_are_applied(downloads):
     editor = FakeEditor()
     model = _glb(downloads / "golem.glb")
@@ -534,6 +549,18 @@ def test_a_gltf_buffer_and_image_beside_it_are_copied(downloads):
     assert editor.imports[0]["siblings"] == ["golem.bin", "golem.gltf", "tex"]
 
 
+def test_a_gltf_buffer_may_have_any_file_name(downloads):
+    editor = FakeEditor()
+    (downloads / "golem_geometry.buf").write_bytes(b"\0" * 8)
+    model = downloads / "golem.gltf"
+    model.write_text(json.dumps({"asset": {"version": "2.0"}, "buffers": [{"uri": "golem_geometry.buf"}]}))
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["success"] is True, result
+    assert editor.imports[0]["siblings"] == ["golem.gltf", "golem_geometry.buf"]
+
+
 def test_an_fbx_naming_a_texture_on_another_host_is_refused(downloads):
     editor = FakeEditor()
     for name in ("\\\\server\\share\\t.png", "//server/share/t.png", "https://example.com/t.png"):
@@ -632,6 +659,35 @@ def test_the_older_meshy_tool_puts_the_model_under_game_meshy(scripts, downloads
     assert result["context"]["extra"]["folder"] == "/Game/Meshy/Orb"
 
 
+def test_the_older_meshy_tool_keeps_its_older_result_fields(scripts, monkeypatch):
+    found = SimpleNamespace(label="Orb")
+    monkeypatch.setitem(
+        sys.modules, "unreal", SimpleNamespace(EditorAssetLibrary=SimpleNamespace(load_asset=lambda path: path))
+    )
+    monkeypatch.setattr(scripts.model, "mesh_info", lambda _unreal, mesh: {"asset": mesh})
+    monkeypatch.setattr(scripts.model, "actor_info", lambda _unreal, actor: {"label": actor.label})
+    monkeypatch.setattr(scripts.model, "find_actor", lambda _unreal, label: found if label == "Orb" else None)
+    monkeypatch.setattr(scripts.model, "unsaved_packages", lambda _unreal: ["/Game/Maps/Main"])
+    extra = {
+        "folder": "/Game/Meshy/Orb",
+        "assets": ["/Game/Meshy/Orb/SM_Orb.SM_Orb", "/Game/Meshy/Orb/M_Orb.M_Orb"],
+        "meshes": ["/Game/Meshy/Orb/SM_Orb.SM_Orb"],
+        "material": "/Game/Meshy/Orb/M_Orb.M_Orb",
+        "actors": [{"label": "Orb", "mesh": "/Game/Meshy/Orb/SM_Orb.SM_Orb"}],
+    }
+    result = {"success": True, "context": {"imported_nodes": ["Orb"], "warnings": [], "extra": extra}}
+
+    context = scripts.model._with_older_fields(result, {"base_color": "/d/orb.png"})["context"]
+
+    assert context["folder"] == "/Game/Meshy/Orb"
+    assert context["imported_assets"] == extra["assets"]
+    assert context["pbr"] == {"material": "/Game/Meshy/Orb/M_Orb.M_Orb", "textures": {"base_color": "/d/orb.png"}}
+    assert context["meshes"] == [{"asset": "/Game/Meshy/Orb/SM_Orb.SM_Orb"}]
+    assert context["actor"] == {"label": "Orb"}
+    assert context["unsaved"] == ["/Game/Maps/Main"]
+    assert context["imported_nodes"] == ["Orb"]
+
+
 # ── the editor calls, against a stand-in unreal module ───────────────────────
 
 
@@ -675,7 +731,7 @@ class _Actor:
         return _Vector(self.location.x, self.location.y, self.location.z), half
 
 
-def _unreal(fail_on=None):
+def _unreal(fail_on=None, fail_destroy=None):
     spawned = []
 
     def spawn(mesh, location):
@@ -695,9 +751,12 @@ def _unreal(fail_on=None):
         def __exit__(self, *args):
             return False
 
-    subsystem = SimpleNamespace(
-        spawn_actor_from_object=spawn, destroy_actor=lambda actor: setattr(actor, "destroyed", True)
-    )
+    def destroy(actor):
+        if actor.mesh == fail_destroy:
+            raise RuntimeError("already pending kill")
+        actor.destroyed = True
+
+    subsystem = SimpleNamespace(spawn_actor_from_object=spawn, destroy_actor=destroy)
     return SimpleNamespace(
         Vector=_Vector,
         Rotator=lambda roll, pitch, yaw: (roll, pitch, yaw),
@@ -734,3 +793,94 @@ def test_a_failed_placement_removes_the_actors_already_placed():
         editor.spawn("Car", placements, [0.0, 0.0, 0.0])
 
     assert [actor.destroyed for actor in unreal.spawned] == [True]
+
+
+def test_a_failed_removal_still_removes_the_others_and_reports_the_placement_error():
+    unreal = _unreal(fail_on="/Game/A/SM_Wheel.SM_Wheel", fail_destroy="/Game/A/SM_Body.SM_Body")
+    editor = scene_import.UnrealEditor(unreal)
+    placements = [
+        {"mesh": "/Game/A/SM_Body.SM_Body", "label": "Car_SM_Body"},
+        {"mesh": "/Game/A/SM_Door.SM_Door", "label": "Car_SM_Door"},
+        {"mesh": "/Game/A/SM_Wheel.SM_Wheel", "label": "Car_SM_Wheel"},
+    ]
+
+    with pytest.raises(RuntimeError, match="did not place"):
+        editor.spawn("Car", placements, [0.0, 0.0, 0.0])
+
+    assert [actor.destroyed for actor in unreal.spawned] == [False, True]
+
+
+def _material_unreal(existing=(), texture_fails=None):
+    """Enough of the unreal module for UnrealEditor.build_material."""
+
+    class Texture2D:
+        def __init__(self, path):
+            self.path, self.props = path, {}
+
+        def set_editor_property(self, key, value):
+            self.props[key] = value
+
+    class Node:
+        def set_editor_property(self, key, value):
+            pass
+
+    material = SimpleNamespace(get_path_name=lambda: created["material"])
+    created = {"material": None, "deleted": [], "names": []}
+
+    def create_asset(name, folder, _cls, _factory):
+        created["material"] = f"{folder}/{name}.{name}"
+        return material
+
+    unreal = SimpleNamespace(
+        Material="Material",
+        MaterialFactoryNew=lambda: None,
+        Texture2D=Texture2D,
+        AssetToolsHelpers=SimpleNamespace(get_asset_tools=lambda: SimpleNamespace(create_asset=create_asset)),
+        EditorAssetLibrary=SimpleNamespace(
+            does_asset_exist=lambda path: path.rsplit("/", 1)[1] in existing,
+            delete_asset=lambda path: created["deleted"].append(path) or True,
+            load_asset=lambda path: None if path.endswith("_broken") else Texture2D(path),
+        ),
+        MaterialEditingLibrary=SimpleNamespace(
+            create_material_expression=lambda *args: Node(),
+            connect_material_property=lambda *args: None,
+            recompile_material=lambda _material: None,
+        ),
+        MaterialExpressionTextureSample="sample",
+        TextureCompressionSettings=SimpleNamespace(TC_DEFAULT=0, TC_NORMALMAP=1, TC_MASKS=2),
+        MaterialSamplerType=SimpleNamespace(SAMPLERTYPE_COLOR=0, SAMPLERTYPE_NORMAL=1, SAMPLERTYPE_MASKS=2),
+        MaterialProperty=SimpleNamespace(
+            MP_BASE_COLOR=0, MP_NORMAL=1, MP_METALLIC=2, MP_ROUGHNESS=3, MP_EMISSIVE_COLOR=4
+        ),
+    )
+    editor = scene_import.UnrealEditor(unreal)
+
+    def import_file(filename, folder, name, fbx=None):
+        created["names"].append(name)
+        return [f"{folder}/{name}_broken" if texture_fails and texture_fails in filename else f"{folder}/{name}"]
+
+    editor.import_file = import_file
+    return editor, created
+
+
+def test_the_generated_material_and_textures_take_free_names():
+    editor, created = _material_unreal(existing=("M_Golem", "T_Golem_normal"))
+
+    path = editor.build_material("/Game/Imports/Golem", "Golem", {"base_color": "/w/a.png", "normal": "/w/n.png"})
+
+    assert path == "/Game/Imports/Golem/M_Golem_2.M_Golem_2"
+    assert created["names"] == ["T_Golem_base_color", "T_Golem_normal_2"]
+    assert created["deleted"] == []
+
+
+def test_a_failed_material_build_removes_what_it_made():
+    editor, created = _material_unreal(texture_fails="n.png")
+
+    with pytest.raises(RuntimeError, match="did not import as a texture"):
+        editor.build_material("/Game/Imports/Golem", "Golem", {"base_color": "/w/a.png", "normal": "/w/n.png"})
+
+    assert created["deleted"] == [
+        "/Game/Imports/Golem/M_Golem.M_Golem",
+        "/Game/Imports/Golem/T_Golem_base_color",
+        "/Game/Imports/Golem/T_Golem_normal_broken",
+    ]

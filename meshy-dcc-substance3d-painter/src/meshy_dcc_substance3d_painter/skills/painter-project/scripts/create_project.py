@@ -25,7 +25,9 @@ def main(**arguments):
     if any(key in arguments for key in STANDARD_KEYS):
         return import_to_scene(arguments)
     if not arguments.get("mesh_path") or not arguments.get("project_path"):
-        return skill_error("mesh_path and project_path are required", "Pass both, or a descriptor instead")
+        return skill_error(
+            "mesh_path and project_path are required", "invalid_arguments", prompt="Pass both, or a descriptor instead"
+        )
     return _create(**arguments)
 
 

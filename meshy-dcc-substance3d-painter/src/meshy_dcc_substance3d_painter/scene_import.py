@@ -31,6 +31,7 @@ from __future__ import annotations
 import os
 import re
 import struct
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -62,6 +63,10 @@ CHANNELS = {
     "height": ("Height", "L16F"),
 }
 _MAX_NAME = 64
+# One import fits in this, inside the tool's 110 s and the caller's 120 s. project.create returns
+# before Painter has loaded the mesh: the import waits for it, keeping time for the listed textures.
+CALL_SECONDS = 100
+TEXTURE_SECONDS = 20
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _GLB_MAGIC = b"glTF"
 
@@ -219,6 +224,7 @@ def unapplied(arguments: Dict[str, Any], extra: Dict[str, Any]) -> List[ImportWa
 
 def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     """Create a project from the file an ImportToSceneRequest names and return an ImportToSceneResult."""
+    deadline = time.monotonic() + CALL_SECONDS
     if arguments.get("mesh_path"):
         return failed("Pass either descriptor or mesh_path, not both", "invalid_arguments")
     if arguments.get("descriptor") is None:
@@ -291,13 +297,19 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
 
     import substance_painter.textureset as textureset  # Lazy: Painter host only.
 
+    if not _wait_until_loaded(project, textureset, deadline - (TEXTURE_SECONDS if textures else 0)):
+        return failed(
+            f"Painter is still loading {model.name}; the project opens when it finishes, but nothing was read back",
+            "import_failed",
+            warnings,
+        )
     texture_sets = list(textureset.all_texture_sets())
     nodes = [name for name in (texture_set_name(item) for item in texture_sets) if name]
     if not nodes:
         _close_new_project(project)
         return failed(f"{model.name} gave Painter no texture set; nothing was imported", "nothing_imported", warnings)
 
-    layers = _texture_layers(texture_sets, textures, material_mode, label, warnings)
+    layers = _texture_layers(texture_sets, textures, material_mode, label, warnings, deadline)
     if not textures and model_format == "glb" and glb_has_images(model):
         warnings.append(
             _warning(
@@ -408,6 +420,43 @@ def _open_project(project: Any, policy: str, label: str, warnings: List[ImportWa
     )
 
 
+def _event_pump() -> Any:
+    """One short turn of Painter's Qt event loop with user input left queued; a short sleep outside Painter."""
+    try:
+        from PySide6.QtCore import QCoreApplication, QEventLoop  # Lazy: provided by current Painter.
+    except ImportError:
+        try:
+            from PySide2.QtCore import QCoreApplication, QEventLoop  # Older Painter releases.
+        except ImportError:
+            return lambda: time.sleep(0.05)
+    flags = getattr(QEventLoop, "ProcessEventsFlag", QEventLoop).ExcludeUserInputEvents
+
+    def pump() -> None:
+        QCoreApplication.processEvents(flags, 50)
+        time.sleep(0.01)
+
+    return pump
+
+
+def _wait_until_loaded(project: Any, textureset: Any, until: float) -> bool:
+    """True once the new project can be edited and its texture sets read, waiting until *until*.
+
+    The tool runs inside the dispatcher's Qt timer slot. Qt does not re-enter a
+    timer slot, so turning the event loop here runs no other queued tool.
+    """
+    pump = _event_pump()
+    while True:
+        try:
+            if project.is_in_edition_state():
+                textureset.all_texture_sets()
+                return True
+        except Exception:  # noqa: BLE001 - Painter raises plain errors while the mesh is still loading
+            pass
+        if time.monotonic() >= until:
+            return False
+        pump()
+
+
 def _close_new_project(project: Any) -> None:
     """Close the project this import just created (it holds nothing of the user's)."""
     try:
@@ -422,6 +471,7 @@ def _texture_layers(
     material_mode: str,
     label: str,
     warnings: List[ImportWarning],
+    deadline: float,
 ) -> List[Dict[str, Any]]:
     """Import the listed textures and add one fill layer to every texture set; problems are warnings."""
     if not textures:
@@ -451,15 +501,21 @@ def _texture_layers(
 
     name = file_name(label, "model")[:_MAX_NAME]
     layers: List[Dict[str, Any]] = []
+
+    def in_time() -> None:
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"the import ran out of time after {len(layers)} of the texture set stacks")
+
     try:
-        sources = {
-            role: resource.import_project_resource(
+        sources = {}
+        for role, path in usable.items():
+            in_time()
+            sources[role] = resource.import_project_resource(
                 str(path), resource.Usage.TEXTURE, name=f"{name}_{role}", group=name
             ).identifier()
-            for role, path in usable.items()
-        }
         for texture_set in texture_sets:
             for stack in texture_set.all_stacks():
+                in_time()
                 channels = {}
                 for role in sources:
                     channel_name, channel_format = CHANNELS[role]

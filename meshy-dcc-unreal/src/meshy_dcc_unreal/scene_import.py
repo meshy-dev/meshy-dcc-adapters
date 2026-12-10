@@ -78,7 +78,6 @@ _CONTENT_PATH = re.compile(r"/Game(?:/\w+)+", re.UNICODE)
 _GLB_MAGIC = b"glTF"
 _GLB_JSON = 0x4E4F534A
 _MAX_GLTF_JSON_BYTES = 64 * 1024 * 1024
-_BUFFER_SUFFIXES = frozenset((".bin",))
 _MESH_CLASSES = ("StaticMesh", "SkeletalMesh")
 
 
@@ -204,7 +203,7 @@ def gltf_companions(model: Path, plan: CopyPlan) -> Tuple[List[str], bool]:
     """
     document = _gltf_document(model)
     missing: List[str] = []
-    for section, suffixes in (("buffers", _BUFFER_SUFFIXES), ("images", TEXTURE_SUFFIXES)):
+    for section, suffixes in (("buffers", None), ("images", TEXTURE_SUFFIXES)):
         items = document.get(section) or []
         if not isinstance(items, list):
             raise SceneImportError("unsupported_format", f"{model.name}: {section} is not a list")
@@ -227,7 +226,7 @@ def gltf_companions(model: Path, plan: CopyPlan) -> Tuple[List[str], bool]:
                 continue
             if section == "buffers":
                 raise SceneImportError(
-                    "file_not_found", f"{model.name} reads {uri!r}, which is not a local .bin file beside it"
+                    "file_not_found", f"{model.name} reads {uri!r}, which is not a local file beside it"
                 )
             missing.append(written.name)
     return list(dict.fromkeys(missing)), bool(document.get("images"))
@@ -367,15 +366,46 @@ class UnrealEditor:
             "metallic_roughness": (False, "SAMPLERTYPE_MASKS", "TC_MASKS"),
             "emission": (True, "SAMPLERTYPE_COLOR", "TC_DEFAULT"),
         }
-        library = unreal.MaterialEditingLibrary
+        assets = unreal.EditorAssetLibrary
+
+        def free(wanted: str) -> str:
+            # The model's own import may already have made an asset with this name.
+            return unique(wanted, lambda candidate: bool(assets.does_asset_exist(f"{folder}/{candidate}")))
+
+        material_name = free(f"M_{name}")
         material = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
-            f"M_{name}", folder, unreal.Material, unreal.MaterialFactoryNew()
+            material_name, folder, unreal.Material, unreal.MaterialFactoryNew()
         )
         if material is None:
-            raise RuntimeError(f"Could not create the material M_{name}")
+            raise RuntimeError(f"Could not create the material {material_name}")
+        made = [str(material.get_path_name())]
+        try:
+            self._wire(material, folder, name, textures, layout, free, made)
+        except BaseException:
+            for path in made:
+                try:
+                    assets.delete_asset(path)
+                except Exception:  # noqa: BLE001 - the build error is the one to report
+                    _log.warning("Could not remove %s after the material failed", path)
+            raise
+        return made[0]
+
+    def _wire(
+        self,
+        material: Any,
+        folder: str,
+        name: str,
+        textures: Dict[str, str],
+        layout: Dict[str, Tuple[bool, str, str]],
+        free: Any,
+        made: List[str],
+    ) -> None:
+        unreal = self.unreal
+        library = unreal.MaterialEditingLibrary
         for row, (role, outputs) in enumerate(material_wiring(textures)):
             srgb, sampler, compression = layout[role]
-            imported = self.import_file(textures[role], folder, f"T_{name}_{role}")
+            imported = self.import_file(textures[role], folder, free(f"T_{name}_{role}"))
+            made.extend(imported)
             texture = next(
                 (
                     asset
@@ -397,7 +427,6 @@ class UnrealEditor:
             for output, prop in outputs:
                 library.connect_material_property(node, output, getattr(unreal.MaterialProperty, prop))
         library.recompile_material(material)
-        return str(material.get_path_name())
 
     def assign_material(self, mesh_path: str, material_path: str) -> None:
         unreal = self.unreal
@@ -448,7 +477,10 @@ class UnrealEditor:
                 self._rest_on(placed, base)
             except BaseException:
                 for actor in placed:
-                    subsystem.destroy_actor(actor)
+                    try:
+                        subsystem.destroy_actor(actor)
+                    except Exception:  # noqa: BLE001 - the placement error is the one to report
+                        _log.warning("Could not remove a placed actor after the placement failed")
                 raise
         return [str(actor.get_actor_label()) for actor in placed]
 
@@ -657,6 +689,10 @@ def _import(
             )
         )
 
+    try:
+        assets = editor.assets(folder)
+    except Exception:  # noqa: BLE001 - keep the list read before the material step
+        pass
     animations = [path for path, kind in assets if kind == "AnimSequence"]
     if extra.get("animation") is False and animations:
         warnings.append(
@@ -674,7 +710,7 @@ def _import(
             "asset_id": desc.asset_id,
             "format": model_format,
             "folder": folder,
-            "assets": [path for path, _kind in assets] + ([material] if material else []),
+            "assets": [path for path, _kind in assets],
             "meshes": meshes,
             "material": material,
             "animations": animations,
@@ -772,7 +808,16 @@ def _place(
         return asset_names, [], level
     location, rotation, scale = transform
     base = actor_label(label)
-    labels = set(editor.level_labels())
+    try:
+        labels = set(editor.level_labels())
+    except Exception as exc:  # noqa: BLE001 - the assets are imported and saved
+        warnings.append(
+            _warning(
+                ImportWarningCode.UNSUPPORTED_FEATURE,
+                f"The model was imported into {folder} but not placed: the level could not be read ({exc})",
+            )
+        )
+        return asset_names, [], level
     group = "/".join(part for part in (target, base if len(meshes) > 1 else "") if part)
     placements = []
     renamed: List[Tuple[str, str]] = []

@@ -98,7 +98,10 @@ add a mesh to an open project, so with a standard scene import request:
   `extra.conflict_policy: close_and_new` closes a project that has no unsaved
   changes and creates the new one.
 
-Checked on Painter 12.2 for Windows.
+Painter loads a new project only after its startup has finished; while a
+startup dialog is still open, the import waits and then fails, saying the
+mesh is still loading. Checked on Painter 12.2 for Windows; other Painter
+versions and macOS are unverified.
 
 ## Development
 
