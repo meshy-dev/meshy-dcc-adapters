@@ -690,3 +690,22 @@ def test_a_local_link_to_a_network_share_is_refused_without_opening_it(fake_td, 
         with pytest.raises(MeshyModelError) as raised:
             import_meshy_model(str(value))
         assert raised.value.code == "network_path"
+
+
+def test_a_gltf_image_behind_a_link_to_a_network_share_is_refused_without_opening_it(fake_td, tmp_path, monkeypatch):
+    from meshy_dcc_touchdesigner import meshy_ops
+    from meshy_dcc_touchdesigner.meshy_ops import MeshyModelError, import_meshy_model
+
+    (tmp_path / "remote").symlink_to("//server/share")
+    model = _glb(tmp_path / "model.glb", {"asset": {"version": "2.0"}, "images": [{"uri": "remote/base.png"}]})
+    real_realpath = meshy_ops.os.path.realpath
+
+    def realpath(path):
+        if "remote" in str(path):
+            raise AssertionError("the link to the network share was followed")
+        return real_realpath(path)
+
+    monkeypatch.setattr(meshy_ops.os.path, "realpath", realpath)
+    with pytest.raises(MeshyModelError) as raised:
+        import_meshy_model(str(model))
+    assert raised.value.code == "external_reference"

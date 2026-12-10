@@ -51,6 +51,7 @@ LEGACY_KEYS = ("path", "options")
 IMPORT_METHOD = "meshy.import_model"
 RENAME_METHOD = "entity.rename"
 LIST_METHOD = "model.list_entities"
+ERASE_METHOD = "entity.erase"
 
 
 def is_standard_request(arguments: Dict[str, Any]) -> bool:
@@ -135,8 +136,9 @@ def _node_names(readback: Any) -> List[str]:
     return names
 
 
-def _taken_names(bridge: Any) -> Optional[set]:
-    """Names of the components at the top of the model, or None when they cannot all be read."""
+def _taken_names(bridge: Any, own: set) -> Optional[set]:
+    """Names of the other components at the top of the model (not the ids in *own*),
+    or None when they cannot all be read."""
     try:
         listing = bridge.call(LIST_METHOD, kind="ComponentInstance", limit=500)
     except BridgeError:
@@ -146,7 +148,9 @@ def _taken_names(bridge: Any) -> Optional[set]:
     return {
         str(entity.get("name"))
         for entity in listing.get("entities") or []
-        if isinstance(entity, dict) and entity.get("name")
+        if isinstance(entity, dict)
+        and entity.get("name")
+        and entity.get("persistent_id") not in own
     }
 
 
@@ -162,7 +166,7 @@ def _name_placed(bridge: Any, readback: Any, label: str, warnings: List[ImportWa
     ]
     if not placed or not label:
         return
-    taken = _taken_names(bridge)
+    taken = _taken_names(bridge, {entity["persistent_id"] for entity in placed})
     for entity in placed:
         if taken is None:
             # The other names are unknown; the id keeps this one apart.
@@ -188,6 +192,32 @@ def _name_placed(bridge: Any, readback: Any, label: str, warnings: List[ImportWa
             taken.add(name)
 
 
+def _empty(readback: Any) -> bool:
+    """Whether what was placed has no faces and no edges (all of it was read)."""
+    if not isinstance(readback, dict) or readback.get("truncated"):
+        return False
+    counts = (readback.get("face_count"), readback.get("edge_count"))
+    return all(isinstance(count, int) and not isinstance(count, bool) for count in counts) and (
+        counts == (0, 0)
+    )
+
+
+def _remove_empty(bridge: Any, readback: Dict[str, Any], file_name: str) -> str:
+    """Erase the empty components just placed; the failure message says what is left."""
+    ids = [
+        entity["persistent_id"]
+        for entity in readback.get("entities") or []
+        if isinstance(entity, dict) and isinstance(entity.get("persistent_id"), int)
+    ]
+    message = f"Import finished but {file_name} placed components with no faces or edges"
+    try:
+        erased = bridge.call(ERASE_METHOD, entity_ids=ids)
+        require_verification(ERASE_METHOD, erased)
+    except (BridgeError, WriteVerificationError) as exc:
+        return f"{message}; they could not be removed ({exc}) and stay in the model."
+    return f"{message}; they were removed, and the definitions they used stay in the model."
+
+
 def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     """Import the file an ImportToSceneRequest names and return an ImportToSceneResult."""
     mixed = sorted(key for key in LEGACY_KEYS if key in arguments)
@@ -210,7 +240,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             "unsupported_format",
         )
 
-    extra = arguments.get("extra") or {}
+    extra = {} if arguments.get("extra") is None else arguments["extra"]
     if not isinstance(extra, dict):
         return _failed("extra must be an object", "invalid_arguments")
     warnings = _unapplied(
@@ -224,9 +254,18 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     try:
         path = check_model_file(variant.local_path)
     except ToolInputError as exc:
-        return _failed(exc.message, exc.error, warnings)
+        return _failed(
+            exc.message,
+            exc.error,
+            warnings,
+            possible_solutions=exc.solutions or None,
+            **exc.context,
+        )
 
-    bridge = get_bridge()
+    try:
+        bridge = get_bridge()
+    except BridgeError as exc:
+        return _failed(f"SketchUp is not reachable: {exc}", "bridge_unavailable", warnings)
     try:
         result = bridge.call(IMPORT_METHOD, path=str(path), place=True)
         verification = require_verification(IMPORT_METHOD, result)
@@ -238,6 +277,13 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             warnings,
         )
     except BridgeError as exc:
+        if exc.code is None and exc.sent is False:
+            return _failed(
+                f"SketchUp could not be reached to import {path.name} ({exc}); nothing was "
+                "imported.",
+                "bridge_unavailable",
+                warnings,
+            )
         if exc.code is None:
             # No answer from SketchUp: the import may have run all the same, and
             # a retry would add a second copy.
@@ -249,10 +295,15 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             )
         return _failed(f"SketchUp could not import {path.name}: {exc}", exc.code, warnings)
 
-    if _node_names(result.get("readback")):
-        label = str((desc.extra or {}).get("display_name") or desc.asset_id).strip()
-        _name_placed(bridge, result.get("readback"), label, warnings)
-    nodes = _node_names(result.get("readback"))
+    readback = result.get("readback")
+    if _node_names(readback) and _empty(readback):
+        return _failed(
+            _remove_empty(bridge, readback, path.name), "nothing_imported", warnings
+        )
+    if _node_names(readback):
+        label = str((desc.extra or {}).get("display_name") or "").strip() or desc.asset_id.strip()
+        _name_placed(bridge, readback, label, warnings)
+    nodes = _node_names(readback)
     if not nodes:
         return _failed(
             f"Import finished but placed nothing from {path.name}; the component "

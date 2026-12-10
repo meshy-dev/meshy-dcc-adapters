@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import math
+import struct
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -284,21 +288,97 @@ def test_material_modes_without_authored_materials_leave_textures_out(tmp_path, 
 
 
 def test_textures_left_out_on_purpose_are_not_reported_missing(tmp_path, studio, monkeypatch):
-    real_prepare = model_import.prepare
-
-    def without_pillow(*args, **kwargs):
-        payload = real_prepare(*args, **kwargs)
-        payload["warnings"].append("Textures were skipped: Pillow is not installed")
-        return payload
-
-    monkeypatch.setattr(model_import, "prepare", without_pillow)
-    model = make_glb(tmp_path / "golem.glb")
+    model = make_glb(tmp_path / "golem.glb", image=Image.new("RGBA", (4, 4), (255, 0, 0, 255)))
+    # Without Pillow the textures cannot be decoded; that only matters when they are used.
+    monkeypatch.setitem(sys.modules, "PIL", None)
 
     skipped = _tool(SCENE)(**_request(model, material_mode="skip"))
     authored = _tool(SCENE)(**_request(model))
 
     assert "missing_textures" not in [w["code"] for w in skipped["context"]["warnings"]]
     assert "missing_textures" in [w["code"] for w in authored["context"]["warnings"]]
+
+
+def _two_materials(path: Path) -> Path:
+    """The GLB with its primitive repeated under a second material."""
+    data = path.read_bytes()
+    (length,) = struct.unpack_from("<I", data, 12)
+    document = json.loads(data[20 : 20 + length])
+    primitive = document["meshes"][0]["primitives"][0]
+    document["meshes"][0]["primitives"].append({**primitive, "material": 1})
+    document["materials"].append({"pbrMetallicRoughness": {}})
+    payload = json.dumps(document).encode("utf-8")
+    payload += b" " * (-len(payload) % 4)
+    body = struct.pack("<II", len(payload), 0x4E4F534A) + payload + data[20 + length :]
+    path.write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + len(body)) + body)
+    return path
+
+
+@pytest.mark.parametrize("mode", ["default_gray", "skip"])
+def test_material_modes_without_textures_never_decode_them(tmp_path, studio, monkeypatch, mode):
+    from meshy_dcc_roblox import meshy_import
+
+    def decode(*_args, **_kwargs):
+        raise AssertionError("the textures were decoded")
+
+    monkeypatch.setattr(meshy_import, "_textures", decode)
+    image = Image.new("RGBA", (4, 4), (255, 0, 0, 255))
+    model = _two_materials(make_glb(tmp_path / "golem.glb", image=image))
+
+    result = _tool(SCENE)(**_request(model, material_mode=mode))
+
+    assert result["success"] is True, result
+    context = result["context"]
+    assert context["extra"]["source"]["textures"] == []
+    # Which material the textures come from does not matter when none are used.
+    assert "material_fallback" not in [w["code"] for w in context["warnings"]]
+
+
+def test_several_materials_are_reported_when_the_textures_are_used(tmp_path, studio):
+    image = Image.new("RGBA", (4, 4), (255, 0, 0, 255))
+    model = _two_materials(make_glb(tmp_path / "golem.glb", image=image))
+
+    result = _tool(SCENE)(**_request(model))
+
+    assert result["success"] is True, result
+    assert "material_fallback" in [w["code"] for w in result["context"]["warnings"]]
+
+
+@pytest.mark.parametrize(
+    "translate",
+    [
+        [True, 0, 0],
+        [0, False, 1],
+        [math.nan, 0, 0],
+        [0, math.inf, 0],
+        [0, 0, -math.inf],
+        [1, 2],
+        "1,2,3",
+    ],
+)
+def test_a_translate_that_is_not_three_finite_numbers_is_not_applied(tmp_path, studio, translate):
+    model = make_glb(tmp_path / "golem.glb")
+
+    result = _tool(SCENE)(**_request(model, placement={"translate": translate}))
+
+    assert result["success"] is True, result
+    assert "position" not in studio.finish_meta()
+    messages = [w["message"] for w in result["context"]["warnings"]]
+    assert any("placement translate was ignored" in message for message in messages)
+
+
+@pytest.mark.parametrize("extra", [[], "", False, 0])
+def test_an_extra_that_is_not_an_object_is_refused(tmp_path, studio, extra):
+    result = _tool(SCENE)(**_request(make_glb(tmp_path / "golem.glb"), extra=extra))
+
+    assert (result["success"], result["error"]) == (False, "invalid_arguments")
+    assert studio.calls == []
+
+
+def test_the_older_arguments_carry_no_schema_default():
+    # A client that fills in schema defaults must still be able to send a standard request.
+    properties = _schema()["input_schema"]["properties"]
+    assert not any("default" in properties[key] for key in model_import.LEGACY_KEYS)
 
 
 def test_authored_materials_keep_the_glb_textures(tmp_path, studio):

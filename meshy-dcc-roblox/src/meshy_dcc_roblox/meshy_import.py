@@ -175,14 +175,13 @@ def _geometry(doc: dict, binary: bytes, scale: float, flip_v: bool, warnings: li
             materials.append(prim.get("material"))
     if not triangles:
         raise ValueError("the GLB has no triangle meshes")
-    if len(set(materials)) > 1:
-        warnings.append("The GLB has several materials; textures come from the first one.")
     return {
         "positions": positions,
         "normals": normals if has_normals else None,
         "uvs": uvs if has_uvs else None,
         "triangles": triangles,
         "material": materials[0],
+        "several_materials": len(set(materials)) > 1,
     }
 
 
@@ -277,18 +276,33 @@ def _textures(doc: dict, binary: bytes, material: Optional[int], max_size: int, 
     return textures
 
 
-def prepare(path: Path, scale: float = STUDS_PER_METER, flip_v: bool = False, max_texture: int = MAX_TEXTURE) -> dict:
-    """Read a GLB into plugin-ready chunks, images and a summary."""
+def prepare(
+    path: Path,
+    scale: float = STUDS_PER_METER,
+    flip_v: bool = False,
+    max_texture: int = MAX_TEXTURE,
+    textures: bool = True,
+) -> dict:
+    """Read a GLB into plugin-ready chunks, images and a summary.
+
+    With ``textures`` false no image is decoded and none is sent.
+    """
     doc, binary = read_glb(path)
     warnings: list = []
     geometry = _geometry(doc, binary, scale, flip_v, warnings)
     blobs: dict = {}
     chunks = _chunks(geometry, blobs)
-    textures = _textures(doc, binary, geometry["material"], min(max_texture, MAX_TEXTURE), blobs, warnings)
+    if textures and geometry["several_materials"]:
+        warnings.append("The GLB has several materials; textures come from the first one.")
+    maps = (
+        _textures(doc, binary, geometry["material"], min(max_texture, MAX_TEXTURE), blobs, warnings)
+        if textures
+        else {}
+    )
     material = doc["materials"][geometry["material"]] if geometry["material"] is not None else {}
     points = geometry["positions"]
     return {
-        "meta": {"chunks": chunks, "textures": textures, "double_sided": bool(material.get("doubleSided"))},
+        "meta": {"chunks": chunks, "textures": maps, "double_sided": bool(material.get("doubleSided"))},
         "blobs": blobs,
         "warnings": warnings,
         "source": {
@@ -296,7 +310,7 @@ def prepare(path: Path, scale: float = STUDS_PER_METER, flip_v: bool = False, ma
             "triangles": len(geometry["triangles"]),
             "chunks": len(chunks),
             "size_studs": [max(p[i] for p in points) - min(p[i] for p in points) for i in range(3)],
-            "textures": sorted(textures),
+            "textures": sorted(maps),
         },
     }
 

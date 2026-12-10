@@ -9,11 +9,14 @@ FBX or USD COMP) and pulse Import; see :mod:`meshy_dcc_touchdesigner.meshy_ops`.
 The importer components keep reading the file their ``file`` parameter names,
 so for a standard request the model is first copied into a folder of the
 project (``<project folder>/imports/<name>/``) together with the files it
-needs: the buffers and images of a glTF, the textures the request lists and an
-FBX's ``.fbm`` folder. The component reads that copy, so the project keeps
-working after the original file is deleted. A component name already taken
-gets a numbered one. The project's cook rate, real-time mode and root
-timeline are kept; an importer that changes them is undone and reported.
+needs: the buffers and images a glTF or GLB refers to, the images an FBX names
+and its ``.fbm`` folder, and the textures the request lists. The component
+reads that copy, so the project keeps working after the original file is
+deleted. Only local files are copied: nothing on a network share or behind a
+link to one is opened, a link in the model's folder must stay inside it, and
+a texture must be an image file. A component name already taken gets a
+numbered one. The project's cook rate, real-time mode and root timeline are
+kept; an importer that changes them is undone and reported.
 """
 
 from __future__ import annotations
@@ -43,25 +46,39 @@ from meshy_dcc_touchdesigner.meshy_ops import (
     _check_model,
     _gltf_document,
     _inspect,
+    _link_reaches_network,
     _model_file,
+    _network_path,
     _operator,
     _par,
     _pulse_import,
     _td,
     import_meshy_model,
 )
+from meshy_dcc_touchdesigner.install_lifecycle import integration_root
 from meshy_dcc_touchdesigner.operations import operator_summary
 
 STANDARD_KEYS = ("descriptor", "material_mode", "placement", "target_collection", "skip_existing", "extra")
 LEGACY_KEYS = ("path", "parent_path", "name")
 IMPORT_FOLDER = "imports"
-INTEGRATION_ROOT_ENV = "MESHY_DCC_TOUCHDESIGNER_INTEGRATION_ROOT"
 _MAX_NAME = 64
 # The standard request copies the model into the project before importing it.
 # A loose USD layer names its sublayers and textures by relative path, which
 # that copy would not carry; a USDZ package holds its own.
 _STANDARD_SUFFIXES = (".glb", ".gltf", ".fbx", ".usdz")
 _TIMELINE = (("project", "cookRate"), ("project", "realTime"), ("time", "rate"), ("time", "start"), ("time", "end"))
+# The images a material can name. A texture the request lists, a file an FBX
+# names and an entry of its .fbm folder are copied only when they are one of these.
+TEXTURE_SUFFIXES = frozenset(
+    (".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp", ".tga", ".exr", ".hdr", ".dds", ".ktx2")
+)
+_MAX_COMPANIONS = 1000
+_FBX_CHUNK = 8 * 1024 * 1024
+_MAX_NAME_BYTES = 1024
+_FBX_IMAGE = re.compile(rb"\.(?:png|jpe?g|webp|tiff?|bmp|tga|exr|hdr|dds|ktx2)", re.IGNORECASE)
+# What ends a file name stored in an FBX: control bytes (the length before a
+# binary FBX string) and the quotes around an ASCII FBX string.
+_NAME_STOPS = frozenset(range(32)) | {ord('"'), ord("'")}
 
 
 def run_import_tool(**arguments: Any) -> Dict[str, Any]:
@@ -150,96 +167,241 @@ def _component_name(text: str, taken: set) -> str:
     return name
 
 
+def _inside_application(folder: str) -> bool:
+    """Whether *folder* is inside TouchDesigner's own installation (on macOS, an application bundle)."""
+    real = Path(os.path.realpath(folder))
+    parts = [part.lower() for part in real.parts]
+    if any(part.endswith(".app") and following == "contents" for part, following in zip(parts, parts[1:])):
+        return True
+    try:
+        install = str(getattr(getattr(_td(), "app", None), "installFolder", "") or "")
+    except Exception:
+        install = ""
+    if not install or not os.path.isabs(install):
+        return False
+    root = Path(os.path.realpath(install))
+    return real == root or root in real.parents
+
+
 def _project_folder() -> Tuple[Path, Optional[ImportWarning]]:
     """Where the copies go: the project's folder, else the adapter's own folder."""
     try:
         folder = str(getattr(_td().project, "folder", "") or "")
     except Exception:
         folder = ""
-    if folder and os.path.isabs(folder) and os.path.isdir(folder) and os.access(folder, os.W_OK):
+    if (
+        folder
+        and os.path.isabs(folder)
+        and os.path.isdir(folder)
+        and os.access(folder, os.W_OK)
+        and not _inside_application(folder)
+    ):
         return Path(folder) / IMPORT_FOLDER, None
-    root = os.environ.get(INTEGRATION_ROOT_ENV, "").strip()
-    fallback = (Path(root) if root else Path.home() / ".meshy-dcc" / "touchdesigner") / IMPORT_FOLDER
-    return fallback, ImportWarning(
+    return integration_root() / IMPORT_FOLDER, ImportWarning(
         code=ImportWarningCode.UNKNOWN,
         message="The project has no folder it can write to, so the model was copied to the "
         "TouchDesigner adapter's imports folder; save the project to keep it with the project.",
     )
 
 
-def _contained(folder: Path, target: Path) -> Optional[Path]:
-    """*target* relative to *folder*, or None when it is outside."""
-    try:
-        return target.resolve().relative_to(folder.resolve())
-    except (OSError, ValueError):
+def _within(path: Path, folder: Path) -> bool:
+    return path == folder or folder in path.parents
+
+
+def _remote(path: Path) -> bool:
+    """A network path, or a link on the way to one; read without opening anything."""
+    text = str(path)
+    return _network_path(text) or _link_reaches_network(text)
+
+
+def _placed(folder: Path, source: Path, suffixes: Optional[frozenset], anywhere: bool) -> Optional[Tuple[Path, Path]]:
+    """(the file to copy, where it goes in the copy folder) for *source*, or None when it is not copied.
+
+    Nothing is opened before the path is known to be local. A file in the model's folder keeps its
+    place there and must still be inside the folder once links are followed. A file elsewhere, which
+    only a listed texture may be (*anywhere*), goes next to the model copy and must not be a link.
+    """
+    if suffixes is not None and source.suffix.lower() not in suffixes:
         return None
+    if not source.is_absolute() or _remote(source):
+        return None
+    real = Path(os.path.realpath(source))
+    if suffixes is not None and real.suffix.lower() not in suffixes:
+        return None
+    lexical = Path(os.path.normpath(source))
+    real_folder = Path(os.path.realpath(folder))
+    if _within(lexical, folder):
+        if not _within(real, real_folder):
+            return None
+        relative = lexical.relative_to(folder)
+    elif _within(real, real_folder):
+        relative = real.relative_to(real_folder)
+    elif anywhere and not os.path.islink(lexical):
+        relative = Path(lexical.name)
+    else:
+        return None
+    if not relative.parts or not real.is_file():
+        return None
+    return real, relative
 
 
-def _companion_files(model: Path, textures: Any) -> List[Tuple[Path, Path]]:
-    """(source, path inside the copy folder) for the files the importer reads next to the model."""
+def _fbx_texture_names(model: Path) -> List[str]:
+    """The image file names an FBX stores (binary or ASCII), as written."""
+    names: Dict[str, None] = {}
+    tail = b""
+    with model.open("rb") as stream:
+        while len(names) < _MAX_COMPANIONS:
+            chunk = stream.read(_FBX_CHUNK)
+            if not chunk:
+                break
+            data = tail + chunk
+            for match in _FBX_IMAGE.finditer(data):
+                begin, floor = match.start(), max(0, match.start() - _MAX_NAME_BYTES)
+                while begin > floor and data[begin - 1] not in _NAME_STOPS:
+                    begin -= 1
+                try:
+                    names[data[begin : match.end()].decode("utf-8")] = None
+                except UnicodeDecodeError:
+                    continue
+            tail = data[-(_MAX_NAME_BYTES + 16) :]
+    return list(names)[:_MAX_COMPANIONS]
+
+
+def _fbx_candidates(model: Path) -> List[Path]:
+    """Where the FBX's images would be in its folder: the relative path it names, and the bare name."""
+    candidates = []
+    for name in _fbx_texture_names(model):
+        written = name.replace("\\", "/")
+        bare = written.rsplit("/", 1)[-1]
+        if not written.startswith("/") and not re.match(r"^[A-Za-z]:", written):
+            candidates.append(model.parent / written)
+        if bare not in ("", ".", ".."):
+            candidates.append(model.parent / bare)
+    return candidates
+
+
+def _companion_files(model: Path, textures: Any) -> Tuple[List[Tuple[Path, Path]], List[str]]:
+    """(source, path inside the copy folder) for the files the importer reads next to the model,
+    and the listed texture channels that are not copied."""
     folder = model.parent
-    found: Dict[Path, Path] = {}
+    chosen: Dict[str, Tuple[Path, Path]] = {model.name.lower(): (model, Path(model.name))}
+
+    def add(source: Path, suffixes: Optional[frozenset], anywhere: bool = False) -> bool:
+        """Copy *source*; False when it may not be copied (a name already taken is not a refusal)."""
+        placed = _placed(folder, source, suffixes, anywhere)
+        if placed is None:
+            return False
+        key = placed[1].as_posix().lower()
+        # Never overwrite a file the model itself reads.
+        if key not in chosen and len(chosen) <= _MAX_COMPANIONS:
+            chosen[key] = placed
+        return True
+
     suffix = model.suffix.lower()
-    if suffix == ".gltf":
+    if suffix in (".glb", ".gltf"):
         document = _gltf_document(model)
         for section in ("buffers", "images"):
             for item in document.get(section) or []:
                 uri = item.get("uri") if isinstance(item, dict) else None
                 if isinstance(uri, str) and not uri.startswith("data:"):
-                    source = folder / unquote(uri)
-                    relative = _contained(folder, source)
-                    if relative is not None and source.is_file():
-                        found[source.resolve()] = relative
+                    add(folder / unquote(uri), None)
     if suffix == ".fbx":
         fbm = folder / f"{model.stem}.fbm"
-        if fbm.is_dir():
-            for source in fbm.rglob("*"):
-                relative = _contained(folder, source)
-                if source.is_file() and relative is not None:
-                    found[source.resolve()] = relative
+        if not _remote(fbm) and not os.path.islink(fbm) and fbm.is_dir():
+            for root, _folders, files in os.walk(fbm):
+                for name in sorted(files):
+                    add(Path(root) / name, TEXTURE_SUFFIXES)
+        for candidate in _fbx_candidates(model):
+            add(candidate, TEXTURE_SUFFIXES)
+    refused = []
     if isinstance(textures, dict):
-        taken = {str(relative).lower() for relative in found.values()} | {model.name.lower()}
-        for value in textures.values():
-            if not isinstance(value, str) or not value:
-                continue
-            source = Path(value)
-            if not source.is_absolute() or not source.is_file() or source.resolve() in found:
-                continue
-            relative = _contained(folder, source) or Path(source.name)
-            if str(relative).lower() in taken:
-                # Never overwrite a file the model itself reads.
-                continue
-            taken.add(str(relative).lower())
-            found[source.resolve()] = relative
-    return sorted(found.items(), key=lambda item: str(item[1]))
+        for channel, value in textures.items():
+            if not (isinstance(value, str) and value and add(Path(value), TEXTURE_SUFFIXES, anywhere=True)):
+                refused.append(str(channel))
+    del chosen[model.name.lower()]
+    return sorted(chosen.values(), key=lambda item: item[1].as_posix()), refused
 
 
 def _copy_folder(base: Path, name: str) -> Path:
-    number, target = 1, base / name
-    while target.exists():
-        number += 1
-        target = base / f"{name}_{number}"
-    target.mkdir(parents=True)
-    return target
+    """A new folder for one import, numbered when anything (a dangling link too) has the name."""
+    base.mkdir(parents=True, exist_ok=True)
+    for number in range(1, 10_000):
+        target = base / (name if number == 1 else f"{name}_{number}")
+        if os.path.lexists(target):
+            continue
+        try:
+            target.mkdir()
+        except FileExistsError:
+            continue
+        return target
+    raise OSError(f"no free folder name for {name} in {base}")
 
 
-def _copy_model(model: Path, textures: Any, base: Path, name: str) -> Tuple[Path, Path, int]:
-    """Copy the model and its companion files into a new folder; return (folder, model copy, files copied)."""
+def _copy_model(model: Path, textures: Any, base: Path, name: str) -> Tuple[Path, Path, int, List[str]]:
+    """Copy the model and its companion files into a new folder.
+
+    Returns (folder, model copy, files copied, listed texture channels not copied).
+    """
+    companions, refused = _companion_files(model, textures)
     target = _copy_folder(base, name)
-    companions = _companion_files(model, textures)
     try:
         copy = target / model.name
         shutil.copy2(model, copy)
         for source, relative in companions:
             destination = target / relative
-            if destination.resolve() == copy.resolve():
-                continue
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
     except BaseException:
         shutil.rmtree(target, ignore_errors=True)
         raise
-    return target, copy, 1 + len(companions)
+    return target, copy, 1 + len(companions), refused
+
+
+def _built_geometry(readback: Dict[str, Any]) -> bool:
+    """Whether a mesh came in with points or primitives (or one whose counts TouchDesigner does not give).
+
+    A readback cut short may not have reached the meshes, so it never counts as empty.
+    """
+    for item in readback.get("geometry") or []:
+        for mesh in item.get("meshes") or []:
+            points, primitives = mesh.get("points"), mesh.get("primitives")
+            if points is None and primitives is None:
+                return True
+            if (points or 0) > 0 or (primitives or 0) > 0:
+                return True
+    return bool(readback.get("truncated"))
+
+
+def _textures_outside(comp: Any, folder: Path) -> List[str]:
+    """Textures an FBX COMP did not read from the copy folder, by name, from its texture_info table."""
+    try:
+        info = comp.op("touchTextures/texture_info")
+        rows = [[str(getattr(cell, "val", cell)).strip() for cell in row] for row in info.rows()]
+    except Exception:
+        return []
+    header = [cell.lower() for cell in rows[0]] if rows else []
+    if "texture_name" not in header or "external_file_path" not in header:
+        return []
+    name_at, path_at = header.index("texture_name"), header.index("external_file_path")
+    imported_at = header.index("imported") if "imported" in header else None
+    real_folder = Path(os.path.realpath(folder))
+    outside = []
+    for row in rows[1:]:
+        if len(row) <= max(name_at, path_at):
+            continue
+        name = row[name_at].replace("\\", "/").rsplit("/", 1)[-1] or row[name_at]
+        source = row[path_at]
+        if not source:
+            missing = imported_at is None or len(row) <= imported_at or row[imported_at] in ("", "0")
+            if missing:
+                outside.append(name)
+            continue
+        path = Path(os.path.normpath(source))
+        if _within(path, folder):
+            continue
+        if not path.is_absolute() or _remote(path) or not _within(Path(os.path.realpath(path)), real_folder):
+            outside.append(name)
+    return outside
 
 
 def _timeline_owners() -> Dict[str, Any]:
@@ -305,7 +467,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         desc.validate()
     except (AssetImportValidationError, AttributeError, KeyError, TypeError, ValueError) as exc:
         return _failed(f"Invalid AssetDescriptor: {exc}", "invalid_descriptor")
-    extra = arguments.get("extra") or {}
+    extra = {} if arguments.get("extra") is None else arguments["extra"]
     if not isinstance(extra, dict):
         return _failed("extra must be an object", "invalid_arguments")
     variant = _pick_variant(list(desc.variants))
@@ -317,6 +479,11 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     warnings = _unapplied(arguments, extra)
     try:
         model = _model_file(variant.local_path)
+        if model.suffix.lower() not in _STANDARD_SUFFIXES:
+            # A link named like a standard file that leads to a loose USD layer.
+            raise MeshyModelError(
+                "unsupported_format", f"{Path(variant.local_path).name} leads to {model.name}, a loose USD layer"
+            )
         model_format, op_type = IMPORTERS[model.suffix.lower()]
         _check_model(model)
         parent = _operator(DEFAULT_PARENT, code="parent_not_found")
@@ -331,9 +498,17 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     if folder_warning is not None:
         warnings.append(folder_warning)
     try:
-        folder, copy, copied = _copy_model(model, (desc.extra or {}).get("textures"), base, name)
+        folder, copy, copied, refused = _copy_model(model, (desc.extra or {}).get("textures"), base, name)
     except (OSError, MeshyModelError) as exc:
         return _failed(f"Could not copy {model.name} into the project: {exc}", "copy_failed", warnings)
+    if refused:
+        warnings.append(
+            ImportWarning(
+                code=ImportWarningCode.MISSING_TEXTURES,
+                message=f"descriptor.extra.textures {', '.join(refused)} not copied: only a local image file "
+                "is copied, never one on a network share or a link that leaves the model's folder",
+            )
+        )
 
     owners = _timeline_owners()
     before = _timeline_snapshot(owners)
@@ -358,7 +533,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         return _failed(f"TouchDesigner could not import {model.name}: {exc}", code, warnings)
     warnings.extend(_restore_timeline(owners, before))
 
-    if not readback["counts"]["meshes"]:
+    if not _built_geometry(readback):
         try:
             comp.destroy()
         except Exception:
@@ -370,6 +545,15 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             ImportWarning(
                 code=ImportWarningCode.MISSING_TEXTURES,
                 message=f"{len(readback['unresolved'])} material map(s) did not resolve to a texture",
+            )
+        )
+    outside = _textures_outside(comp, folder) if op_type == "fbxCOMP" else []
+    if outside:
+        warnings.append(
+            ImportWarning(
+                code=ImportWarningCode.MISSING_TEXTURES,
+                message=f"{len(outside)} texture(s) were not read from the copy in the project and will be "
+                f"missing once the original files are gone: {', '.join(outside)}",
             )
         )
     path = str(comp.path)

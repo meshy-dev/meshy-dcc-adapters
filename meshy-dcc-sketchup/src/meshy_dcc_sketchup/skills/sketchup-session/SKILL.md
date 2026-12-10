@@ -37,6 +37,16 @@ model, so the file can be deleted afterwards; a definition name already in the
 model gets a numbered one. Each placed component is named after
 `descriptor.extra.display_name` (else `asset_id`), with a number added when a
 component at the top of the model already has that name, and
-`imported_nodes` lists those names. A failure with `outcome_unknown` means SketchUp did
-not answer and may have imported the file anyway: read the model back before
-trying again.
+`imported_nodes` lists those names. Placed components with no faces or edges
+are removed again and the import fails with `nothing_imported`. A failure with
+`outcome_unknown` means SketchUp did not answer and may have imported the file
+anyway: read the model back before trying again; `bridge_unavailable` means the
+request never reached SketchUp and nothing was imported.
+
+`import_model` runs synchronously for both kinds of call. Through the Meshy DCC
+gateway a synchronous call is limited to 120 seconds; when that runs out the
+gateway reports an unknown outcome while SketchUp keeps importing, and nothing
+else runs in SketchUp until it finishes. For a large file (a big `.dae`,
+`.ifc` or `.dwg`), pass `_meta: {"dcc": {"async": true}}` to run the import as
+a job and poll it, rather than calling again after a timeout, which would
+import the file a second time.

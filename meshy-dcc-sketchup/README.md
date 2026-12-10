@@ -214,7 +214,9 @@ placed component named after the asset (numbered when the name is taken) and
 returns `imported_nodes` and `warnings`. The adapter
 declares this tool in `capabilities.scene_import` with the format `glb`. The
 tool now runs synchronously for both kinds of call, so the caller gets the
-result instead of a job to poll.
+result instead of a job to poll. Through the Meshy DCC gateway a synchronous
+call is limited to 120 seconds; for a large file pass
+`_meta: {"dcc": {"async": true}}` to run the import as a job instead.
 
 ## Host support (doctor)
 

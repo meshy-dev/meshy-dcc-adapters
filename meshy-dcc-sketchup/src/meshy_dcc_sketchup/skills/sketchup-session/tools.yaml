@@ -94,7 +94,9 @@ tools:
       placement, target_collection, skip_existing, extra): the GLB or text USDZ
       it names is imported as a component and placed at the origin, and the
       result lists what was placed in imported_nodes with warnings for options
-      SketchUp does not apply.
+      SketchUp does not apply. Both calls run synchronously; through the Meshy
+      DCC gateway a synchronous call is limited to 120 seconds, so for a very
+      large file pass _meta {"dcc": {"async": true}} to run it as a job.
     source_file: scripts/import_model.py
     input_schema:
       type: object
@@ -102,7 +104,7 @@ tools:
         path: {type: string, minLength: 1}
         options:
           type: object
-          default: {}
+          description: Importer options for path (none when left out). Use with path only.
           maxProperties: 64
           propertyNames: {pattern: "^[a-z][a-z0-9_]{0,63}$"}
           properties:

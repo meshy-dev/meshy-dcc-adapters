@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -344,6 +345,354 @@ def test_an_invalid_descriptor_is_refused(fake_td, descriptor):
 
     assert (result["success"], result["error"]) == (False, "invalid_descriptor")
     assert result["context"]["error_message"]
+
+
+# ── what is copied into the project ──────────────────────────────────────────
+
+
+def _fbx(folder: Path, *references: str, name: str = "Stone_Golem.fbx") -> Path:
+    """A stand-in FBX naming its textures the way binary and ASCII FBX files store them."""
+    body = b"Kaydara FBX Binary  \x00\x1a\x00"
+    for reference in references:
+        encoded = reference.encode("utf-8")
+        body += b"RelativeFilenameS" + len(encoded).to_bytes(4, "little") + encoded
+        body += b'\n\t\tFileName: "' + encoded + b'"\n'
+    path = folder / name
+    path.write_bytes(body)
+    return path
+
+
+def _copied(project: Path, name: str = "Stone_Golem") -> list:
+    folder = project / "imports" / name
+    return sorted(str(path.relative_to(folder)) for path in folder.rglob("*") if path.is_file())
+
+
+@pytest.mark.parametrize(
+    "texture",
+    [r"\\server\share\base.png", "//server/share/base.png", r"\\?\UNC\server\share\base.png"],
+)
+def test_a_texture_on_a_network_share_is_never_opened(fake_td, project, download, monkeypatch, texture):
+    from meshy_dcc_touchdesigner import model_import
+
+    def guard(original):
+        def checked(*args, **kwargs):
+            if any("server" in str(arg) for arg in args):
+                raise AssertionError(f"the file system was asked about {args}")
+            return original(*args, **kwargs)
+
+        return checked
+
+    for name in ("is_file", "is_dir", "exists", "resolve", "stat"):
+        monkeypatch.setattr(model_import.Path, name, guard(getattr(model_import.Path, name)))
+    monkeypatch.setattr(model_import.os.path, "realpath", guard(model_import.os.path.realpath))
+    request = _request(_fbx(download), "fbx")
+    request["descriptor"]["extra"]["textures"] = {"base_color": texture}
+
+    result = _tool(SCRIPTING)(**request)
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbx"]
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "missing_textures" and "base_color" in warning["message"]
+
+
+def test_a_local_link_to_a_network_share_is_never_followed(fake_td, project, download, monkeypatch):
+    from meshy_dcc_touchdesigner import model_import
+
+    (download / "remote").symlink_to("//server/share")
+    (download / "Stone_Golem.fbm").symlink_to("//server/share/fbm")
+    request = _request(_fbx(download, "remote/base.png"), "fbx")
+    request["descriptor"]["extra"]["textures"] = {"normal": str(download / "remote" / "normal.png")}
+
+    def opened(*_args, **_kwargs):
+        raise AssertionError("a link to a network share was followed")
+
+    real_is_dir, real_is_file, real_realpath = model_import.Path.is_dir, model_import.Path.is_file, os.path.realpath
+    monkeypatch.setattr(
+        model_import.Path, "is_dir", lambda self: opened() if "remote" in str(self) or ".fbm" in str(self) else real_is_dir(self)
+    )
+    monkeypatch.setattr(
+        model_import.Path, "is_file", lambda self: opened() if "remote" in str(self) else real_is_file(self)
+    )
+    monkeypatch.setattr(
+        model_import.os.path, "realpath", lambda path: opened() if "remote" in str(path) or ".fbm" in str(path) else real_realpath(path)
+    )
+
+    result = _tool(SCRIPTING)(**request)
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbx"]
+
+
+def test_a_texture_that_is_not_an_image_is_never_copied(fake_td, project, download, tmp_path):
+    secrets = tmp_path / "home" / ".ssh"
+    secrets.mkdir(parents=True)
+    (secrets / "id_rsa").write_bytes(b"PRIVATE")
+    (download / "notes.txt").write_text("notes")
+    request = _request(_fbx(download), "fbx")
+    request["descriptor"]["extra"]["textures"] = {
+        "base_color": str(secrets / "id_rsa"),
+        "normal": str(download / "notes.txt"),
+    }
+
+    result = _tool(SCRIPTING)(**request)
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbx"]
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "missing_textures"
+    assert "base_color" in warning["message"] and "normal" in warning["message"]
+
+
+def test_a_link_that_leaves_the_model_folder_is_never_copied(fake_td, project, download, tmp_path):
+    outside = tmp_path / "private"
+    outside.mkdir()
+    (outside / "secret.png").write_bytes(b"secret")
+    (outside / "photo.png").write_bytes(b"photo")
+    (download / "base.png").symlink_to(outside / "secret.png")
+    (download / "Stone_Golem.fbm").mkdir()
+    (download / "Stone_Golem.fbm" / "embedded.png").symlink_to(outside / "photo.png")
+    (download / "Stone_Golem.fbm" / "linked").symlink_to(outside, target_is_directory=True)
+    elsewhere = tmp_path / "cache"
+    elsewhere.mkdir()
+    (elsewhere / "normal.png").symlink_to(outside / "photo.png")
+    request = _request(_fbx(download, "base.png"), "fbx")
+    request["descriptor"]["extra"]["textures"] = {
+        "base_color": str(download / "base.png"),
+        "normal": str(elsewhere / "normal.png"),
+    }
+
+    result = _tool(SCRIPTING)(**request)
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbx"]
+    assert not any(
+        path.read_bytes() in (b"secret", b"photo")
+        for path in (project / "imports").rglob("*")
+        if path.is_file()
+    )
+
+
+def test_a_link_named_glb_that_leads_to_a_loose_usd_layer_is_refused(fake_td, project, download):
+    layer = download / "model.usda"
+    layer.write_text("#usda 1.0\n")
+    alias = download / "alias.glb"
+    alias.symlink_to(layer)
+
+    result = _tool(SCRIPTING)(**_request(alias))
+
+    assert (result["success"], result["error"]) == (False, "unsupported_format")
+    assert fake_td.op("/project1/Stone_Golem") is None
+    assert not (project / "imports").exists() or list((project / "imports").iterdir()) == []
+
+
+def test_a_glb_brings_the_files_it_refers_to(fake_td, project, download):
+    (download / "textures").mkdir()
+    (download / "textures" / "base.png").write_bytes(b"png")
+    model = _glb(
+        download / "Stone_Golem.glb",
+        {"asset": {"version": "2.0"}, "buffers": [{"byteLength": 4}], "images": [{"uri": "textures/base.png"}]},
+    )
+
+    result = _tool(SCRIPTING)(**_request(model))
+    shutil.rmtree(download)
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.glb", "textures/base.png"]
+
+
+def test_an_fbx_brings_the_textures_it_names_without_a_texture_list(fake_td, project, download):
+    # A multi-material package: one image per material, named in the FBX only.
+    for name in ("texture_0.png", "texture_1.png", "texture_0_normal.png", "unrelated.png"):
+        (download / name).write_bytes(name.encode())
+    (download / "maps").mkdir()
+    (download / "maps" / "texture_2.jpg").write_bytes(b"jpg")
+    (download.parent / "outside.png").write_bytes(b"outside")
+    fbx = _fbx(
+        download,
+        "texture_0.png",
+        "C:/render/job-7/texture_1.png",
+        r"maps\texture_2.jpg",
+        "/var/tmp/export/texture_0_normal.png",
+        "../outside.png",
+        "missing.png",
+    )
+
+    result = _tool(SCRIPTING)(**_request(fbx, "fbx"))
+    shutil.rmtree(download)
+
+    assert result["success"] is True, result
+    assert _copied(project) == [
+        "Stone_Golem.fbx",
+        "maps/texture_2.jpg",
+        "texture_0.png",
+        "texture_0_normal.png",
+        "texture_1.png",
+    ]
+
+
+def _with_texture_info(monkeypatch, rows):
+    """The FBX COMP's texture_info table: which file each texture was read from."""
+    original = _Td._import
+
+    def import_with_info(self, comp):
+        original(self, comp)
+        if comp.OPType != "fbxCOMP":
+            return
+        textures = comp.op("touchTextures")
+        info = _Op(self, textures, "texture_info", "infoDAT", "DAT")
+        textures.children.append(info)
+        folder = Path(comp.par.file.val).parent
+        table = [["texture_name", "external_file_path", "imported"]]
+        table += [[name, path.format(copy=folder), imported] for name, path, imported in rows]
+        info.isTable = True
+        info.rows = lambda: [[SimpleNamespace(val=cell) for cell in row] for row in table]
+
+    monkeypatch.setattr(_Td, "_import", import_with_info)
+
+
+def test_an_fbx_texture_read_from_outside_the_copy_is_reported(fake_td, project, download, monkeypatch):
+    (download / "texture_0.png").write_bytes(b"png")
+    _with_texture_info(
+        monkeypatch,
+        [
+            ("texture_0.png", "{copy}/texture_0.png", "1"),
+            ("texture_1.png", str(download / "texture_1.png"), "1"),
+            ("texture_2.png", "", "0"),
+        ],
+    )
+
+    result = _tool(SCRIPTING)(**_request(_fbx(download, "texture_0.png"), "fbx"))
+
+    assert result["success"] is True, result
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "missing_textures"
+    assert "texture_1.png" in warning["message"] and "texture_2.png" in warning["message"]
+    assert "texture_0.png" not in warning["message"]
+    assert str(download) not in warning["message"]
+
+
+def test_an_fbx_whose_textures_all_come_from_the_copy_has_no_warning(fake_td, project, download, monkeypatch):
+    (download / "texture_0.png").write_bytes(b"png")
+    _with_texture_info(monkeypatch, [("texture_0.png", "{copy}/texture_0.png", "1")])
+
+    result = _tool(SCRIPTING)(**_request(_fbx(download, "texture_0.png"), "fbx"))
+
+    assert result["success"] is True, result
+    assert result["context"]["warnings"] == []
+
+
+def test_an_import_whose_meshes_are_empty_is_a_failure_and_leaves_nothing(fake_td, project, download, monkeypatch):
+    original = _Td._import
+
+    def import_empty(self, comp):
+        original(self, comp)
+        mesh = comp.op("Mesh_0/mesh")
+        mesh.numPoints = lambda: 0
+        mesh.numPrims = lambda: 0
+
+    monkeypatch.setattr(_Td, "_import", import_empty)
+
+    result = _tool(SCRIPTING)(**_request(_glb_model(download)))
+
+    assert (result["success"], result["error"]) == (False, "nothing_imported")
+    assert result["context"]["imported_nodes"] == []
+    assert fake_td.op("/project1/Stone_Golem") is None
+    assert list((project / "imports").iterdir()) == []
+
+
+def test_a_readback_cut_short_before_the_meshes_keeps_the_import(fake_td, project, download, monkeypatch):
+    from meshy_dcc_touchdesigner import meshy_ops
+
+    # The walk stops inside touchTextures, before it reaches any Geometry COMP.
+    monkeypatch.setattr(meshy_ops, "MAX_WALK", 2)
+
+    result = _tool(SCRIPTING)(**_request(_glb_model(download)))
+
+    assert result["success"] is True, result
+    assert result["context"]["extra"]["readback"]["truncated"] is True
+    assert fake_td.op("/project1/Stone_Golem") is not None
+    assert _copied(project) == ["Stone_Golem.glb"]
+
+
+def test_the_adapter_folder_from_the_environment_expands_the_home_folder(fake_td, download, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("MESHY_DCC_TOUCHDESIGNER_INTEGRATION_ROOT", "~/td-adapter")
+    fake_td.project.folder = ""
+
+    result = _tool(SCRIPTING)(**_request(_glb_model(download)))
+
+    assert result["success"] is True, result
+    expected = tmp_path / "home" / "td-adapter" / "imports" / "Stone_Golem" / "Stone_Golem.glb"
+    assert Path(fake_td.op("/project1/Stone_Golem").par.file.val) == expected
+
+
+def test_a_failure_while_listing_the_files_leaves_no_folder(fake_td, project, download, monkeypatch):
+    from meshy_dcc_touchdesigner import model_import
+
+    def broken(*_args, **_kwargs):
+        raise OSError("disk went away")
+
+    monkeypatch.setattr(model_import, "_companion_files", broken)
+
+    result = _tool(SCRIPTING)(**_request(_glb_model(download)))
+
+    assert (result["success"], result["error"]) == (False, "copy_failed")
+    assert not (project / "imports").exists() or list((project / "imports").iterdir()) == []
+
+
+def test_a_dangling_link_in_the_imports_folder_is_skipped(fake_td, project, download):
+    (project / "imports").mkdir()
+    (project / "imports" / "Stone_Golem").symlink_to(project / "gone")
+
+    result = _tool(SCRIPTING)(**_request(_glb_model(download)))
+
+    assert result["success"] is True, result
+    assert Path(fake_td.op("/project1/Stone_Golem").par.file.val).parent.name == "Stone_Golem_2"
+    assert not (project / "gone").exists()
+
+
+def test_a_project_folder_inside_the_application_is_never_written(fake_td, download, monkeypatch, tmp_path):
+    bundle = tmp_path / "TouchDesigner.app" / "Contents" / "Resources"
+    bundle.mkdir(parents=True)
+    root = tmp_path / "integration"
+    monkeypatch.setenv("MESHY_DCC_TOUCHDESIGNER_INTEGRATION_ROOT", str(root))
+    fake_td.project.folder = str(bundle)
+
+    result = _tool(SCRIPTING)(**_request(_glb_model(download)))
+
+    assert result["success"] is True, result
+    assert not (bundle / "imports").exists()
+    assert Path(fake_td.op("/project1/Stone_Golem").par.file.val).is_relative_to(root)
+    (warning,) = result["context"]["warnings"]
+    assert "no folder it can write to" in warning["message"]
+
+
+def test_a_project_folder_inside_the_install_folder_is_never_written(fake_td, download, monkeypatch, tmp_path):
+    install = tmp_path / "Derivative" / "TouchDesigner"
+    (install / "Samples").mkdir(parents=True)
+    monkeypatch.setenv("MESHY_DCC_TOUCHDESIGNER_INTEGRATION_ROOT", str(tmp_path / "integration"))
+    fake_td.app = SimpleNamespace(installFolder=str(install))
+    fake_td.project.folder = str(install / "Samples")
+
+    result = _tool(SCRIPTING)(**_request(_glb_model(download)))
+
+    assert result["success"] is True, result
+    assert not (install / "Samples" / "imports").exists()
+
+
+@pytest.mark.parametrize("extra", [[], "", False, 0])
+def test_an_extra_that_is_not_an_object_is_refused(fake_td, download, extra):
+    result = _tool(SCRIPTING)(**_request(_glb_model(download), extra=extra))
+
+    assert (result["success"], result["error"]) == (False, "invalid_arguments")
+    assert fake_td.op("/project1/Stone_Golem") is None
+
+
+def test_the_older_arguments_carry_no_schema_default():
+    # A client that fills in schema defaults must still be able to send a standard request.
+    properties = _schema()["input_schema"]["properties"]
+    assert not any("default" in properties[key] for key in ("path", "parent_path", "name"))
 
 
 # ── the older arguments and the older tool name ──────────────────────────────

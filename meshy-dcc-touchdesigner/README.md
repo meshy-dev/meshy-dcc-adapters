@@ -34,7 +34,7 @@ bring a downloaded Meshy model into the open project:
 
 | Tool | What it does |
 | --- | --- |
-| `touchdesigner_scripting__import_model` | Imports one local `.glb`/`.gltf`, `.fbx` or `.usdz`/`.usd`/`.usda`/`.usdc` with TouchDesigner's glTF In, FBX or USD COMP (under `/project1` by default) and pulses Import. Also takes Meshy DCC Core's standard scene import request (`descriptor` instead of `path`): the model and the files it needs are first copied into `<project folder>/imports/<name>/`, so the project does not depend on the original file, and the result has `imported_nodes` and `warnings` |
+| `touchdesigner_scripting__import_model` | Imports one local `.glb`/`.gltf`, `.fbx` or `.usdz`/`.usd`/`.usda`/`.usdc` with TouchDesigner's glTF In, FBX or USD COMP (under `/project1` by default) and pulses Import. Also takes Meshy DCC Core's standard scene import request (`descriptor` instead of `path`): the model and the files it needs (glTF/GLB buffers and images, the images an FBX names and its `.fbm` folder, the listed textures) are first copied into `<project folder>/imports/<name>/`, so the project does not depend on the original file, and the result has `imported_nodes` and `warnings`. Only local image files are copied as textures, never one on a network share or behind a link that leaves the model's folder |
 | `meshy_touchdesigner__import_model` | Kept for one release; runs `touchdesigner_scripting__import_model` with `path`, `parent_path` and `name` |
 | `meshy_touchdesigner__inspect_model` | Reads back the Geometry COMPs and their SOP/POP meshes, each MAT's texture maps (`basecolormap`, `normalmap`, `roughnessmap`, `metallicmap`, ...) with the TOP and resolution they resolve to, and whether the material wiring is complete |
 

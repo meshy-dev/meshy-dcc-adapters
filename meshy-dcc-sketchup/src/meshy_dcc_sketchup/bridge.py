@@ -33,15 +33,23 @@ class BridgeError(RuntimeError):
     ``code`` is the host's error code when SketchUp answered with one (for
     example ``unsaved_changes``), and ``None`` when the bridge itself failed.
     ``data`` is what the host sent with the error (for example ``last_stop``
-    when a status query finds no model focused), empty otherwise.
+    when a status query finds no model focused), empty otherwise. ``sent`` is
+    False when the request never reached SketchUp (no connection could be
+    made), so the command did not run; otherwise it may have.
     """
 
     def __init__(
-        self, message: str, code: Optional[str] = None, data: Optional[dict[str, Any]] = None
+        self,
+        message: str,
+        code: Optional[str] = None,
+        data: Optional[dict[str, Any]] = None,
+        *,
+        sent: Optional[bool] = None,
     ):
         super().__init__(message)
         self.code = code
         self.data = dict(data or {})
+        self.sent = sent
 
     @property
     def context(self) -> dict[str, Any]:
@@ -149,10 +157,16 @@ class SketchupBridge:
             raise ValueError("SketchUp bridge request exceeds 1 MiB")
 
         try:
-            with socket.create_connection(
+            connection = socket.create_connection(
                 (self._config.host, self._config.port),
                 timeout=min(request_timeout, 10.0),
-            ) as connection:
+            )
+        except OSError as exc:
+            raise BridgeError(
+                f"SketchUp bridge unavailable at {self.endpoint}", sent=False
+            ) from exc
+        try:
+            with connection:
                 connection.settimeout(request_timeout)
                 connection.sendall(payload + b"\n")
                 response = _read_line(connection)

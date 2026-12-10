@@ -47,16 +47,23 @@ already taken is refused with `operator_exists`.
 It also takes a standard scene import request: `descriptor` (with `asset_id`
 and `variants[].local_path`), `material_mode`, `placement`,
 `target_collection`, `skip_existing` and `extra`, instead of `path`. Then the
-model and the files it needs (a glTF's buffers and images, the textures in
-`descriptor.extra.textures`, an FBX's `.fbm` folder) are copied into
-`<project folder>/imports/<name>/` first, because the importer keeps reading
-its file; the component goes in `/project1`, named after
-`descriptor.extra.display_name` or `asset_id` with a number added when the
-name is taken. The request takes `.glb`, `.gltf`, `.fbx` and `.usdz`
-variants; a loose `.usd`/`.usda`/`.usdc` layer is refused there, since its
-sublayers and textures would not come with the copy. The result has
-`success`, `imported_nodes` (the component path) and `warnings`. An import
-that builds no geometry fails and leaves nothing behind. The cook rate,
+model and the files it needs are copied into `<project folder>/imports/<name>/`
+first, because the importer keeps reading its file: the buffers and images a
+glTF or GLB refers to, the images an FBX names (beside it or at the relative
+path it gives) and its `.fbm` folder, and the textures in
+`descriptor.extra.textures`. Only local image files are copied as textures;
+nothing on a network share or behind a link that leaves the model's folder is
+opened, and a listed texture left out is reported as `missing_textures`, as is
+an FBX texture TouchDesigner still read from outside the copy. An unsaved
+project, or one whose folder is inside TouchDesigner's own installation, gets
+the copy in the adapter's own `imports` folder instead. The component goes in
+`/project1`, named after `descriptor.extra.display_name` or `asset_id` with a
+number added when the name is taken. The request takes `.glb`, `.gltf`,
+`.fbx` and `.usdz` variants; a loose `.usd`/`.usda`/`.usdc` layer is refused
+there (also behind a link with another name), since its sublayers and
+textures would not come with the copy. The result has `success`,
+`imported_nodes` (the component path) and `warnings`. An import that builds
+no points or primitives fails and leaves nothing behind. The cook rate,
 real-time mode and root timeline are kept.
 
 ## Safety

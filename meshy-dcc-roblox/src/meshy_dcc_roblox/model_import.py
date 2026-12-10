@@ -16,6 +16,7 @@ name is taken, never uploads anything, and returns an ``ImportToSceneResult``:
 
 from __future__ import annotations
 
+import math
 import re
 import uuid
 from pathlib import Path
@@ -97,18 +98,8 @@ def _build(
     textures: bool,
     host: Optional[Callable[[str, dict], dict]] = None,
 ) -> Dict[str, Any]:
-    payload = prepare(path, scale=scale, flip_v=flip_v, max_texture=max_texture)
-    if not textures:
-        payload["meta"]["textures"] = {}
-        payload["blobs"] = {
-            key: value for key, value in payload["blobs"].items() if not key.startswith("t.")
-        }
-        # Textures left out on purpose are not missing.
-        payload["warnings"] = [
-            text
-            for text in payload["warnings"]
-            if _warning(text).code != ImportWarningCode.MISSING_TEXTURES
-        ]
+    # Textures left out on purpose are neither decoded nor reported missing.
+    payload = prepare(path, scale=scale, flip_v=flip_v, max_texture=max_texture, textures=textures)
     return send(host or call_host, payload, options)
 
 
@@ -213,12 +204,23 @@ def _position(placement: Any, warnings: List[ImportWarning]) -> Optional[list]:
             )
         )
     translate = placement.get("translate")
+    if translate is None:
+        return None
     if (
         isinstance(translate, (list, tuple))
         and len(translate) == 3
-        and all(isinstance(v, (int, float)) for v in translate)
+        and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+            for v in translate
+        )
     ):
         return [float(v) for v in translate]
+    warnings.append(
+        ImportWarning(
+            code=ImportWarningCode.UNSUPPORTED_FEATURE,
+            message="placement translate was ignored: it must be three finite numbers (studs)",
+        )
+    )
     return None
 
 
@@ -267,7 +269,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         desc.validate()
     except (AssetImportValidationError, AttributeError, KeyError, TypeError, ValueError) as exc:
         return _failed(f"Invalid AssetDescriptor: {exc}", "invalid_descriptor")
-    extra = arguments.get("extra") or {}
+    extra = {} if arguments.get("extra") is None else arguments["extra"]
     if not isinstance(extra, dict):
         return _failed("extra must be an object", "invalid_arguments")
     variant = _pick_variant(list(desc.variants))

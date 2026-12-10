@@ -52,6 +52,8 @@ class FakeBridge:
         self.existing = []  # names of components already at the top of the model
         self.truncated = False
         self.rename_error = None
+        self.counts = {"face_count": 12, "edge_count": 30}
+        self.erase_error = None
 
     def call(self, method, **params):
         self.calls.append((method, params))
@@ -72,6 +74,15 @@ class FakeBridge:
                     "checks": [{"check": "entity_name"}],
                 },
             }
+        if method == "entity.erase":
+            if self.erase_error is not None:
+                raise self.erase_error
+            ids = list(params["entity_ids"])
+            return {
+                "erased_entity_ids": ids,
+                "erased_count": len(ids),
+                "verification": {"verified": True, "tool": method, "checks": [{"check": "absent"}]},
+            }
         if method == "model.import":
             return {
                 "path": params["path"],
@@ -84,7 +95,7 @@ class FakeBridge:
             "imported_entities": self.entities,
             "placed_definitions": [entity["definition_name"] for entity in self.entities],
             "unplaced_definitions": [],
-            "readback": {"entities": self.entities, "face_count": 12, "complete": True},
+            "readback": {"entities": self.entities, **self.counts, "complete": True},
             "verification": VERIFIED,
             **self.extra,
         }
@@ -215,6 +226,137 @@ def test_an_import_that_places_nothing_is_a_failure(tmp_path, bridge):
     assert "stay in the model" in result["context"]["error_message"]
 
 
+def test_an_import_that_places_empty_components_is_a_failure_and_removes_them(tmp_path, bridge):
+    bridge.entities = [_entity(), _entity(persistent_id=42)]
+    bridge.counts = {"face_count": 0, "edge_count": 0}
+    model = _glb(tmp_path / "chair.glb")
+
+    result = _main()(**_request(model))
+
+    assert (result["success"], result["error"]) == (False, "nothing_imported")
+    assert result["context"]["imported_nodes"] == []
+    assert "no faces or edges" in result["context"]["error_message"]
+    assert ("entity.erase", {"entity_ids": [41, 42]}) in bridge.calls
+    assert "entity.rename" not in [method for method, _ in bridge.calls]
+
+
+def test_an_empty_component_that_cannot_be_removed_is_named_in_the_failure(tmp_path, bridge):
+    bridge.counts = {"face_count": 0, "edge_count": 0}
+    bridge.erase_error = bridge_module.BridgeError("entity is locked", code="locked")
+    model = _glb(tmp_path / "chair.glb")
+
+    result = _main()(**_request(model))
+
+    assert (result["success"], result["error"]) == (False, "nothing_imported")
+    assert "could not be removed" in result["context"]["error_message"]
+
+
+def test_an_unconfigured_bridge_is_a_result_not_a_crash(tmp_path, monkeypatch):
+    def unconfigured():
+        raise bridge_module.BridgeError("MESHY_DCC_SKETCHUP_BRIDGE_TOKEN is required")
+
+    monkeypatch.setattr(scene_import, "get_bridge", unconfigured)
+    model = _glb(tmp_path / "chair.glb")
+
+    result = _main()(**_request(model))
+
+    assert (result["success"], result["error"]) == (False, "bridge_unavailable")
+    context = result["context"]
+    assert (context["success"], context["imported_nodes"]) == (False, [])
+    assert "TOKEN" in context["error_message"]
+
+
+def test_a_request_that_never_reached_sketchup_is_not_an_unknown_outcome(tmp_path, monkeypatch):
+    error = bridge_module.BridgeError("SketchUp bridge unavailable at 127.0.0.1:1", sent=False)
+    monkeypatch.setattr(scene_import, "get_bridge", lambda: FakeBridge(error=error))
+    model = _glb(tmp_path / "chair.glb")
+
+    result = _main()(**_request(model))
+
+    assert (result["success"], result["error"]) == (False, "bridge_unavailable")
+    assert "nothing was imported" in result["context"]["error_message"]
+
+
+def test_the_bridge_says_when_a_request_never_left(monkeypatch):
+    import socket
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    listener.close()  # nothing listens there now
+    bridge = bridge_module.SketchupBridge(bridge_module.BridgeConfig("127.0.0.1", port, "token"))
+
+    with pytest.raises(bridge_module.BridgeError) as raised:
+        bridge.call("meshy.import_model", path="/tmp/chair.glb")
+
+    assert raised.value.sent is False
+    assert raised.value.code is None
+
+
+def test_a_lost_answer_is_not_marked_as_never_sent(monkeypatch):
+    import socket
+    import threading
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+
+    def hang_up():
+        connection, _ = listener.accept()
+        connection.recv(65536)
+        connection.close()
+
+    thread = threading.Thread(target=hang_up)
+    thread.start()
+    config = bridge_module.BridgeConfig("127.0.0.1", port, "token", 5.0)
+    bridge = bridge_module.SketchupBridge(config)
+    try:
+        with pytest.raises(bridge_module.BridgeError) as raised:
+            bridge.call("meshy.import_model", path="/tmp/chair.glb")
+    finally:
+        thread.join()
+        listener.close()
+
+    assert raised.value.sent is not False
+
+
+def test_a_blank_display_name_falls_back_to_the_asset_id(tmp_path, bridge):
+    model = _glb(tmp_path / "chair.glb")
+    request = _request(model)
+    request["descriptor"]["extra"]["display_name"] = "   "
+
+    assert _main()(**request)["context"]["imported_nodes"] == ["Chair"]
+    assert ("entity.rename", {"entity_id": 41, "name": "Chair"}) in bridge.calls
+
+
+def test_the_placed_component_does_not_count_its_own_name_as_taken(tmp_path, bridge):
+    # An importer that already named the instance: the listing then includes it.
+    bridge.entities = [_entity(name="Chair")]
+    model = _glb(tmp_path / "chair.glb")
+
+    assert _main()(**_request(model))["context"]["imported_nodes"] == ["Chair"]
+
+
+@pytest.mark.parametrize("extra", [[], "", False, 0])
+def test_an_extra_that_is_not_an_object_is_refused(tmp_path, bridge, extra):
+    result = _main()(**_request(_glb(tmp_path / "chair.glb"), extra=extra))
+
+    assert (result["success"], result["error"]) == (False, "invalid_arguments")
+    assert bridge.calls == []
+
+
+def test_the_older_arguments_carry_no_schema_default():
+    # A client that fills in schema defaults must still be able to send a standard request.
+    properties = _schema()["input_schema"]["properties"]
+    assert not any("default" in properties[key] for key in scene_import.LEGACY_KEYS)
+
+
+def test_the_skill_says_how_long_a_synchronous_import_may_take():
+    text = (SESSION / "SKILL.md").read_text(encoding="utf-8")
+    assert "120" in text and '"async": true' in text
+
+
 def test_no_answer_from_sketchup_is_an_unknown_outcome(tmp_path, monkeypatch):
     fake = FakeBridge(error=bridge_module.BridgeError("SketchUp bridge closed without a response"))
     monkeypatch.setattr(scene_import, "get_bridge", lambda: fake)
@@ -285,6 +427,20 @@ def test_the_file_checks_still_apply_to_the_standard_request(tmp_path, bridge):
 
     assert (result["success"], result["error"]) == (False, "model_unreadable")
     assert result["context"]["error_message"]
+    assert bridge.calls == []
+
+
+def test_a_refused_file_keeps_the_route_to_a_file_that_works(tmp_path, bridge):
+    model = tmp_path / "chair.obj"
+    model.write_text("v 0 0 0\n")
+    request = _request(tmp_path / "chair.glb")
+    request["descriptor"]["variants"][0]["local_path"] = str(tmp_path / "chair.glb")
+    (tmp_path / "chair.glb").symlink_to(model)
+
+    result = _main()(**request)
+
+    assert (result["success"], result["context"]["success"]) == (False, False)
+    assert result["context"]["possible_solutions"]
     assert bridge.calls == []
 
 

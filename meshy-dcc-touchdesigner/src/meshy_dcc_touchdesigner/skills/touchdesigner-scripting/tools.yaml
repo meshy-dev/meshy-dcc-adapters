@@ -669,10 +669,9 @@ tools:
           description: Absolute path of the model file. Use instead of descriptor.
         parent_path:
           type: string
-          default: /project1
           maxLength: 1024
           pattern: "^/"
-          description: Component to create the importer in.
+          description: Component to create the importer in (default /project1). Use with path only.
         name:
           type: string
           pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$"

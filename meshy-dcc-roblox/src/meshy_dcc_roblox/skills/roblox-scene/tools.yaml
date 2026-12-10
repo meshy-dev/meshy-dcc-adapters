@@ -136,12 +136,12 @@ tools:
       properties:
         path: {type: string, minLength: 5, maxLength: 1000, pattern: "\\.[gG][lL][bB]$", description: "Absolute path to a .glb file. Use instead of descriptor."}
         name: {type: string, minLength: 1, maxLength: 100, description: "Model name, free among the parent's children; default the file name."}
-        parent: {type: string, maxLength: 500, default: Workspace}
+        parent: {type: string, maxLength: 500, description: "Parent instance path; default Workspace. Use with path only."}
         position: {type: array, items: {type: number}, minItems: 3, maxItems: 3, description: "Where the GLB origin goes, in studs."}
-        scale: {type: number, exclusiveMinimum: 0, maximum: 10000, default: 3.5714285714285716, description: "Studs per glTF metre."}
-        flip_v: {type: boolean, default: false, description: "Flip texture V if the texture shows upside down."}
-        max_texture_size: {type: integer, minimum: 16, maximum: 1024, default: 1024}
-        publish: {type: boolean, default: false, description: "Upload meshes and images to the user's Roblox inventory so the model saves with the place."}
+        scale: {type: number, exclusiveMinimum: 0, maximum: 10000, description: "Studs per glTF metre; default 3.5714285714285716."}
+        flip_v: {type: boolean, description: "Flip texture V if the texture shows upside down; default false."}
+        max_texture_size: {type: integer, minimum: 16, maximum: 1024, description: "Largest texture side in pixels; default 1024."}
+        publish: {type: boolean, description: "Upload meshes and images to the user's Roblox inventory so the model saves with the place; default false."}
         descriptor: {type: object, additionalProperties: true, description: "AssetDescriptor with asset_id and variants[].local_path to a .glb. Use instead of path."}
         material_mode: {type: string, enum: [as_authored, default_gray, skip]}
         placement: {type: object, additionalProperties: true, description: "translate is the model origin in studs."}

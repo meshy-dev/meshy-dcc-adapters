@@ -190,6 +190,8 @@ def _check_uris(document: Any, model: Path) -> None:
                 or "\\" in relative
                 or relative.startswith("/")
                 or re.match(r"^[A-Za-z]:", relative)
+                # Before following any link: opening a network path can authenticate to the remote host.
+                or _link_reaches_network(str(folder / relative))
                 or not _inside(folder, str(folder / relative))
             ):
                 raise MeshyModelError(
