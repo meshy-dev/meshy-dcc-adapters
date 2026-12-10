@@ -1382,3 +1382,160 @@ def test_imported_node_names_carry_no_control_characters(download, tmp_path):
     result = scene_import.import_model(transport, **_request(download / "chair.glb"))
 
     assert result["context"]["imported_nodes"] == ["Chair[31mRed", "Null"]
+
+
+# ---------------------------------------------------------------------------
+# Review follow-ups
+# ---------------------------------------------------------------------------
+
+
+def test_a_document_on_a_network_share_still_keeps_the_copy(download, tmp_path, monkeypatch):
+    (download / "chair.glb").unlink()
+    (download / "chair.fbx").write_bytes(b"Kaydara FBX Binary")
+    (download / "wood.png").write_bytes(b"\x89PNG")
+    share = tmp_path / "share"
+    real_unsafe = scene_import._unsafe
+
+    # The connector's own folder (the document's) counts as a network path here.
+    monkeypatch.setattr(
+        scene_import, "_unsafe", lambda text: str(share) in text or real_unsafe(text)
+    )
+    persisted = scene_import.persist_sources(
+        download / "chair.fbx", {}, share / "tex" / "meshy_imports", "a"
+    )
+
+    assert sorted(path.name for path in persisted.files) == ["chair.fbx", "wood.png"]
+
+
+def test_a_cloud_placeholder_beside_the_model_is_copied(download, tmp_path, monkeypatch):
+    (download / "chair.glb").unlink()
+    (download / "chair.fbx").write_bytes(b"Kaydara FBX Binary")
+    (download / "textures").mkdir()
+    (download / "textures" / "wood.png").write_bytes(b"\x89PNG")
+    junction = download / "textures" / "maps"
+    junction.mkdir()
+    (junction / "secret.png").write_bytes(b"\x89PNG")
+    real_lstat = scene_import.os.lstat
+
+    class Info:
+        def __init__(self, info, tag):
+            self._info, self.st_reparse_tag = info, tag
+
+        def __getattr__(self, name):
+            return getattr(self._info, name)
+
+    def lstat(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        if Path(path).name == "wood.png":
+            return Info(info, 0x9000001A)  # a OneDrive file: reparse point, not a name surrogate
+        if Path(path) == junction:
+            return Info(info, 0xA0000003)  # a junction
+        return info
+
+    monkeypatch.setattr(scene_import.os, "lstat", lstat)
+    monkeypatch.setattr(
+        scene_import,
+        "_is_link_or_reparse",
+        lambda path: Path(path).name == "wood.png" or Path(path) == junction,
+    )
+    transport = FakeTransport(folder=str(tmp_path / "project"))
+    (tmp_path / "project").mkdir()
+
+    scene_import.import_model(transport, **_request(download / "chair.fbx"))
+
+    assert transport.seen_files == ["chair.fbx", "textures/wood.png"]
+
+
+def test_a_mtllib_line_keeps_its_local_libraries(download, tmp_path):
+    (download / "wood.png").write_bytes(b"\x89PNG")
+    model = _obj(
+        download,
+        "mtllib chair.mtl //attacker.invalid/share/extra.mtl\r\nv 0 0 0\r\n",
+        "newmtl m\nmap_Kd wood.png\n",
+    )
+
+    persisted = scene_import.persist_sources(model, {}, tmp_path / "kept", "a")
+
+    assert (persisted.folder / "chair.obj").read_bytes().startswith(b"mtllib chair.mtl\r\n")
+
+
+def test_an_obj_with_old_mac_line_ends_drops_its_network_library(download, tmp_path):
+    model = download / "chair.obj"
+    (download / "chair.glb").unlink()
+    model.write_bytes(b"mtllib chair.mtl\rmtllib \\\\attacker.invalid\\share\\a.mtl\rv 0 0 0\r")
+    (download / "chair.mtl").write_bytes(b"newmtl m\r")
+
+    persisted = scene_import.persist_sources(model, {}, tmp_path / "kept", "a")
+
+    assert (persisted.folder / "chair.obj").read_bytes() == (
+        b"mtllib chair.mtl\r# mtllib \\\\attacker.invalid\\share\\a.mtl\rv 0 0 0\r"
+    )
+
+
+@pytest.mark.parametrize("big", [True, False])
+def test_every_copied_mtl_loses_its_network_maps(download, tmp_path, monkeypatch, big):
+    libraries = ["lib%02d.mtl" % index for index in range(scene_import.MAX_MTL_LIBRARIES + 1)]
+    for name in libraries:
+        (download / name).write_text(
+            "newmtl m\nmap_Kd \\\\attacker.invalid\\share\\%s.png\n" % name, encoding="utf-8"
+        )
+    if big:
+        monkeypatch.setattr(scene_import, "MAX_MTL_BYTES", 8)
+    model = _obj(download, "".join("mtllib %s\n" % name for name in libraries) + "v 0 0 0\n")
+
+    persisted = scene_import.persist_sources(model, {}, tmp_path / "kept", "a")
+
+    copied = sorted(persisted.folder.glob("*.mtl"))
+    assert [path.name for path in copied] == libraries
+    for path in copied:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        assert all("attacker" not in line for line in lines if not line.startswith("#"))
+
+
+@pytest.mark.parametrize(
+    "reference",
+    ["\\??\\UNC\\attacker.invalid\\share\\a.png", "/??/UNC/attacker.invalid/share/a.png"],
+)
+def test_an_nt_namespace_path_is_refused(download, monkeypatch, reference):
+    spy = FileSystemSpy(monkeypatch)
+
+    assert scene_import._unsafe(reference)
+    assert scene_import._inside(reference, download, download) is None
+    assert spy.saw("attacker.invalid") == []
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "\\\\?\\C:\\Data\\dl",
+        "\\??\\C:\\Data\\dl",
+        "\\\\?\\Volume{0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0}\\",
+        "\\\\?\\Volume{0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0}\\dl",
+    ],
+)
+def test_a_link_to_a_local_drive_or_volume_is_local(target):
+    assert scene_import._unsafe_target(target) is False
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["\\\\?\\UNC\\server\\share", "\\??\\UNC\\server\\share", "\\\\server\\share", "//server/s"],
+)
+def test_a_link_to_a_share_is_not_local(target):
+    assert scene_import._unsafe_target(target) is True
+
+
+def test_an_error_after_the_merge_does_not_ask_to_import_again(download, tmp_path, monkeypatch):
+    transport = FakeTransport(folder=str(tmp_path))
+
+    def broken(*args, **kwargs):
+        raise ValueError("cannot build the result")
+
+    monkeypatch.setattr(scene_import, "_texture_warnings", broken)
+
+    result = scene_import.import_model(transport, **_request(download / "chair.glb"))
+
+    assert result["success"] is False
+    assert "Import again" not in json.dumps(result)
+    assert "check the scene" in result["message"].lower()
+    assert list((tmp_path / "tex" / "meshy_imports").iterdir())

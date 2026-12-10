@@ -103,6 +103,8 @@ IMPORT_BUDGET_SECS = 110.0
 MIN_MERGE_SECS = 5.0
 _WINDOWS = os.name == "nt"
 _DRIVE_REMOTE = 4
+# A Windows reparse point whose tag has this bit stands for another path (link, junction).
+_NAME_SURROGATE = 0x20000000
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 # A texture statement, its options (on/off, channel and type arguments included)
 # and the file name.
@@ -291,13 +293,25 @@ def _unsafe(text: str) -> bool:
     if "\x00" in text or "://" in text:
         return True
     slashed = text.strip().strip('"').replace("\\", "/")
-    return slashed.startswith("//") or _remote_drive(slashed)
+    # "\\??\\" is the NT namespace, which Windows passes through to a share as well.
+    return slashed.startswith(("//", "/??/")) or _remote_drive(slashed)
+
+
+# Where Windows says a link or mount point leads on a local disk: \\?\C:\..., \??\C:\...,
+# or a volume without a drive letter, \\?\Volume{GUID}\....
+_LOCAL_TARGET = re.compile(
+    r"^(?:[\\/]{2}\?|[\\/]\?\?)[\\/]"
+    r"(?:(?P<drive>[A-Za-z]:(?:[\\/].*)?)|Volume\{[0-9A-Fa-f-]+\}(?:[\\/].*)?)$",
+    re.DOTALL,
+)
 
 
 def _unsafe_target(target: str) -> bool:
-    """`_unsafe` for where a link points; Windows writes a local target as ``\\\\?\\C:\\...``."""
-    local = re.match(r"^[\\/]{2}\?[\\/]([A-Za-z]:(?:[\\/].*)?)$", target, re.DOTALL)
-    return _unsafe(local.group(1) if local else target)
+    """`_unsafe` for where a link points, with Windows' forms of a local disk allowed."""
+    local = _LOCAL_TARGET.match(target)
+    if local is None:
+        return _unsafe(target)
+    return "\x00" in target or bool(local.group("drive") and _remote_drive(local.group("drive")))
 
 
 def _links_to_network(path: Path) -> bool:
@@ -324,6 +338,21 @@ def _links_to_network(path: Path) -> bool:
         current = Path(parts[0])
         pending = parts[1:] + pending
     return False
+
+
+def _is_link(path: Path) -> bool:
+    """A symbolic link or junction (any reparse point that names another path).
+
+    A cloud placeholder (a OneDrive file) is a reparse point too, but holds the
+    file itself, so it is not a link.
+    """
+    if not _is_link_or_reparse(path):
+        return False
+    try:
+        tag = getattr(os.lstat(path), "st_reparse_tag", None)
+    except (OSError, ValueError):
+        return True
+    return tag is None or bool(tag & _NAME_SURROGATE)
 
 
 def _resolved(path: Path) -> Optional[Path]:
@@ -492,8 +521,9 @@ def _obj_references(model: Path) -> _ObjFiles:
             text = mtl.read_text(encoding="utf-8", errors="surrogateescape")
         except OSError:
             continue
-        rewrites: dict[str, str] = {}
-        for line in text.splitlines():
+        rewrites: dict[str, Optional[str]] = {}
+        # Split as _rewrite_lines does (read_text already made every line end "\n").
+        for line in text.split("\n"):
             match = _MTL_MAP.match(line)
             if not match:
                 continue
@@ -524,48 +554,66 @@ def _obj_references(model: Path) -> _ObjFiles:
     return found
 
 
+def _rewrite_lines(copied: Path, change: Any) -> None:
+    """Rewrite *copied* a line at a time; *change* returns the new line or the same one.
+
+    Lines end where any of ``\\n``, ``\\r\\n`` or ``\\r`` does, and keep that end. Bytes that
+    are not UTF-8 (a Latin-1 material name) go back out unchanged.
+    """
+    partial = copied.with_name(copied.name + ".partial")
+    changed = False
+    options: dict[str, Any] = {"encoding": "utf-8", "errors": "surrogateescape", "newline": ""}
+    with copied.open("r", **options) as source, partial.open("w", **options) as target:
+        for line in source:
+            new = change(line)
+            changed = changed or new != line
+            target.write(new)
+    if changed:
+        os.replace(str(partial), str(copied))
+    else:
+        partial.unlink()
+
+
 def _rewrite_mtl(copied: Path, rewrites: Mapping[str, Optional[str]]) -> None:
     """Point the copied MTL's maps at the copied pictures, from the OBJ's folder.
 
-    A map rewritten to ``None`` is commented out. Line ends are kept as they are.
+    A map rewritten to ``None``, and any map naming a network, device or URL
+    path or one with a NUL byte, is commented out.
     """
-    try:
-        # Bytes that are not UTF-8 (a Latin-1 material name) go back out unchanged.
-        with copied.open("r", encoding="utf-8", errors="surrogateescape", newline="") as stream:
-            text = stream.read()
-    except OSError:
-        return
-    changed = False
-    lines = []
-    for line in text.splitlines(keepends=True):
+
+    def change(line: str) -> str:
         body = line.rstrip("\r\n")
         match = _MTL_MAP.match(body)
-        if match:
-            name = match.group(2).strip().strip('"')
-            if name in rewrites:
-                usable = rewrites[name]
-                if usable is None:
-                    line = "# " + line
-                else:
-                    line = match.group(1) + usable + line[len(body) :]
-                changed = True
-        lines.append(line)
-    if changed:
-        with copied.open("w", encoding="utf-8", errors="surrogateescape", newline="") as stream:
-            stream.write("".join(lines))
+        if not match:
+            return line
+        name = match.group(2).strip().strip('"')
+        if _unsafe(name):
+            return "# " + line
+        if name not in rewrites:
+            return line
+        usable = rewrites[name]
+        return "# " + line if usable is None else match.group(1) + usable + line[len(body) :]
+
+    _rewrite_lines(copied, change)
 
 
 def _drop_unsafe_libraries(copied: Path) -> None:
-    """Comment out the copied OBJ's ``mtllib`` lines that name a network path, as bytes."""
-    partial = copied.with_name(copied.name + ".partial")
-    with copied.open("rb") as source, partial.open("wb") as target:
-        for line in source:
-            parts = line.split(None, 1)
-            if len(parts) == 2 and parts[0] == b"mtllib":
-                if _unsafe_library_line(parts[1].decode("utf-8", "surrogateescape").strip()):
-                    line = b"# " + line
-            target.write(line)
-    os.replace(str(partial), str(copied))
+    """Take the network, device, URL and NUL names out of the copied OBJ's ``mtllib`` lines.
+
+    A line left without a name is commented out.
+    """
+
+    def change(line: str) -> str:
+        parts = line.split(None, 1)
+        if len(parts) != 2 or parts[0] != "mtllib" or not _unsafe_library_line(parts[1].strip()):
+            return line
+        kept = [name for name in parts[1].split() if not _unsafe(name)]
+        if not kept:
+            return "# " + line
+        body = line.rstrip("\r\n")
+        return "mtllib " + " ".join(kept) + line[len(body) :]
+
+    _rewrite_lines(copied, change)
 
 
 def _listed_texture(value: str) -> Optional[Path]:
@@ -579,7 +627,7 @@ def _listed_texture(value: str) -> Optional[Path]:
     source = Path(value)
     if not source.is_absolute() or source.suffix.lower() not in TEXTURE_EXTENSIONS:
         return None
-    if _links_to_network(source) or _is_link_or_reparse(source):
+    if _links_to_network(source) or _is_link(source):
         return None
     resolved = _resolved(source)
     if resolved is None or resolved.suffix.lower() not in TEXTURE_EXTENSIONS:
@@ -598,9 +646,11 @@ def _files_beside(model: Path, source_root: Path, root: Path) -> list[tuple[Path
     followed; files under *root* (earlier copies) are skipped.
     """
     source_dir = model.parent
-    root_real = _resolved(root)
-    if root_real is None:
-        return []
+    # The connector's own folder (perhaps the document's, on a share): no network check.
+    try:
+        root_real = root.resolve()
+    except (OSError, RuntimeError, ValueError):
+        root_real = _normalized(root)
 
     def earlier_copy(path: Path) -> bool:
         # No link below the model's folder is followed, so this is where *path* really is.
@@ -617,7 +667,7 @@ def _files_beside(model: Path, source_root: Path, root: Path) -> list[tuple[Path
     found: list[tuple[Path, Path]] = []
     folders = []
     for entry in listing(source_dir):
-        if entry == model or _is_link_or_reparse(entry) or earlier_copy(entry):
+        if entry == model or _is_link(entry) or earlier_copy(entry):
             continue
         name = entry.name.lower()
         if entry.suffix.lower() in SIDECAR_EXTENSIONS and entry.is_file():
@@ -627,7 +677,7 @@ def _files_beside(model: Path, source_root: Path, root: Path) -> list[tuple[Path
     while folders:
         folder = folders.pop(0)
         for item in listing(folder):
-            if _is_link_or_reparse(item) or earlier_copy(item):
+            if _is_link(item) or earlier_copy(item):
                 continue
             if item.is_dir():
                 folders.append(item)
@@ -676,7 +726,10 @@ def _persist_into(
             return planned[key]
         if relative.is_absolute() or relative.drive or ".." in relative.parts:
             return None
-        if not _within(folder / relative, folder):
+        # *folder* is the connector's new folder, so a textual check is enough here.
+        try:
+            _normalized(folder / relative).relative_to(_normalized(folder))
+        except ValueError:
             return None
         real = _resolved(source)
         if real is None:
@@ -784,9 +837,9 @@ def _persist_into(
         target = folder / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(str(source), str(target))
-        rewrites = references.rewrites.get(relative)
-        if rewrites:
-            _rewrite_mtl(target, rewrites)
+        if relative.suffix.lower() == ".mtl":
+            # Every MTL, read for its maps or not: Cinema 4D may read any it is given.
+            _rewrite_mtl(target, references.rewrites.get(relative, {}))
         if references.unsafe_library and source == _normalized(model):
             _drop_unsafe_libraries(target)
         persisted.files.append(target)
@@ -1023,6 +1076,30 @@ def _import_model(
             details,
         )
 
+    copy = dict(details)
+    try:
+        return _merged(result, model, root, list(warnings), details, persisted.folder)
+    except Exception as exc:  # noqa: BLE001 - the model is in the scene; say so
+        logger.exception("cinema4d_scene import_model could not read the merge result")
+        return _failure(
+            "import_failed",
+            "Cinema 4D merged %s, but its answer could not be read (%s); check the scene "
+            "before importing again" % (model.name, type(exc).__name__),
+            "Use cinema4d_scene__get_scene to see what the import added.",
+            warnings,
+            copy,
+        )
+
+
+def _merged(
+    result: Mapping[str, Any],
+    model: Path,
+    root: Path,
+    warnings: list[ImportWarning],
+    details: dict[str, Any],
+    folder: Path,
+) -> dict[str, Any]:
+    """The tool's result once Cinema 4D has answered the merge."""
     objects = [item for item in result.get("objects") or [] if isinstance(item, Mapping)]
     nodes = [
         _CONTROL.sub("", str(item.get("name") or "")).strip()
@@ -1048,7 +1125,7 @@ def _import_model(
         # The plugin takes a failed or empty merge back out; keep the copy only
         # when another transport says it left something that may use it.
         if not objects and not details["materials"] and not details["layers"]:
-            shutil.rmtree(persisted.folder, ignore_errors=True)
+            shutil.rmtree(folder, ignore_errors=True)
             details.pop("import_folder")
         if failed:
             return _failure(

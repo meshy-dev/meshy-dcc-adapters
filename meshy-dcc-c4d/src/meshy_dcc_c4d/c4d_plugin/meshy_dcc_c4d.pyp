@@ -327,14 +327,31 @@ def _within_folder(path, folder):
     return os.path.normcase(os.path.normpath(path)).startswith(root + os.sep)
 
 
-def _kept_texture(folder, name, stem):
+def _kept_pictures(folder):
+    """Lower-case file name -> the only picture of that name in *folder*, or None if several."""
+    found = {}
+    seen = 0
+    for current, folders, files in os.walk(folder):
+        folders.sort()
+        for name in sorted(files):
+            seen += 1
+            if seen > 4096:
+                return found
+            if os.path.splitext(name)[1].lower() in _PICTURES:
+                key = name.lower()
+                found[key] = None if key in found else os.path.join(current, name)
+    return found
+
+
+def _kept_texture(folder, name, stem, pictures):
     """The file in *folder* that the texture name *name* stands for, or None.
 
     *folder* holds only what was copied for one import. Tried in order: the
-    name as written when it is relative, its file name, then its file name in
-    the texture folders and ``<stem>.fbm``. Only a picture in *folder* is a
-    match, so a network name is matched by its file name alone; a URL is not
-    looked up.
+    name as written when it is relative, its file name, its file name in the
+    texture folders and ``<stem>.fbm``, then the only picture of that name
+    anywhere in *folder* (*pictures*, from ``_kept_pictures``). Only a picture
+    in *folder* is a match, so a network name is matched by its file name
+    alone; a URL is not looked up.
     """
     written = str(name or "").strip().replace("\\", "/")
     if not written or "\x00" in written or "://" in written:
@@ -352,7 +369,7 @@ def _kept_texture(folder, name, stem):
         candidate = os.path.normpath(os.path.join(folder, relative))
         if _within_folder(candidate, folder) and os.path.isfile(candidate):
             return candidate
-    return None
+    return pictures.get(base.lower()) if base else None
 
 
 def _relink_kept_textures(doc, materials, folder, stem):
@@ -377,6 +394,7 @@ def _relink_kept_textures(doc, materials, folder, stem):
         _log("texture list unavailable for relinking: %s" % error)
         return 0
     home = str(doc.GetDocumentPath() or "")
+    pictures = _kept_pictures(folder)
     changed = 0
     for item in assets:
         owner = item.get("owner")
@@ -391,7 +409,7 @@ def _relink_kept_textures(doc, materials, folder, stem):
         absolute = name.replace("\\", "/").startswith("/") or re.match(r"^[A-Za-z]:[\\/]", name)
         if absolute and item.get("exists"):
             continue
-        kept = _kept_texture(folder, name, stem)
+        kept = _kept_texture(folder, name, stem, pictures)
         if kept is None:
             continue
         if home and _within_folder(kept, home):

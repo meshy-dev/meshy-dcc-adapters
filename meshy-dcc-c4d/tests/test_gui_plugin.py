@@ -735,6 +735,32 @@ def test_in_a_saved_document_each_import_keeps_its_own_picture(plugin, c4d, tmp_
     ]
 
 
+def test_a_picture_kept_deeper_is_found_by_its_unique_name(plugin, c4d, tmp_path):
+    kept = _kept_import(
+        tmp_path, "textures/2k/albedo.png", "textures/2k/rough.png", "textures/4k/rough.png"
+    )
+    shaders = []
+
+    def merge(doc, path):
+        material = Node("FbxCube_mat", "Material")
+        doc.add("objects", Node("FbxCube", "Polygon"))
+        doc.add("materials", material)
+        shaders.extend([Bitmap(material, "albedo.png"), Bitmap(material, "rough.png")])
+        return True
+
+    c4d.documents.on_merge = merge
+    _bitmap_assets(c4d, shaders, _unsaved_resolve)
+
+    result = plugin.import_file({"path": str(kept / "fbx_cube.fbx")})
+
+    # Two rough.png: which one the model meant cannot be told, so it stays as it was.
+    assert [shader[1000] for shader in shaders] == [
+        str(kept / "textures" / "2k" / "albedo.png"),
+        "rough.png",
+    ]
+    assert result["relinked_textures"] == 1
+
+
 def test_textures_of_materials_already_in_the_scene_are_left_alone(plugin, c4d, tmp_path):
     kept = _kept_import(tmp_path, "albedo.png")
     old = Node("OldMat", "Material")
