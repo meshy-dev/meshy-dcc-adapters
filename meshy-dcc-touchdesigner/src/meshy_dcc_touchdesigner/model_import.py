@@ -39,6 +39,7 @@ from meshy_dcc_core.asset_import import (
 )
 from meshy_dcc_core.skill import skill_error, skill_exception, skill_success
 
+from meshy_dcc_touchdesigner.install_lifecycle import integration_root
 from meshy_dcc_touchdesigner.meshy_ops import (
     DEFAULT_PARENT,
     IMPORTERS,
@@ -55,7 +56,6 @@ from meshy_dcc_touchdesigner.meshy_ops import (
     _td,
     import_meshy_model,
 )
-from meshy_dcc_touchdesigner.install_lifecycle import integration_root
 from meshy_dcc_touchdesigner.operations import operator_summary
 
 STANDARD_KEYS = ("descriptor", "material_mode", "placement", "target_collection", "skip_existing", "extra")
@@ -372,8 +372,21 @@ def _built_geometry(readback: Dict[str, Any]) -> bool:
     return bool(readback.get("truncated"))
 
 
+def _copied_texture(folder: Path, name: str) -> bool:
+    """Whether the copy folder holds *name* (as the FBX names it, or its bare name)."""
+    written = name.replace("\\", "/")
+    candidates = [written.rsplit("/", 1)[-1]]
+    if not written.startswith("/") and not re.match(r"^[A-Za-z]:", written) and ".." not in written.split("/"):
+        candidates.append(written)
+    return any(candidate and (folder / candidate).is_file() for candidate in candidates)
+
+
 def _textures_outside(comp: Any, folder: Path) -> List[str]:
-    """Textures an FBX COMP did not read from the copy folder, by name, from its texture_info table."""
+    """Textures an FBX COMP read from outside the copy folder and has no copy of, from its texture_info table.
+
+    TouchDesigner reads a texture at the absolute path an FBX gives while that file exists, and the
+    file of the same name next to the FBX once it is gone; a texture copied there is not missing.
+    """
     try:
         info = comp.op("touchTextures/texture_info")
         rows = [[str(getattr(cell, "val", cell)).strip() for cell in row] for row in info.rows()]
@@ -400,7 +413,8 @@ def _textures_outside(comp: Any, folder: Path) -> List[str]:
         if _within(path, folder):
             continue
         if not path.is_absolute() or _remote(path) or not _within(Path(os.path.realpath(path)), real_folder):
-            outside.append(name)
+            if not _copied_texture(folder, row[name_at]):
+                outside.append(name)
     return outside
 
 

@@ -572,6 +572,27 @@ def test_an_fbx_texture_read_from_outside_the_copy_is_reported(fake_td, project,
     assert str(download) not in warning["message"]
 
 
+def test_an_fbx_texture_read_from_the_download_but_copied_too_has_no_warning(fake_td, project, download, monkeypatch):
+    # The FBX names the texture by an absolute path into the download folder and by its bare
+    # name. TouchDesigner reads the absolute path while it exists and the copy once it is gone.
+    (download / "texture_0.png").write_bytes(b"png")
+    (download / "maps").mkdir()
+    (download / "maps" / "texture_1.png").write_bytes(b"png")
+    _with_texture_info(
+        monkeypatch,
+        [
+            ("texture_0.png", str(download / "texture_0.png"), "1"),
+            ("maps/texture_1.png", str(download / "maps" / "texture_1.png"), "1"),
+        ],
+    )
+    fbx = _fbx(download, str(download / "texture_0.png"), "maps/texture_1.png")
+
+    result = _tool(SCRIPTING)(**_request(fbx, "fbx"))
+
+    assert result["success"] is True, result
+    assert result["context"]["warnings"] == []
+
+
 def test_an_fbx_whose_textures_all_come_from_the_copy_has_no_warning(fake_td, project, download, monkeypatch):
     (download / "texture_0.png").write_bytes(b"png")
     _with_texture_info(monkeypatch, [("texture_0.png", "{copy}/texture_0.png", "1")])
