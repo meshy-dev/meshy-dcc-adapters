@@ -57,6 +57,15 @@ class Node:
         self.siblings.remove(self)
 
 
+class PointNode(Node):
+    def __init__(self, name, points, type_name="Polygon", children=(), tracks=0):
+        super().__init__(name, type_name, children, tracks)
+        self.points = points
+
+    def GetPointCount(self):  # noqa: N802
+        return self.points
+
+
 class LayerRoot:
     def __init__(self, layers):
         self.layers = layers
@@ -577,6 +586,55 @@ def test_import_keeps_a_gltf_root_that_holds_the_model(plugin, c4d, tmp_path):
     result = plugin.import_file({"path": str(model)})
 
     assert [item["name"] for item in result["objects"]] == ["Scene"]
+
+
+@pytest.mark.parametrize(
+    "made",
+    [
+        lambda: PointNode("Default", 0),
+        lambda: Node("Scene", children=[Node("Group", children=[PointNode("Mesh", 0)])]),
+    ],
+    ids=["pointless-polygon", "nulls-over-a-pointless-polygon"],
+)
+def test_a_merge_that_adds_only_objects_without_points_fails(plugin, c4d, tmp_path, made):
+    # What Cinema 4D's OBJ importer leaves for a file with faces but no vertices.
+    model = tmp_path / "junk.obj"
+    model.write_text("f 1 2 3\n", encoding="utf-8")
+    doc = c4d.documents.active
+    doc.add("objects", Node("Kept"))
+
+    def merge(doc, path):
+        doc.add("objects", made())
+        doc.add("materials", Node("Default", "Material"))
+        return True
+
+    c4d.documents.on_merge = merge
+
+    with pytest.raises(plugin.BridgeFailure) as caught:
+        plugin.import_file({"path": str(model)})
+
+    assert caught.value.code == "nothing_imported"
+    assert [node.name for node in doc.objects] == ["Kept"]
+    assert doc.materials == [] and doc.undo == []
+
+
+@pytest.mark.parametrize(
+    "made",
+    [
+        lambda: PointNode("Chair", 8),
+        lambda: Node("Scene", children=[PointNode("Empty", 0), PointNode("Chair", 8)]),
+        lambda: PointNode("Animated", 0, tracks=1),
+    ],
+    ids=["polygon", "one-filled-child", "animated"],
+)
+def test_objects_with_points_or_animation_are_kept(plugin, c4d, tmp_path, made):
+    model = tmp_path / "chair.obj"
+    model.write_text("v 0 0 0\n", encoding="utf-8")
+    c4d.documents.on_merge = lambda doc, path: doc.add("objects", made()) or True
+
+    result = plugin.import_file({"path": str(model)})
+
+    assert result["undo_step"] is True
 
 
 def test_texture_report_keeps_in_memory_textures_as_they_are(plugin, c4d):

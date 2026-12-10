@@ -82,8 +82,9 @@ arrive within 5 seconds.
 - `imported_nodes` lists the new top-level object names. A merge Cinema 4D
   reports as failed, or one that adds no object, is taken back out: the
   objects, materials and layers it left are removed, no undo step is made, and
-  the import fails with `merge_failed` or `nothing_imported`. The empty root a
-  glTF file without content leaves behind counts as no object. `placement`,
+  the import fails with `merge_failed` or `nothing_imported`. Empty nulls and
+  polygon objects without points (the empty root a glTF file without content
+  leaves, the object an unreadable OBJ leaves) count as no object. `placement`,
   `target_collection` and `skip_existing` are not applied and say so in a
   warning.
 - The whole call answers within Meshy DCC Core's 120 seconds for an import.

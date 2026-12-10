@@ -40,7 +40,7 @@ adapter this one was forked from.
   one another; MTL map paths are rewritten from the OBJ's folder, where
   Cinema 4D reads them), merge without dialogs on the main thread, keep the frame rate
   and time range, and make the import one undo step; a merge that fails or
-  adds no object is taken back out of the scene. An import answers within
+  adds no object with content is taken back out of the scene. An import answers within
   Core's 120 seconds, and a merge Cinema 4D could not start in time never
   runs. A start-instance stop refuses while documents have unsaved changes
   unless asked to discard them.

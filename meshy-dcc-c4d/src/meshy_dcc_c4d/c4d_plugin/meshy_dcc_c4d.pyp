@@ -166,12 +166,22 @@ def _new(before, after):
     return [item for item in after if not _contains(before, item)]
 
 
-def _is_empty_null(obj):
-    return (
-        obj.GetType() == getattr(c4d, "Onull", 5140)
-        and obj.GetDown() is None
-        and _count_tracks([obj]) == 0
-    )
+def _is_empty(obj):
+    """Whether *obj* and everything below it carry nothing: only nulls and point objects without
+    points (what an importer leaves for a file it could not read), and no animation."""
+    nodes = _hierarchy(obj)
+    if len(nodes) >= 100000 or _count_tracks(nodes):
+        return False
+    for node in nodes:
+        if node.GetType() == getattr(c4d, "Onull", 5140):
+            continue
+        points = getattr(node, "GetPointCount", None)
+        try:
+            if points is None or points():
+                return False
+        except Exception:  # noqa: BLE001 - unknown objects count as content
+            return False
+    return True
 
 
 def _hierarchy(obj):
@@ -399,7 +409,7 @@ def import_file(params):
     added = new_objects + new_materials + new_layers
     # all() of no objects is true; the glTF importer adds an empty scene root
     # even when the file holds nothing.
-    if not merged or all(_is_empty_null(obj) for obj in new_objects):
+    if not merged or all(_is_empty(obj) for obj in new_objects):
         # Nothing half-imported stays behind: objects, stray materials and layers go, no undo step.
         _remove(added)
         c4d.EventAdd()
