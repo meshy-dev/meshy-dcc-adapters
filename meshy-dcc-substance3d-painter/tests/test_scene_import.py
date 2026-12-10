@@ -2022,6 +2022,11 @@ def test_a_painter_error_naming_a_texture_copy_names_only_the_file(monkeypatch, 
     assert "meshy-dcc-painter-textures" not in message and os.sep + "base_color" not in message
 
 
+# Windows file names cannot hold control characters, so these models cannot exist there.
+_CONTROL_NAMES = pytest.mark.skipif(os.name == "nt", reason="Windows file names cannot hold control characters")
+
+
+@_CONTROL_NAMES
 def test_control_characters_in_a_model_name_are_not_echoed(monkeypatch, profile, downloads):
     painter = Painter(monkeypatch)
     model = downloads / "golem\x1b[31m\x07.glb"
@@ -2036,6 +2041,7 @@ def test_control_characters_in_a_model_name_are_not_echoed(monkeypatch, profile,
     assert painter.created == []
 
 
+@_CONTROL_NAMES
 def test_control_characters_in_a_model_name_leave_the_warnings_and_the_layer_name(monkeypatch, profile, downloads):
     painter = Painter(monkeypatch)
     model = _glb(downloads / "golem\x1b[31m.glb")
@@ -2086,3 +2092,20 @@ def test_a_texture_copy_error_quoting_the_copy_names_only_the_file(monkeypatch, 
     assert "meshy-dcc-painter-textures" not in message and str(downloads) not in message
     # Nothing is left of the copy that failed.
     assert [path for path in kept_textures.rglob("*") if path.is_file()] == []
+
+
+@pytest.mark.parametrize(
+    "folder",
+    ["C:\\Users\\me\\AppData\\Local\\Temp\\meshy-dcc-copy", "\\\\?\\C:\\Temp\\meshy-dcc-copy", "/tmp/meshy-dcc-copy"],
+)
+def test_an_error_quoting_a_path_names_only_the_file(folder):
+    from meshy_dcc_substance3d_painter import _model_files
+
+    sep = "/" if folder.startswith("/") else "\\"
+    source, destination = folder + sep + "a" + sep + "base_color.png", folder + sep + "base_color.png"
+    # shutil quotes both paths with repr, which doubles each backslash.
+    said = _model_files.reason(
+        shutil.SameFileError(f"{source!r} and {destination!r} are the same file"), source, destination
+    )
+
+    assert said == "'base_color.png' and 'base_color.png' are the same file", said

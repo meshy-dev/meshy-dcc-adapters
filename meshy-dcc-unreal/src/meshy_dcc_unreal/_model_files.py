@@ -300,10 +300,11 @@ def reason(exc: BaseException, *paths: Any) -> str:
         text = str(exc)
         forms: Dict[str, str] = {}
         for item in paths:
-            # Windows tools may write a path with either slash, and \\?\C:\x as C:\x.
+            # Windows tools may write a path with either slash, and \\?\C:\x as C:\x; a quoted
+            # path (shutil's errors use repr) has each backslash doubled.
             for spelling in dict.fromkeys((str(item), local_form(str(item)))):
                 name = re.split(r"[\\/]", spelling.rstrip("\\/"))[-1] or "..."
-                for form in (spelling, spelling.replace("\\", "/")):
+                for form in (spelling, spelling.replace("\\", "/"), spelling.replace("\\", "\\\\")):
                     if len(form) > 1:
                         forms[form] = name
         for form in sorted(forms, key=len, reverse=True):

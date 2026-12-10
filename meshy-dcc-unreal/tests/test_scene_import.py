@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import shutil
 import struct
 import sys
 from pathlib import Path
@@ -1771,6 +1772,11 @@ def _no_control_characters(text: str) -> bool:
     return not any(ord(character) < 0x20 or character == "\x7f" for character in text)
 
 
+# Windows file names cannot hold control characters, so these models cannot exist there.
+_CONTROL_NAMES = pytest.mark.skipif(os.name == "nt", reason="Windows file names cannot hold control characters")
+
+
+@_CONTROL_NAMES
 def test_control_characters_in_a_model_name_are_not_echoed(downloads):
     editor = FakeEditor()
     model = downloads / "golem\x1b[31m\x07.glb"
@@ -1786,7 +1792,7 @@ def test_control_characters_in_a_model_name_are_not_echoed(downloads):
 
 def test_control_characters_in_a_missing_image_name_are_not_echoed(downloads):
     editor = FakeEditor()
-    model = downloads / "golem\x1b.gltf"
+    model = downloads / "golem.gltf"
     model.write_text(json.dumps({"asset": {"version": "2.0"}, "images": [{"uri": "bad%07%1b.png"}]}))
 
     result = scene_import.import_to_scene(_request(model), editor)
@@ -1797,6 +1803,7 @@ def test_control_characters_in_a_missing_image_name_are_not_echoed(downloads):
     assert all(_no_control_characters(message) for message in messages), messages
 
 
+@_CONTROL_NAMES
 def test_control_characters_in_an_editor_error_are_not_echoed(downloads):
     editor = FakeEditor()
     model = _glb(downloads / "golem\x1b[31m.glb")
@@ -1826,3 +1833,20 @@ def test_a_line_end_in_an_editor_error_reads_as_a_space(downloads):
     assert result["success"] is True, result
     messages = [warning["message"] for warning in result["context"]["warnings"]]
     assert any("Failed to save Package" in message for message in messages), messages
+
+
+@pytest.mark.parametrize(
+    "folder",
+    ["C:\\Users\\me\\AppData\\Local\\Temp\\meshy-dcc-copy", "\\\\?\\C:\\Temp\\meshy-dcc-copy", "/tmp/meshy-dcc-copy"],
+)
+def test_an_error_quoting_a_path_names_only_the_file(folder):
+    from meshy_dcc_unreal import _model_files
+
+    sep = "/" if folder.startswith("/") else "\\"
+    source, destination = folder + sep + "a" + sep + "base_color.png", folder + sep + "base_color.png"
+    # shutil quotes both paths with repr, which doubles each backslash.
+    said = _model_files.reason(
+        shutil.SameFileError(f"{source!r} and {destination!r} are the same file"), source, destination
+    )
+
+    assert said == "'base_color.png' and 'base_color.png' are the same file", said
