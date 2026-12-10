@@ -10,23 +10,24 @@ resolutions.
 Before TouchDesigner sees a glTF/GLB, the file's own JSON is checked: every
 buffer or image it names must be embedded or sit in the model's folder, so a
 model cannot make TouchDesigner read files from elsewhere. A USDZ must not
-carry entries outside the package. An FBX must not name an image on a network
-share or another host, which TouchDesigner would open; otherwise FBX and loose
-USD files are passed as they are, and TouchDesigner resolves their texture
-paths itself.
+carry entries outside the package. An FBX must not give a texture path on a
+network share or another host, which TouchDesigner would open; otherwise FBX
+and loose USD files are passed as they are, and TouchDesigner resolves their
+texture paths itself.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import mmap
 import os
 import re
 import struct
 import urllib.parse
 import zipfile
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, Optional, Tuple
 
 from meshy_dcc_touchdesigner.operations import (
     _bounded_text,
@@ -53,13 +54,17 @@ MAX_WALK = 5_000
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 _GLB_MAGIC = b"glTF"
 _GLB_JSON = 0x4E4F534A
-_FBX_CHUNK = 8 * 1024 * 1024
-_MAX_NAME_BYTES = 1024
-_FBX_IMAGE = re.compile(rb"\.(?:png|jpe?g|webp|tiff?|bmp|tga|exr|hdr|dds|ktx2)", re.IGNORECASE)
-# What ends a file name stored in an FBX: control bytes (the length before a
-# binary FBX string) and the double quotes around an ASCII FBX string. An
-# apostrophe is part of a name.
-_NAME_STOPS = frozenset(range(32)) | {ord('"')}
+# Where an FBX keeps a path TouchDesigner opens: the FileName, Filename and
+# RelativeFilename of a texture or video, and a KString property flagged
+# XRefUrl (a video's Path). Comments and embedded image data are not paths.
+_FBX_PATH_KEY = re.compile(rb"RelativeFilename|FileName|Filename|XRefUrl")
+_FBX_ASCII_NODE = re.compile(rb':[ \t]*"([^"\r\n]*)"')
+_FBX_ASCII_XREF = re.compile(
+    rb'[ \t]*P:[ \t]*"[^"\r\n]*",[ \t]*"KString",[ \t]*"XRefUrl",[ \t]*"[^"\r\n]*",[ \t]*"([^"\r\n]*)"'
+)
+_FBX_KSTRING = b"KStringS\x07\x00\x00\x00"
+_MAX_PATH_BYTES = 4096
+_MAX_INDENT = 256
 
 
 class MeshyModelError(RuntimeError):
@@ -248,21 +253,52 @@ def _check_usdz(model: Path) -> None:
             raise MeshyModelError("external_reference", f"{model.name} has an entry outside the package: {name!r}")
 
 
-def _fbx_image_names(model: Path) -> Iterator[bytes]:
-    """Each image file name an FBX stores (binary or ASCII), as written; a name may come more than once."""
-    tail = b""
-    with model.open("rb") as stream:
-        while True:
-            chunk = stream.read(_FBX_CHUNK)
-            if not chunk:
-                return
-            data = tail + chunk
-            for match in _FBX_IMAGE.finditer(data):
-                begin, floor = match.start(), max(0, match.start() - _MAX_NAME_BYTES)
-                while begin > floor and data[begin - 1] not in _NAME_STOPS:
-                    begin -= 1
-                yield data[begin : match.end()]
-            tail = data[-(_MAX_NAME_BYTES + 16) :]
+def _binary_string(data: Any, at: int) -> Optional[Tuple[bytes, int]]:
+    """The binary FBX string property at *at* (``S``, a 4-byte length, the bytes) and the offset after it."""
+    if data[at : at + 1] != b"S" or at + 5 > len(data):
+        return None
+    length = int.from_bytes(data[at + 1 : at + 5], "little")
+    return data[at + 5 : at + 5 + min(length, _MAX_PATH_BYTES)], at + 5 + length
+
+
+def _starts_line(data: Any, at: int) -> bool:
+    """Whether only spaces and tabs come between the start of the line and *at*."""
+    begin = at
+    while begin > 0 and at - begin < _MAX_INDENT and data[begin - 1 : begin] in (b" ", b"\t"):
+        begin -= 1
+    return begin == 0 or data[begin - 1 : begin] in (b"\n", b"\r")
+
+
+def _fbx_paths(data: Any) -> Iterator[bytes]:
+    """Each path an FBX (binary or ASCII) gives TouchDesigner to open, as written.
+
+    In a binary FBX a node name follows its length byte and is followed by its string property; a P
+    entry is a run of string properties (name, KString, XRefUrl, label, value). In an ASCII FBX the
+    node or the P entry starts a line, so a comment (after ``;``) is never read as one.
+    """
+    for match in _FBX_PATH_KEY.finditer(data):
+        start, end, key = match.start(), match.end(), match.group()
+        if key == b"XRefUrl":
+            if data[max(0, start - len(_FBX_KSTRING)) : start] == _FBX_KSTRING:
+                label = _binary_string(data, end)
+                value = _binary_string(data, label[1]) if label is not None else None
+                if value is not None:
+                    yield value[0]
+                continue
+            line = data.rfind(b"\n", max(0, start - _MAX_PATH_BYTES), start) + 1
+            if line or start < _MAX_PATH_BYTES:
+                found = _FBX_ASCII_XREF.match(data, line)
+                if found is not None:
+                    yield found.group(1)
+            continue
+        if data[start - 1 : start] == bytes([len(key)]):
+            value = _binary_string(data, end)
+            if value is not None:
+                yield value[0]
+        elif _starts_line(data, start):
+            found = _FBX_ASCII_NODE.match(data, end)
+            if found is not None:
+                yield found.group(1)
 
 
 def _other_host(name: str) -> bool:
@@ -276,22 +312,26 @@ def _other_host(name: str) -> bool:
 
 
 def _check_fbx(model: Path) -> None:
-    """Refuse an FBX that names an image on another host: TouchDesigner would open it, and opening a
-    network path can authenticate to the remote host. Every name is read, not only the first ones."""
+    """Refuse an FBX that gives a texture path on another host: TouchDesigner would open it, and opening
+    a network path can authenticate to the remote host. Every path in the file is read."""
     try:
-        for raw in _fbx_image_names(model):
-            # A name that is not UTF-8 still reaches the host.
-            name = raw.decode("utf-8", "replace")
-            if _other_host(name):
-                raise MeshyModelError(
-                    "external_reference",
-                    f"{model.name} names a texture on another host: {name[:200]!r}",
-                    [
-                        "Import the GLB Meshy produced, which embeds its textures, or copy the textures next "
-                        "to the FBX and name them there."
-                    ],
-                )
-    except OSError as exc:
+        with model.open("rb") as stream:
+            if os.fstat(stream.fileno()).st_size == 0:
+                return
+            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                for raw in _fbx_paths(data):
+                    # A path that is not UTF-8 still reaches the host.
+                    name = raw.decode("utf-8", "replace")
+                    if _other_host(name):
+                        raise MeshyModelError(
+                            "external_reference",
+                            f"{model.name} names a texture on another host: {name[:200]!r}",
+                            [
+                                "Import the GLB Meshy produced, which embeds its textures, or copy the textures "
+                                "next to the FBX and name them there."
+                            ],
+                        )
+    except (OSError, ValueError) as exc:
         raise MeshyModelError("model_unreadable", f"{model.name} could not be read: {exc}") from None
 
 

@@ -355,7 +355,7 @@ def _fbx(folder: Path, *references: str, name: str = "Stone_Golem.fbx") -> Path:
     body = b"Kaydara FBX Binary  \x00\x1a\x00"
     for reference in references:
         encoded = reference.encode("utf-8")
-        body += b"RelativeFilenameS" + len(encoded).to_bytes(4, "little") + encoded
+        body += b"\x10RelativeFilenameS" + len(encoded).to_bytes(4, "little") + encoded
         body += b'\n\t\tFileName: "' + encoded + b'"\n'
     path = folder / name
     path.write_bytes(body)

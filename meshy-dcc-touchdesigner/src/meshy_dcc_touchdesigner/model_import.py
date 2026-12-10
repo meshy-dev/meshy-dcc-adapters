@@ -49,7 +49,6 @@ from meshy_dcc_touchdesigner.meshy_ops import (
     IMPORTERS,
     MeshyModelError,
     _check_model,
-    _fbx_image_names,
     _gltf_document,
     _inspect,
     _link_reaches_network,
@@ -78,6 +77,13 @@ TEXTURE_SUFFIXES = frozenset(
     (".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp", ".tga", ".exr", ".hdr", ".dds", ".ktx2")
 )
 _MAX_COMPANIONS = 1000
+_FBX_CHUNK = 8 * 1024 * 1024
+_MAX_NAME_BYTES = 1024
+_FBX_IMAGE = re.compile(rb"\.(?:png|jpe?g|webp|tiff?|bmp|tga|exr|hdr|dds|ktx2)", re.IGNORECASE)
+# What ends a file name stored in an FBX: control bytes (the length before a
+# binary FBX string) and the double quotes around an ASCII FBX string. An
+# apostrophe is part of a name.
+_NAME_STOPS = frozenset(range(32)) | {ord('"')}
 # A Windows reparse point that stands for another path (a junction, a symbolic link) has this bit
 # in its tag; a cloud placeholder such as a OneDrive file does not.
 _NAME_SURROGATE = 0x20000000
@@ -252,14 +258,23 @@ def _placed(folder: Path, source: Path, suffixes: Optional[frozenset], anywhere:
 def _fbx_texture_names(model: Path) -> List[str]:
     """The image file names an FBX stores (binary or ASCII), as written."""
     names: Dict[str, None] = {}
-    for raw in _fbx_image_names(model):
-        try:
-            names[raw.decode("utf-8")] = None
-        except UnicodeDecodeError:
-            continue
-        if len(names) >= _MAX_COMPANIONS:
-            break
-    return list(names)
+    tail = b""
+    with model.open("rb") as stream:
+        while len(names) < _MAX_COMPANIONS:
+            chunk = stream.read(_FBX_CHUNK)
+            if not chunk:
+                break
+            data = tail + chunk
+            for match in _FBX_IMAGE.finditer(data):
+                begin, floor = match.start(), max(0, match.start() - _MAX_NAME_BYTES)
+                while begin > floor and data[begin - 1] not in _NAME_STOPS:
+                    begin -= 1
+                try:
+                    names[data[begin : match.end()].decode("utf-8")] = None
+                except UnicodeDecodeError:
+                    continue
+            tail = data[-(_MAX_NAME_BYTES + 16) :]
+    return list(names)[:_MAX_COMPANIONS]
 
 
 def _fbx_candidates(model: Path) -> List[Path]:
