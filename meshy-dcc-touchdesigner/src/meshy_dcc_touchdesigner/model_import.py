@@ -566,8 +566,8 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         warnings.append(
             ImportWarning(
                 code=ImportWarningCode.MISSING_TEXTURES,
-                message=f"{len(outside)} texture(s) were not read from the copy in the project and will be "
-                f"missing once the original files are gone: {', '.join(outside)}",
+                message=f"{len(outside)} texture(s) are missing, or were read from outside the copy in the "
+                f"project and will be missing once those files are gone: {', '.join(outside)}",
             )
         )
     path = str(comp.path)
