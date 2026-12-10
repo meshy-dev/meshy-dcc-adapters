@@ -623,12 +623,63 @@ namespace MeshyDcc.Unity
                 ["roles"] = readRoles, ["textures"] = textureReadback };
         }
 
+        // Optional name for the instantiated root; a number is added when the active scene already has a root object with it.
+        private static string RequestedName(JObject p)
+        {
+            var token = p["name"];
+            if (token == null || token.Type == JTokenType.Null) return null;
+            var name = token.Type == JTokenType.String ? ((string)token).Trim() : null;
+            if (string.IsNullOrEmpty(name) || name.Length > 120 || name.Contains("/"))
+                throw new InvalidOperationException("name must be 1 to 120 characters without '/'.");
+            return name;
+        }
+
+        private static string UniqueRootName(Scene scene, string name, GameObject created)
+        {
+            var taken = new HashSet<string>(scene.GetRootGameObjects().Where(o => o != created).Select(o => o.name), StringComparer.Ordinal);
+            var candidate = name;
+            for (int i = 2; taken.Contains(candidate); i++) candidate = name + "_" + i;
+            return candidate;
+        }
+
+        // Files copied beside the model (textures, .mtl, .fbm media) are imported first so the model importer finds them.
+        private static List<string> CompanionPaths(JObject p, string modelPath)
+        {
+            var token = p["companion_paths"];
+            var paths = new List<string>();
+            if (token == null || token.Type == JTokenType.Null) return paths;
+            var items = token as JArray;
+            if (items == null) throw new InvalidOperationException("companion_paths must be an array of Assets paths.");
+            var folder = modelPath.Substring(0, modelPath.LastIndexOf('/') + 1);
+            foreach (var item in items)
+            {
+                if (item.Type != JTokenType.String) throw new InvalidOperationException("companion_paths must be an array of Assets paths.");
+                var path = AssetPath(new JObject { ["path"] = (string)item });
+                if (!path.StartsWith(folder, StringComparison.Ordinal) || path == modelPath)
+                    throw new InvalidOperationException("Companion files must be in the model's folder: " + path);
+                paths.Add(path);
+            }
+            return paths;
+        }
+
         internal static JObject Model(JObject p, bool instantiate)
         {
             Ready();
             var relative = AssetPath(p);
             var ext = Path.GetExtension(relative).ToLowerInvariant();
             if (ext != ".fbx" && ext != ".obj") throw new InvalidOperationException("The native model handoff supports FBX and OBJ; convert GLB first.");
+            string requestedName = null;
+            bool materialFallback = false;
+            if (instantiate)
+            {
+                requestedName = RequestedName(p);
+                var fallback = p["material_fallback"];
+                if (fallback != null && fallback.Type != JTokenType.Null && fallback.Type != JTokenType.Boolean)
+                    throw new InvalidOperationException("material_fallback must be a boolean.");
+                materialFallback = fallback != null && fallback.Type == JTokenType.Boolean && (bool)fallback;
+                foreach (var companion in CompanionPaths(p, relative))
+                    AssetDatabase.ImportAsset(companion, ImportAssetOptions.ForceSynchronousImport);
+            }
             var model = AssetDatabase.LoadAssetAtPath<GameObject>(relative);
             // Inspection already imported this asset. Instantiation must not force a second import.
             if (!instantiate || !model)
@@ -638,7 +689,16 @@ namespace MeshyDcc.Unity
             }
             if (!model) throw new InvalidOperationException("Unity could not load a model from " + relative);
             MaterialPlan materialPlan = null;
-            if (instantiate && p["material_textures"] != null) materialPlan = PrepareMaterialPlan(p, relative, model);
+            string fallbackReason = null;
+            if (instantiate && p["material_textures"] != null)
+            {
+                // With material_fallback a texture set Unity cannot wire leaves the model's own materials instead of failing.
+                try { materialPlan = PrepareMaterialPlan(p, relative, model); }
+                catch (Exception error) when (materialFallback)
+                {
+                    fallbackReason = error.Message;
+                }
+            }
             else if (instantiate && p["material_root"] != null)
                 throw new InvalidOperationException("material_root is valid only with an explicit material_textures mapping.");
             var all = AssetDatabase.LoadAllAssetsAtPath(relative);
@@ -653,15 +713,51 @@ namespace MeshyDcc.Unity
             {
                 var created = (GameObject)PrefabUtility.InstantiatePrefab(model, SceneManager.GetActiveScene());
                 Undo.RegisterCreatedObjectUndo(created, "Meshy import model");
+                if (requestedName != null)
+                {
+                    created.name = UniqueRootName(created.scene, requestedName, created);
+                    // Record the name as an instance override, or the next reimport of the model puts its own name back.
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(created);
+                }
                 EditorSceneManager.MarkSceneDirty(created.scene);
                 result["instance_id"] = MeshyDccObjectIdentity.GetId(created);
                 result["name"] = created.name;
                 result["renderers"] = created.GetComponentsInChildren<Renderer>(true).Length;
-                result["material_delivery"] = materialPlan == null
-                    ? new JObject { ["status"] = "geometry_only", ["reason"] = "No keyed texture set was supplied." }
-                    : ApplyMaterial(materialPlan, created);
+                if (materialPlan == null)
+                    result["material_delivery"] = new JObject { ["status"] = "geometry_only",
+                        ["reason"] = fallbackReason ?? "No keyed texture set was supplied." };
+                else if (!materialFallback)
+                    result["material_delivery"] = ApplyMaterial(materialPlan, created);
+                else
+                    result["material_delivery"] = ApplyMaterialOrKeepOwn(materialPlan, created);
             }
             return result;
+        }
+
+        // The object is already in the scene, so a material that cannot be wired must not fail the import:
+        // put the model's own materials back, remove the half-written MeshyMaterials folder and report why.
+        private static JObject ApplyMaterialOrKeepOwn(MaterialPlan plan, GameObject created)
+        {
+            var renderers = created.GetComponentsInChildren<Renderer>(true);
+            var original = renderers.Select(r => r.sharedMaterials).ToArray();
+            try { return ApplyMaterial(plan, created); }
+            catch (Exception error)
+            {
+                for (int i = 0; i < renderers.Length; i++)
+                {
+                    if (!renderers[i]) continue;
+                    renderers[i].sharedMaterials = original[i];
+                    if (PrefabUtility.IsPartOfPrefabInstance(renderers[i]))
+                        PrefabUtility.RevertObjectOverride(renderers[i], InteractionMode.AutomatedAction);
+                }
+                if (!AssetDatabase.DeleteAsset(plan.Output))
+                {
+                    var absolute = Path.Combine(Path.GetDirectoryName(Application.dataPath), plan.Output.Replace('/', Path.DirectorySeparatorChar));
+                    if (Directory.Exists(absolute)) Directory.Delete(absolute, true);
+                    if (File.Exists(absolute + ".meta")) File.Delete(absolute + ".meta");
+                }
+                return new JObject { ["status"] = "failed", ["reason"] = error.Message };
+            }
         }
 
         internal static JObject SaveScene(JObject p)

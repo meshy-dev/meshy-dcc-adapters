@@ -38,9 +38,15 @@ by `start-instance` advertises a safe stop: it
 exits when no scene or script is unsaved and refuses otherwise, unless the
 request carries `discard_unsaved`.
 
-The `meshy-godot` skill hands Meshy models over: scan a self-contained GLB
-below `res://assets/meshy/`, wait for the import, instance it through undo/redo
-and read back meshes, PBR materials and transforms.
+`godot-scene`'s `import_model` imports a model file into the open scene in one
+call: it copies the GLB (or an FBX with its textures) into a new
+`res://assets/imports/<name>/` folder, scans, waits for Godot's import and
+instances it through undo/redo, numbering the node when its name is taken. It
+takes the standard scene import request (`descriptor`, `material_mode`,
+`extra` ...) and returns `imported_nodes` and `warnings`, and the adapter
+declares it to Meshy DCC Core as its scene import tool (`glb`, with animation).
+The `meshy-godot` skill keeps its step-by-step tools for reading models back;
+its `import_model` is kept for one release and runs the same tool.
 
 ## Install
 

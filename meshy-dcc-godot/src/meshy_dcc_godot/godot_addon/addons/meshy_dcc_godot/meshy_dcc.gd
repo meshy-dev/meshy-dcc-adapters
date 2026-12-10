@@ -1,7 +1,9 @@
 @tool
 extends RefCounted
 
-const IMPORT_ROOT := "res://assets/meshy/"
+# Model files the handoff instances: the older Meshy folder and the scene import folder.
+const IMPORT_ROOTS := ["res://assets/meshy/", "res://assets/imports/"]
+const MODEL_EXTENSIONS := ["glb", "fbx"]
 
 var _plugin: EditorPlugin
 var _import_depth := 0
@@ -39,6 +41,7 @@ func session(params: Dictionary = {}) -> Dictionary:
 		"host_pid": OS.get_process_id(),
 		"workspace": workspace,
 		"scene": scene.scene_file_path if scene else "",
+		"scene_open": scene != null,
 		"engine_version": Engine.get_version_info().get("string", "unknown"),
 		"dirty": null if unsaved == null else not (unsaved as Array).is_empty(),
 		"unsaved": unsaved,
@@ -136,9 +139,18 @@ func import_model(params: Dictionary) -> Dictionary:
 	if requested_name.length() > 128 or "/" in requested_name or "\\" in requested_name or requested_name in [".", ".."]:
 		instance.free()
 		return _error("Model name must be a single node name")
-	if scene_root.get_node_or_null(NodePath(requested_name)) != null:
+	if _mesh_instance_count(instance) < 1:
 		instance.free()
-		return _error("A node with that name already exists in the active scene")
+		return _error("Imported model scene contains no MeshInstance3D nodes")
+	if scene_root.get_node_or_null(NodePath(requested_name)) != null:
+		if params.get("unique_name", false) != true:
+			instance.free()
+			return _error("A node with that name already exists in the active scene")
+		var base_name := requested_name
+		var number := 2
+		while scene_root.get_node_or_null(NodePath(requested_name)) != null:
+			requested_name = "%s_%d" % [base_name, number]
+			number += 1
 	instance.name = requested_name
 
 	var undo := _plugin.get_undo_redo()
@@ -198,8 +210,9 @@ func inspect_model(params: Dictionary) -> Dictionary:
 
 
 func _asset_path(raw: String) -> Dictionary:
-	if not raw.begins_with(IMPORT_ROOT) or not raw.to_lower().ends_with(".glb") or "\\" in raw:
-		return _error("Use a GLB below res://assets/meshy/")
+	var under_root := IMPORT_ROOTS.any(func(root: String) -> bool: return raw.begins_with(root))
+	if not under_root or not (raw.get_extension().to_lower() in MODEL_EXTENSIONS) or "\\" in raw:
+		return _error("Use a GLB or FBX below res://assets/meshy/ or res://assets/imports/")
 	var relative := raw.trim_prefix("res://")
 	for part in relative.split("/"):
 		if part.is_empty() or part == "." or part == "..":
@@ -207,6 +220,13 @@ func _asset_path(raw: String) -> Dictionary:
 	if not FileAccess.file_exists(raw):
 		return _error("GLB file does not exist in this project")
 	return {"path": raw}
+
+
+func _mesh_instance_count(root: Node) -> int:
+	var count := 1 if root is MeshInstance3D else 0
+	for child in root.get_children():
+		count += _mesh_instance_count(child)
+	return count
 
 
 func _set_scene_owner(node: Node, owner: Node) -> void:

@@ -62,7 +62,7 @@ tools:
     timeout_hint_secs: 60
     source_file: scripts/inspect_model.py
   - name: instantiate_model
-    description: Instantiate an imported FBX or OBJ under Assets in the active scene, with Undo. An explicitly keyed single FBX texture set may map to one Built-in Standard or URP Lit material according to the active pipeline. Read back the returned scene object before repeating.
+    description: Instantiate an imported FBX or OBJ under Assets in the active scene, with Undo. An explicitly keyed single FBX texture set may map to one Built-in Standard or URP Lit material according to the active pipeline. Read back the returned scene object before repeating. Kept for one release; it runs unity_scene__import_model, use that tool instead.
     input_schema:
       type: object
       required: [path]

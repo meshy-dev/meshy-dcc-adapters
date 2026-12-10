@@ -1,15 +1,13 @@
-from meshy_dcc_core.skill import skill_entry, skill_success
+"""Kept for one release: the same as godot_scene__import_model with path and name."""
 
-from meshy_dcc_godot.bridge import call_host
+from meshy_dcc_core.skill import skill_entry
+
+from meshy_dcc_godot.model_import import run_import_tool
 
 
 @skill_entry
 def main(path: str, name: str = "", **_kwargs):
-    params = {"path": path, **({"name": name} if name else {})}
-    return skill_success(
-        "GLB instanced in the active scene; inspect the returned node before saving.",
-        **call_host("meshy.import_model", params),
-    )
+    return run_import_tool(path=path, name=name)
 
 
 if __name__ == "__main__":

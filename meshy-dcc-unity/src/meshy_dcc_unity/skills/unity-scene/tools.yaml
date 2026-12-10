@@ -102,3 +102,60 @@ tools:
     next-tools:
       on-success: [unity_scene__inspect_scene]
       on-failure: [dcc_diagnostics__screenshot, dcc_diagnostics__audit_log]
+  - name: import_model
+    description: >-
+      Import one FBX or OBJ model and instantiate it once in the active scene with Undo. Takes path
+      (a model already below Assets, with an optional keyed material_textures set), or a standard
+      scene import request (descriptor, material_mode, placement, target_collection,
+      skip_existing, extra): then the model and the files it reads are copied into a new
+      Assets/Imports/<name> folder first, PNG base_color, normal and metallic/roughness textures
+      become one Standard or URP Lit material, the object is named after the asset with a number
+      added when the name is taken, and the result lists it in imported_nodes with warnings. Does
+      not save the scene; never repeat it when the outcome is unknown.
+    input_schema:
+      type: object
+      properties:
+        path: {type: string, minLength: 1, description: "FBX or OBJ below Assets/. Use instead of descriptor."}
+        material_root: {type: string}
+        material_textures:
+          type: object
+          required: [set, base_color]
+          properties:
+            set: {type: integer, minimum: 0}
+            base_color: {$ref: '#/$defs/texture'}
+            normal: {$ref: '#/$defs/texture'}
+            metallic: {$ref: '#/$defs/texture'}
+            roughness: {$ref: '#/$defs/texture'}
+          additionalProperties: false
+        descriptor:
+          type: object
+          additionalProperties: true
+          description: AssetDescriptor with asset_id and variants[].local_path (absolute). Use instead of path.
+        material_mode: {type: string, enum: [as_authored, default_gray, skip]}
+        placement: {type: object, additionalProperties: true}
+        target_collection: {type: string}
+        skip_existing: {type: boolean}
+        extra: {type: object, additionalProperties: true}
+      additionalProperties: false
+      $defs:
+        texture:
+          type: object
+          required: [key, path, bytes, sha256]
+          properties:
+            key: {type: string, minLength: 1}
+            path: {type: string, minLength: 1}
+            bytes: {type: integer, minimum: 0}
+            sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+          additionalProperties: false
+    output_schema: {type: object}
+    read_only: false
+    destructive: false
+    idempotent: false
+    execution: sync
+    affinity: main
+    enforce_thread_affinity: true
+    timeout_hint_secs: 120
+    source_file: scripts/import_model.py
+    next-tools:
+      on-success: [unity_scene__inspect_scene, unity_scene__save_scene]
+      on-failure: [unity_scene__inspect_scene, dcc_diagnostics__audit_log]

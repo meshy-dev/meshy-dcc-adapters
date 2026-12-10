@@ -31,7 +31,7 @@ tools:
     timeout_hint_secs: 60
     source_file: scripts/prepare_asset.py
   - name: import_model
-    description: Instance one imported GLB below the active scene root through editor undo/redo and read it back. One-shot and unsaved; wait for session asset_ready first, never repeat on an unknown outcome.
+    description: Instance one imported GLB below the active scene root through editor undo/redo and read it back. One-shot and unsaved; wait for session asset_ready first, never repeat on an unknown outcome. Kept for one release; it runs godot_scene__import_model, which also copies, scans and instances a model file in one call.
     input_schema:
       type: object
       required: [path]

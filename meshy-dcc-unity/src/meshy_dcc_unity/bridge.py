@@ -100,7 +100,7 @@ def call_host(method: str, params: dict[str, Any] | None = None) -> dict[str, An
     current_bridge = get_bridge()
     connected = getattr(current_bridge, "is_connected", None)
     if callable(connected) and connected() and not is_host_dispatch_ready():
-        raise BridgeConnectionError(_HOST_BLOCKED_MESSAGE)
+        raise BridgeConnectionError(_HOST_BLOCKED_MESSAGE, outcome="not_dispatched")
     request_params = dict(params or {})
     request_params["_meshy_dcc_deadline_unix_ms"] = int(
         (time.time() + _HOST_REQUEST_LIFETIME_SECONDS) * 1000

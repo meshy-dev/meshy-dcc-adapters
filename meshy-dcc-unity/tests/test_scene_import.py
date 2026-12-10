@@ -1,0 +1,616 @@
+"""Scene import: unity_scene__import_model, the older tool, and the declaration."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+from jsonschema import Draft202012Validator
+from meshy_dcc_core.bridge import BridgeRpcError, BridgeTimeoutError
+
+from meshy_dcc_unity import _scene_import_capability as capability
+from meshy_dcc_unity import model_import
+
+SKILLS = Path(__file__).parents[1] / "src" / "meshy_dcc_unity" / "skills"
+SCENE = SKILLS / "unity-scene"
+LEGACY = SKILLS / "meshy-unity"
+SERVER = Path(__file__).parents[1] / "src" / "meshy_dcc_unity" / "server.py"
+
+
+class FakeUnity:
+    """The Editor side of meshy.session and meshy.model.instantiate, on a project folder."""
+
+    def __init__(self, project: Path) -> None:
+        self.project = project
+        self.calls = []
+        self.roots = set()
+        self.session = {
+            "workspace": str(project),
+            "scene": "Assets/Scenes/Main.unity",
+            "is_playing": False,
+        }
+        self.fail = None
+        self.result_name = None
+        self.delivery = None
+
+    def call_host(self, method, params=None):
+        params = dict(params or {})
+        self.calls.append((method, params))
+        if method == "meshy.session":
+            return dict(self.session)
+        assert method == "meshy.model.instantiate"
+        if self.fail is not None:
+            raise self.fail
+        model = self.project / params["path"]
+        assert model.is_file(), f"{params['path']} is not in the project"
+        for path in params.get("companion_paths", []):
+            assert (self.project / path).is_file(), f"{path} is not in the project"
+        for role, record in (params.get("material_textures") or {}).items():
+            if role == "set":
+                continue
+            data = (self.project / record["path"]).read_bytes()
+            assert record["bytes"] == len(data)
+            assert record["sha256"] == hashlib.sha256(data).hexdigest()
+        name = params.get("name") or model.stem
+        number, candidate = 2, name
+        while candidate in self.roots:
+            candidate = f"{name}_{number}"
+            number += 1
+        if self.result_name is not None:
+            candidate = self.result_name
+        self.roots.add(candidate)
+        delivery = self.delivery
+        if delivery is None:
+            delivery = (
+                {"status": "verified", "set": 0}
+                if params.get("material_textures")
+                else {"status": "geometry_only", "reason": "No keyed texture set was supplied."}
+            )
+        return {
+            "path": params["path"],
+            "guid": "0" * 32,
+            "meshes": 1,
+            "vertices": 507,
+            "materials": ["Material"],
+            "animations": ["Take 001"],
+            "dependencies": [params["path"]],
+            "instance_id": "12345",
+            "name": candidate,
+            "renderers": 1,
+            "material_delivery": delivery,
+        }
+
+
+@pytest.fixture
+def project(tmp_path):
+    folder = tmp_path / "UnityProject"
+    (folder / "Assets").mkdir(parents=True)
+    return folder
+
+
+@pytest.fixture
+def unity(monkeypatch, project):
+    fake = FakeUnity(project)
+    monkeypatch.setattr(model_import.bridge, "call_host", fake.call_host)
+    monkeypatch.setattr(model_import.bridge, "is_host_dispatch_ready", lambda: True)
+    return fake
+
+
+@pytest.fixture
+def download(tmp_path):
+    folder = tmp_path / "downloads"
+    folder.mkdir()
+    return folder
+
+
+def _tool(skill: Path, name: str):
+    spec = importlib.util.spec_from_file_location(
+        f"unity_import_{skill.name}_{name}", skill / "scripts" / f"{name}.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.main
+
+
+def _request(path: Path, fmt: str = "fbx", **overrides):
+    request = {
+        "descriptor": {
+            "asset_id": "Stone Golem",
+            "variants": [{"local_path": str(path), "format": fmt, "preferred": True}],
+            "extra": {"display_name": "Stone Golem"},
+        },
+        "material_mode": "as_authored",
+        "extra": {"animation": True},
+    }
+    request.update(overrides)
+    return request
+
+
+def _schema(folder: Path, name: str):
+    tools = yaml.safe_load((folder / "tools.yaml").read_text(encoding="utf-8"))["tools"]
+    return next(tool for tool in tools if tool["name"] == name)
+
+
+def _fbx_with_textures(download: Path):
+    fbx = download / "Stone_Golem.fbx"
+    fbx.write_bytes(b"fbx-binary")
+    textures = {}
+    for role, name in (
+        ("base_color", "texture_0.png"),
+        ("normal", "texture_0_normal.png"),
+        ("metallic", "texture_0_metallic.png"),
+        ("roughness", "texture_0_roughness.png"),
+    ):
+        path = download / name
+        path.write_bytes(f"png-{role}".encode())
+        textures[role] = str(path)
+    return fbx, textures
+
+
+# ── declaration ──────────────────────────────────────────────────────────────
+
+
+def test_declaration_names_the_unity_scene_import_tool():
+    declared = capability.SCENE_IMPORT_CAPABILITY
+    assert declared == {
+        "version": 1,
+        "skill": "unity-scene",
+        "tool": "unity_scene__import_model",
+        "formats": ["fbx", "obj"],
+        "accepts_animation": True,
+        "max_file_size_mb": 256,
+        "supports_project_open_options": False,
+    }
+    assert declared["tool"].startswith(declared["skill"].replace("-", "_") + "__")
+    assert _schema(SCENE, "import_model")["execution"] == "sync"
+
+
+def test_declaring_keeps_the_other_capabilities():
+    published = []
+    handle = SimpleNamespace(update_gateway_extras=published.append)
+
+    merged = capability.publish_scene_import(handle, {"ui_control": {"version": 1}})
+
+    assert published == [{"capabilities": merged}]
+    assert merged["ui_control"] == {"version": 1}
+    assert merged["scene_import"] == capability.SCENE_IMPORT_CAPABILITY
+    assert merged["scene_import"] is not capability.SCENE_IMPORT_CAPABILITY
+
+
+def test_declaring_never_raises():
+    def broken(_extras):
+        raise RuntimeError("registry is gone")
+
+    assert "scene_import" in capability.publish_scene_import(
+        SimpleNamespace(update_gateway_extras=broken)
+    )
+    assert "scene_import" in capability.publish_scene_import(object())
+
+
+def test_the_server_declares_right_after_it_starts():
+    source = SERVER.read_text(encoding="utf-8")
+    start = source.index("handle = super().start(**kwargs)")
+    assert source.index("publish_scene_import(", start) < source.index(
+        "self._start_readiness_monitor()", start
+    )
+
+
+# ── the standard request ─────────────────────────────────────────────────────
+
+
+def test_tool_schema_accepts_the_standard_request_and_the_older_path(tmp_path):
+    validator = Draft202012Validator(_schema(SCENE, "import_model")["input_schema"])
+
+    assert validator.is_valid(_request(tmp_path / "model.fbx"))
+    assert validator.is_valid({"path": "Assets/Models/model.fbx"})
+    assert not validator.is_valid({"path": "Assets/model.fbx", "unknown": 1})
+    assert _schema(SCENE, "import_model")["timeout_hint_secs"] == 120
+
+
+def test_standard_request_imports_a_copy_inside_assets(unity, project, download):
+    fbx, textures = _fbx_with_textures(download)
+    request = _request(fbx)
+    request["descriptor"]["extra"]["textures"] = textures
+
+    result = _tool(SCENE, "import_model")(**request)
+
+    assert result["success"] is True, result
+    context = result["context"]
+    assert context["success"] is True
+    assert context["imported_nodes"] == ["Stone Golem"]
+    assert context["warnings"] == []
+    method, params = unity.calls[-1]
+    assert method == "meshy.model.instantiate"
+    assert params["path"] == "Assets/Imports/Stone Golem/Stone_Golem.fbx"
+    assert params["name"] == "Stone Golem"
+    assert params["material_fallback"] is True
+    assert params["material_root"] == "Assets/Imports/Stone Golem"
+    assert sorted(params["companion_paths"]) == sorted(
+        f"Assets/Imports/Stone Golem/{Path(path).name}" for path in textures.values()
+    )
+    keyed = params["material_textures"]
+    assert keyed["set"] == 0
+    assert keyed["base_color"]["key"] == "texture_0_base_color"
+    assert keyed["base_color"]["path"] == "Assets/Imports/Stone Golem/texture_0.png"
+    assert set(keyed) == {"set", "base_color", "normal", "metallic", "roughness"}
+    assert (project / params["path"]).read_bytes() == fbx.read_bytes()
+    assert context["extra"]["folder"] == "Assets/Imports/Stone Golem"
+    assert context["extra"]["copied_files"] == 5
+
+
+def test_the_scene_still_finds_its_files_after_the_download_folder_is_deleted(
+    unity, project, download
+):
+    (download / "Stone_Golem.fbm").mkdir()
+    (download / "Stone_Golem.fbm" / "embedded.png").write_bytes(b"png-embedded")
+    fbx, textures = _fbx_with_textures(download)
+    request = _request(fbx)
+    request["descriptor"]["extra"]["textures"] = textures
+
+    result = _tool(SCENE, "import_model")(**request)
+    shutil.rmtree(download)
+
+    assert result["success"] is True, result
+    _method, params = unity.calls[-1]
+    referenced = [params["path"], *params["companion_paths"]]
+    referenced += [
+        record["path"] for role, record in params["material_textures"].items() if role != "set"
+    ]
+    assert "Assets/Imports/Stone Golem/Stone_Golem.fbm/embedded.png" in referenced
+    for path in referenced:
+        assert (project / path).is_file(), path
+        assert str(download) not in path
+
+
+def test_obj_brings_its_mtl_and_images(unity, project, download):
+    (download / "maps").mkdir()
+    (download / "maps" / "diffuse.png").write_bytes(b"png")
+    (download / "golem.mtl").write_text(
+        "newmtl m\nmap_Kd -bm 1 maps/diffuse.png\n", encoding="utf-8"
+    )
+    obj = download / "golem.obj"
+    obj.write_text(
+        "mtllib golem.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl m\nf 1 2 3\n", encoding="utf-8"
+    )
+
+    result = _tool(SCENE, "import_model")(**_request(obj, "obj"))
+
+    assert result["success"] is True, result
+    _method, params = unity.calls[-1]
+    assert params["path"] == "Assets/Imports/Stone Golem/golem.obj"
+    assert sorted(params["companion_paths"]) == [
+        "Assets/Imports/Stone Golem/golem.mtl",
+        "Assets/Imports/Stone Golem/maps/diffuse.png",
+    ]
+    assert "material_textures" not in params
+
+
+def test_obj_maps_are_found_beside_their_mtl_and_may_contain_spaces(unity, project, download):
+    (download / "materials" / "maps").mkdir(parents=True)
+    (download / "materials" / "maps" / "golem diffuse.png").write_bytes(b"png")
+    (download / "materials" / "golem.mtl").write_text(
+        "newmtl m\nmap_Kd -o 0 0 0 maps/golem diffuse.png\n", encoding="utf-8"
+    )
+    obj = download / "golem.obj"
+    obj.write_text("mtllib materials/golem.mtl\nv 0 0 0\nf 1 1 1\n", encoding="utf-8")
+
+    result = _tool(SCENE, "import_model")(**_request(obj, "obj"))
+
+    assert result["success"] is True, result
+    _method, params = unity.calls[-1]
+    assert sorted(params["companion_paths"]) == [
+        "Assets/Imports/Stone Golem/materials/golem.mtl",
+        "Assets/Imports/Stone Golem/materials/maps/golem diffuse.png",
+    ]
+
+
+def test_long_texture_names_keep_their_extension(unity, project, download):
+    fbx, textures = _fbx_with_textures(download)
+    long_name = download / ("base_color_" + "x" * 90 + ".png")
+    long_name.write_bytes(b"png-long")
+    textures["base_color"] = str(long_name)
+    request = _request(fbx)
+    request["descriptor"]["extra"]["textures"] = textures
+
+    result = _tool(SCENE, "import_model")(**request)
+
+    assert result["success"] is True, result
+    record = unity.calls[-1][1]["material_textures"]["base_color"]
+    assert record["path"] == f"Assets/Imports/Stone Golem/{long_name.name}"
+    assert (project / record["path"]).read_bytes() == b"png-long"
+
+
+def test_different_textures_with_one_name_get_their_own_copies(unity, project, download):
+    fbx, textures = _fbx_with_textures(download)
+    for role in ("base_color", "normal"):
+        folder = download.parent / f"elsewhere_{role}"
+        folder.mkdir()
+        (folder / "texture.png").write_bytes(f"png-{role}".encode())
+        textures[role] = str(folder / "texture.png")
+    request = _request(fbx)
+    request["descriptor"]["extra"]["textures"] = textures
+
+    result = _tool(SCENE, "import_model")(**request)
+
+    assert result["success"] is True, result
+    keyed = unity.calls[-1][1]["material_textures"]
+    assert keyed["base_color"]["path"] == "Assets/Imports/Stone Golem/texture.png"
+    assert keyed["normal"]["path"] == "Assets/Imports/Stone Golem/texture_normal.png"
+    assert (project / keyed["base_color"]["path"]).read_bytes() == b"png-base_color"
+    assert (project / keyed["normal"]["path"]).read_bytes() == b"png-normal"
+
+
+def test_a_texture_never_replaces_the_file_the_model_reads(unity, project, download):
+    (download / "Stone_Golem.fbm").mkdir()
+    (download / "Stone_Golem.fbm" / "texture_0.png").write_bytes(b"png-embedded")
+    fbx, textures = _fbx_with_textures(download)
+    other = download.parent / "other"
+    other.mkdir()
+    (other / "Stone_Golem.fbx").write_bytes(b"not-the-model")
+    textures["emission"] = str(other / "Stone_Golem.fbx")
+    request = _request(fbx)
+    request["descriptor"]["extra"]["textures"] = textures
+
+    result = _tool(SCENE, "import_model")(**request)
+
+    assert result["success"] is True, result
+    folder = project / "Assets/Imports/Stone Golem"
+    assert (folder / "Stone_Golem.fbx").read_bytes() == b"fbx-binary"
+    assert (folder / "Stone_Golem_emission.fbx").read_bytes() == b"not-the-model"
+    assert (folder / "Stone_Golem.fbm" / "texture_0.png").read_bytes() == b"png-embedded"
+
+
+def test_a_second_import_gets_its_own_folder_and_a_numbered_name(unity, project, download):
+    fbx, _textures = _fbx_with_textures(download)
+
+    first = _tool(SCENE, "import_model")(**_request(fbx))
+    second = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert first["context"]["imported_nodes"] == ["Stone Golem"]
+    assert second["context"]["imported_nodes"] == ["Stone Golem_2"]
+    assert second["context"]["extra"]["folder"] == "Assets/Imports/Stone Golem_2"
+    assert (project / "Assets/Imports/Stone Golem/Stone_Golem.fbx").is_file()
+    assert (project / "Assets/Imports/Stone Golem_2/Stone_Golem.fbx").is_file()
+    assert [warning["code"] for warning in second["context"]["warnings"]] == ["names_collided"]
+
+
+def test_an_empty_result_is_a_failure(unity, project, download):
+    fbx, _textures = _fbx_with_textures(download)
+    unity.result_name = ""
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["success"] is False
+    assert result["context"]["success"] is False
+    assert result["context"]["imported_nodes"] == []
+    assert result["error"] == "nothing_imported"
+
+
+def test_a_refused_import_leaves_no_copy(unity, project, download):
+    fbx, _textures = _fbx_with_textures(download)
+    unity.fail = BridgeRpcError(-32000, "Imported asset contains no meshes.")
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["success"] is False
+    assert result["error"] == "import_failed"
+    assert "no meshes" in result["context"]["error_message"]
+    assert list((project / "Assets" / "Imports").iterdir()) == []
+
+
+def test_an_unanswered_import_is_an_unknown_outcome_and_keeps_the_copy(unity, project, download):
+    fbx, _textures = _fbx_with_textures(download)
+    unity.fail = BridgeTimeoutError("no answer in 60 s")
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["success"] is False
+    assert result["error"] == "outcome_unknown"
+    assert (project / "Assets/Imports/Stone Golem/Stone_Golem.fbx").is_file()
+
+
+def test_a_busy_editor_is_refused_before_anything_is_copied(unity, project, download):
+    fbx, _textures = _fbx_with_textures(download)
+    unity.session["is_compiling"] = True
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["error"] == "editor_busy"
+    assert not (project / "Assets" / "Imports").exists()
+    assert [method for method, _params in unity.calls] == ["meshy.session"]
+
+
+def test_a_link_in_the_import_folder_is_refused(unity, project, download, tmp_path):
+    fbx, _textures = _fbx_with_textures(download)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (project / "Assets" / "Imports").symlink_to(outside, target_is_directory=True)
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["error"] == "copy_failed"
+    assert list(outside.iterdir()) == []
+
+
+def test_textures_unity_cannot_wire_are_reported(unity, project, download):
+    fbx, textures = _fbx_with_textures(download)
+    del textures["roughness"]
+    emission = download / "texture_0_emission.png"
+    emission.write_bytes(b"png-emission")
+    textures["emission"] = str(emission)
+    request = _request(fbx)
+    request["descriptor"]["extra"]["textures"] = textures
+
+    result = _tool(SCENE, "import_model")(**request)
+
+    assert result["success"] is True, result
+    _method, params = unity.calls[-1]
+    assert set(params["material_textures"]) == {"set", "base_color", "normal"}
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "unsupported_feature"
+    assert "emission, metallic" in warning["message"]
+    assert (project / "Assets/Imports/Stone Golem/texture_0_emission.png").is_file()
+
+
+def test_a_material_the_editor_cannot_build_falls_back_with_a_warning(unity, project, download):
+    fbx, textures = _fbx_with_textures(download)
+    request = _request(fbx)
+    request["descriptor"]["extra"]["textures"] = textures
+    unity.delivery = {
+        "status": "geometry_only",
+        "reason": "Transparent base_color PNGs are unsupported.",
+    }
+
+    result = _tool(SCENE, "import_model")(**request)
+
+    assert result["success"] is True
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "material_fallback"
+    assert "Transparent" in warning["message"]
+
+
+def test_unused_request_options_come_back_as_warnings(unity, project, download):
+    fbx, _textures = _fbx_with_textures(download)
+    request = _request(
+        fbx, placement={"translate": [1, 2, 3]}, skip_existing=True, material_mode="skip"
+    )
+    request["extra"] = {"animation": False}
+
+    result = _tool(SCENE, "import_model")(**request)
+
+    warnings = result["context"]["warnings"]
+    assert [warning["code"] for warning in warnings] == ["unsupported_feature"] * 4
+    assert warnings[0]["message"].startswith("material_mode skip was ignored")
+    assert warnings[-1]["message"].startswith("extra.animation false was ignored")
+    assert "material_textures" not in unity.calls[-1][1]
+
+
+def test_glb_is_refused_as_an_unsupported_format(unity, download):
+    glb = download / "model.glb"
+    glb.write_bytes(b"glTF")
+
+    result = _tool(SCENE, "import_model")(**_request(glb, "glb"))
+
+    assert result["error"] == "unsupported_format"
+    assert unity.calls == []
+
+
+def test_mixing_the_older_path_with_a_descriptor_is_refused(unity, download):
+    fbx, _textures = _fbx_with_textures(download)
+
+    result = _tool(SCENE, "import_model")(path="Assets/model.fbx", **_request(fbx))
+
+    assert result["error"] == "invalid_arguments"
+    assert unity.calls == []
+
+
+def test_neither_path_nor_descriptor_is_refused(unity):
+    result = _tool(SCENE, "import_model")()
+
+    assert result["success"] is False
+    assert result["error"] == "invalid_arguments"
+    assert result["message"] == "path or descriptor is required"
+    assert unity.calls == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Stone Golem", "Stone Golem"),
+        ("a/b\\c:d", "a_b_c_d"),
+        ("..hidden~", "hidden"),
+        ("", "model"),
+        ("石像", "石像"),
+    ],
+)
+def test_folder_names_are_safe(text, expected):
+    assert model_import.safe_name(text) == expected
+
+
+def test_the_editor_keeps_the_new_name_and_its_own_materials():
+    handoff = (
+        Path(__file__).parents[1] / "src/meshy_dcc_unity/unity_package/Editor/MeshyDccHandoff.cs"
+    ).read_text(encoding="utf-8")
+    rename = handoff.index("created.name = UniqueRootName(")
+    # A reimport of the model keeps the name only when it is an instance override.
+    assert (
+        handoff.index("RecordPrefabInstancePropertyModifications(created)", rename) - rename < 300
+    )
+    keep = handoff[handoff.index("ApplyMaterialOrKeepOwn(MaterialPlan") :]
+    assert "catch (Exception error)" in keep
+    assert "sharedMaterials = original[i]" in keep
+    assert "AssetDatabase.DeleteAsset(plan.Output)" in keep
+
+
+# ── the older path and tool ─────────────────────────────────────────────────
+
+
+def test_the_older_tool_forwards_its_arguments_unchanged(unity, project):
+    texture_set = {
+        "set": 0,
+        "base_color": {
+            "key": "texture_0_base_color",
+            "path": "Assets/M/t.png",
+            "bytes": 1,
+            "sha256": "0" * 64,
+        },
+    }
+    (project / "Assets" / "M").mkdir()
+    (project / "Assets" / "M" / "model.fbx").write_bytes(b"fbx")
+    unity.calls.clear()
+    original = unity.call_host
+
+    def record_only(method, params=None):
+        unity.calls.append((method, dict(params or {})))
+        return {
+            "path": params["path"],
+            "name": "model",
+            "instance_id": "7",
+            "material_delivery": {"status": "verified"},
+        }
+
+    model_import.bridge.call_host = record_only
+    try:
+        result = _tool(LEGACY, "instantiate_model")(
+            path="Assets/M/model.fbx", material_root="Assets/M", material_textures=texture_set
+        )
+    finally:
+        model_import.bridge.call_host = original
+
+    assert unity.calls == [
+        (
+            "meshy.model.instantiate",
+            {
+                "path": "Assets/M/model.fbx",
+                "material_root": "Assets/M",
+                "material_textures": texture_set,
+            },
+        )
+    ]
+    assert result["success"] is True
+    assert result["message"] == "Unity model instantiated."
+    assert result["context"]["name"] == "model"
+    assert result["context"]["instance_id"] == "7"
+    assert result["context"]["imported_nodes"] == ["model"]
+
+
+def test_the_new_tool_takes_the_older_path(unity, project):
+    (project / "Assets" / "model.fbx").write_bytes(b"fbx")
+
+    result = _tool(SCENE, "import_model")(path="Assets/model.fbx")
+
+    assert result["success"] is True
+    assert unity.calls == [("meshy.model.instantiate", {"path": "Assets/model.fbx"})]
+    assert result["context"]["imported_nodes"] == ["model"]
+
+
+def test_the_older_tool_stays_listed_and_points_to_the_new_one():
+    legacy = _schema(LEGACY, "instantiate_model")
+    assert legacy["input_schema"]["required"] == ["path"]
+    assert "unity_scene__import_model" in legacy["description"]
+    assert "unity_scene__import_model" in (LEGACY / "SKILL.md").read_text(encoding="utf-8")

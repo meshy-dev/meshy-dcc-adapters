@@ -73,3 +73,40 @@ tools:
     next-tools:
       on-success: [godot_scene__inspect_scene]
       on-failure: [dcc_diagnostics__screenshot, dcc_diagnostics__audit_log]
+  - name: import_model
+    description: >-
+      Import one GLB or FBX model and instance it once below the root of the open scene through
+      undo/redo. Takes path (a model Godot already imported below res://assets/meshy/ or
+      res://assets/imports/, with an optional node name), or a standard scene import request
+      (descriptor, material_mode, placement, target_collection, skip_existing, extra): then one
+      call copies the model into a new res://assets/imports/<name> folder, scans, waits until
+      Godot has imported it and instances it, named after the asset with a number added when the
+      name is taken; the result lists it in imported_nodes with warnings. Does not save the scene;
+      never repeat it when the outcome is unknown.
+    input_schema:
+      type: object
+      properties:
+        path: {type: string, pattern: "^res://assets/(meshy|imports)/.+\\.([gG][lL][bB]|[fF][bB][xX])$", maxLength: 500, description: "Imported model in the project. Use instead of descriptor."}
+        name: {type: string, maxLength: 128}
+        descriptor:
+          type: object
+          additionalProperties: true
+          description: AssetDescriptor with asset_id and variants[].local_path (absolute). Use instead of path.
+        material_mode: {type: string, enum: [as_authored, default_gray, skip]}
+        placement: {type: object, additionalProperties: true}
+        target_collection: {type: string}
+        skip_existing: {type: boolean}
+        extra: {type: object, additionalProperties: true}
+      additionalProperties: false
+    output_schema: {type: object}
+    read_only: false
+    destructive: false
+    idempotent: false
+    execution: sync
+    affinity: main
+    enforce_thread_affinity: true
+    timeout_hint_secs: 120
+    source_file: scripts/import_model.py
+    next-tools:
+      on-success: [godot_scene__inspect_scene, godot_scene__save_scene]
+      on-failure: [godot_scene__inspect_scene, dcc_diagnostics__audit_log]

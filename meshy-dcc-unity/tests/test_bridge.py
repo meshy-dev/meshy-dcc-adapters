@@ -40,3 +40,4 @@ def test_call_host_fails_fast_with_actionable_modal_recovery(monkeypatch):
 
     assert "ui-control" in str(raised.value)
     assert "exact Unity PID/HWND" in str(raised.value)
+    assert raised.value.outcome == "not_dispatched"

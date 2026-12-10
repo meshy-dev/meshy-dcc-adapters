@@ -21,6 +21,10 @@ metadata:
 
 # Meshy Unity handoff
 
+`instantiate_model` here is kept for one release and runs
+`unity_scene__import_model` with the same arguments; call that tool instead.
+The other tools stay.
+
 Use `session` to confirm the Editor PID, project, unsaved scenes and
 source-write policy. Its focus, pause, background and frame-count fields are
 diagnostics only.
