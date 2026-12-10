@@ -5,8 +5,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import struct
 import sys
+import tempfile
 import time
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -153,7 +155,9 @@ class Painter:
         self.texture_sets = []
 
     def _import_resource(self, path, usage, name, group):
-        self.resources.append({"path": path, "usage": usage, "name": name, "group": group})
+        self.resources.append(
+            {"path": path, "usage": usage, "name": name, "group": group, "data": Path(path).read_bytes()}
+        )
         identifier = f"resource://project/{name}"
         return SimpleNamespace(identifier=lambda: identifier)
 
@@ -191,6 +195,16 @@ def _request(model: Path, **extra):
 def profile(tmp_path, monkeypatch):
     folder = tmp_path / "profile"
     monkeypatch.setenv("MESHY_DCC_SUBSTANCE3D_PAINTER_PROFILE", str(folder))
+    return folder
+
+
+@pytest.fixture(autouse=True)
+def kept_textures(tmp_path, monkeypatch):
+    """Texture copies go to this test's own temporary folder."""
+    folder = tmp_path / "tmp"
+    folder.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+    monkeypatch.setattr(scene_import, "_kept", None, raising=False)
     return folder
 
 
@@ -515,9 +529,9 @@ def test_only_local_image_files_are_read(monkeypatch, profile, downloads, tmp_pa
     painter = Painter(monkeypatch)
     model = _glb(downloads / "golem.glb")
     image = downloads / "golem.png"
-    image.write_bytes(b"png")
+    image.write_bytes(b"golem")
     outside = tmp_path / "private.png"
-    outside.write_bytes(b"png")
+    outside.write_bytes(b"private")
     link = downloads / "linked.png"
     link.symlink_to(outside)
     text = downloads / "notes.txt"
@@ -534,7 +548,7 @@ def test_only_local_image_files_are_read(monkeypatch, profile, downloads, tmp_pa
     result = _load_script().main(**_request(model, textures=textures))
 
     assert result["success"] is True
-    assert [item["path"] for item in painter.resources] == [str(image)]
+    assert [item["data"] for item in painter.resources] == [b"golem"]
     warning = result["context"]["warnings"][0]
     assert warning["code"] == "missing_textures"
     for role in ("normal", "roughness", "metallic", "height", "emission"):
@@ -880,17 +894,17 @@ def test_a_directory_link_out_of_the_model_folder_does_not_bring_a_texture_in(
     painter = Painter(monkeypatch)
     outside = tmp_path / "outside"
     outside.mkdir()
-    (outside / "private.png").write_bytes(b"png")
+    (outside / "private.png").write_bytes(b"private")
     (downloads / "sub").symlink_to(outside, target_is_directory=True)
     image = downloads / "golem.png"
-    image.write_bytes(b"png")
+    image.write_bytes(b"golem")
     model = _glb(downloads / "golem.glb")
     textures = {"base_color": str(image), "normal": str(downloads / "sub" / "private.png")}
 
     result = _load_script().main(**_request(model, textures=textures))
 
     assert result["success"] is True
-    assert [item["path"] for item in painter.resources] == [str(image)]
+    assert [item["data"] for item in painter.resources] == [b"golem"]
     warning = result["context"]["warnings"][0]
     assert warning["code"] == "missing_textures" and "normal" in warning["message"]
 
@@ -899,14 +913,15 @@ def test_a_texture_link_inside_the_model_folder_is_read_from_its_target(monkeypa
     painter = Painter(monkeypatch)
     (downloads / "maps").mkdir()
     image = downloads / "maps" / "golem.png"
-    image.write_bytes(b"png")
+    image.write_bytes(b"golem")
     (downloads / "alias.png").symlink_to(image)
     model = _glb(downloads / "golem.glb")
 
     result = _load_script().main(**_request(model, textures={"base_color": str(downloads / "alias.png")}))
 
     assert result["success"] is True
-    assert [item["path"] for item in painter.resources] == [os.path.realpath(image)]
+    assert [item["data"] for item in painter.resources] == [b"golem"]
+    assert not os.path.islink(painter.resources[0]["path"])
 
 
 @pytest.mark.parametrize("template", ["~\x00foo.spt", "relative.spt", 7])
@@ -1041,6 +1056,138 @@ def test_a_dialog_keeps_taking_input_while_the_mesh_loads(monkeypatch, profile, 
 
     assert result["success"] is True, result
     assert calls == ["no-input", "all", "all", "no-input"]
+
+
+def test_painters_home_screen_is_not_a_dialog_that_blocks_the_import(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    calls = []
+
+    class QEventLoop:
+        class ProcessEventsFlag:
+            AllEvents = "all"
+            ExcludeUserInputEvents = "no-input"
+
+    class QCoreApplication:
+        @staticmethod
+        def processEvents(flags, _ms):
+            calls.append(flags)
+
+    # Painter 12 opens its Home screen as an application-modal dialog after every start and
+    # leaves it open; a new project opens behind it.
+    home = SimpleNamespace(
+        objectName=lambda: "WelcomeScreen",
+        windowTitle=lambda: "Home screen",
+        metaObject=lambda: SimpleNamespace(className=lambda: "Alg::WelcomeScreen"),
+    )
+
+    class QApplication:
+        @staticmethod
+        def activeModalWidget():
+            return home
+
+    monkeypatch.setattr(
+        scene_import,
+        "_qt",
+        lambda: SimpleNamespace(QCoreApplication=QCoreApplication, QEventLoop=QEventLoop, QApplication=QApplication),
+        raising=False,
+    )
+    model = _glb(downloads / "golem.glb")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is True, result
+    assert painter.created
+    assert set(calls) == {"no-input"}
+
+
+def test_textures_are_read_from_copies_that_outlive_the_download_folder(monkeypatch, profile, downloads, kept_textures):
+    # Painter may read an imported image only after the import returns, and the caller
+    # deletes its download folder then; the project must still be able to save its images.
+    painter = Painter(monkeypatch)
+    model = _glb(downloads / "golem.glb")
+    textures = {}
+    for role in ("base_color", "normal"):
+        image = downloads / f"golem_{role}.PNG"
+        image.write_bytes(role.encode())
+        textures[role] = str(image)
+
+    result = _load_script().main(**_request(model, textures=textures))
+    shutil.rmtree(downloads)
+
+    assert result["success"] is True, result
+    paths = {item["name"]: Path(item["path"]) for item in painter.resources}
+    assert set(paths) == {"Stone Golem_base_color", "Stone Golem_normal"}
+    for role in ("base_color", "normal"):
+        copy = paths[f"Stone Golem_{role}"]
+        assert copy.read_bytes() == role.encode()
+        assert copy.suffix == ".png"
+        assert Path(kept_textures) in copy.parents
+
+
+def test_the_texture_copies_go_when_painter_quits(monkeypatch, profile, downloads, kept_textures):
+    # Painter ends without running Python's atexit handlers; Qt's aboutToQuit still fires.
+    painter = Painter(monkeypatch)
+    on_quit = []
+
+    class QCoreApplication:
+        @staticmethod
+        def instance():
+            return SimpleNamespace(aboutToQuit=SimpleNamespace(connect=on_quit.append))
+
+        @staticmethod
+        def processEvents(_flags, _ms):
+            pass
+
+    class QEventLoop:
+        class ProcessEventsFlag:
+            AllEvents = "all"
+            ExcludeUserInputEvents = "no-input"
+
+    class QApplication:
+        @staticmethod
+        def activeModalWidget():
+            return None
+
+    monkeypatch.setattr(
+        scene_import,
+        "_qt",
+        lambda: SimpleNamespace(QCoreApplication=QCoreApplication, QEventLoop=QEventLoop, QApplication=QApplication),
+        raising=False,
+    )
+    model = _glb(downloads / "golem.glb")
+    image = downloads / "golem.png"
+    image.write_bytes(b"golem")
+    for _ in range(2):
+        result = _load_script().main(**_request(model, textures={"base_color": str(image)}))
+        assert result["success"] is True, result
+        painter.open = False
+
+    copies = [Path(item["path"]) for item in painter.resources]
+    assert len(copies) == 2 and all(copy.is_file() for copy in copies)
+    assert len(on_quit) == 1
+    on_quit[0]()
+    assert not any(copy.exists() for copy in copies)
+    assert list(kept_textures.iterdir()) == []
+
+
+def test_a_texture_that_cannot_be_copied_is_a_warning_and_the_project_stays(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = _glb(downloads / "golem.glb")
+    image = downloads / "golem.png"
+    image.write_bytes(b"golem")
+
+    def disk_full(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(scene_import.shutil, "copyfile", disk_full, raising=False)
+
+    result = _load_script().main(**_request(model, textures={"base_color": str(image)}))
+
+    assert result["success"] is True, result
+    assert painter.created and painter.closed == 0
+    assert painter.resources == [] and painter.layers == []
+    warning = result["context"]["warnings"][0]
+    assert warning["code"] == "material_fallback" and "No space left" in warning["message"]
 
 
 # ── code review follow-ups ────────────────────────────────────────────────────

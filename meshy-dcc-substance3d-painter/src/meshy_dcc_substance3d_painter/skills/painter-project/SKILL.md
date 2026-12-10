@@ -49,7 +49,8 @@ import request instead: `descriptor` (with `asset_id` and absolute
   GLB buffer or image or an OBJ material library outside its folder, is
   refused (`external_reference`) before Painter opens it; one that cannot be
   read whole is refused too (`model_unreadable`). While Painter shows a
-  dialog, nothing is created: close it and import again.
+  dialog other than its Home screen, nothing is created: close it and import
+  again.
 - With `material_mode: as_authored`, `descriptor.extra.textures` (local image
   files; nothing on a network share, no link that leaves the model's folder)
   are imported as project

@@ -90,7 +90,9 @@ add a mesh to an open project, so with a standard scene import request:
 - With no project open, it creates a project from the model (OpenGL normal
   maps and 2048 by default) and returns its texture sets in `imported_nodes`.
   `descriptor.extra.textures` (local image files only) become one fill layer
-  on every texture set. The project is not saved; its default save path is
+  on every texture set. Painter imports copies of them, kept in a temporary
+  folder until Painter quits, because it may read an image only after the
+  download has been deleted. The project is not saved; its default save path is
   `project_path` when given, else `<profile>/projects/<name>.spp`, numbered
   when the file exists.
 - With a project open, it changes nothing and returns `needs_action`
@@ -105,7 +107,8 @@ add a mesh to an open project, so with a standard scene import request:
   `model_unreadable`.
 
 While Painter shows a dialog (such as one at startup), the import creates
-nothing and asks for the dialog to be closed first. The import waits for
+nothing and asks for the dialog to be closed first. Painter's Home screen does
+not count: the project opens behind it. The import waits for
 Painter to load the new mesh for up to about 100 seconds. Checked on Painter
 12.2 for Windows; other Painter versions and macOS are unverified.
 

@@ -20,14 +20,16 @@ Before Painter opens the model, the files it names are checked (see
 :mod:`meshy_dcc_substance3d_painter._model_files`): a model that names a file
 on another host, or a GLB buffer or image or an OBJ material library outside
 its folder, is refused with ``external_reference``; one that cannot be read
-whole with ``model_unreadable``. While Painter shows a dialog, nothing is
-created: the dialog is waiting for the user.
+whole with ``model_unreadable``. While Painter shows a dialog other than its
+Home screen, nothing is created: the dialog is waiting for the user.
 
 ``descriptor.extra.textures`` are imported into the project as resources and
 become one fill layer on every texture set (base colour, normal, metallic,
 roughness, emission, height). Only local image files are read, never a file on
-a network share, nor a link that leaves the model's folder. A failure there is
-a warning: the project stays.
+a network share, nor a link that leaves the model's folder. Painter imports
+copies kept in a temporary folder until it quits, as it may read an image only
+after the caller has deleted the download. A failure there is a warning: the
+project stays.
 
 The project is not saved. Its default save path is ``project_path`` when given,
 else ``<Painter profile>/projects/<name>.spp`` with a number added when that
@@ -36,8 +38,12 @@ file exists.
 
 from __future__ import annotations
 
+import atexit
+import functools
 import os
 import re
+import shutil
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -87,6 +93,8 @@ CALL_SECONDS = 100
 LOAD_GRACE_SECONDS = 5
 LIMIT_SECONDS = 105
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+# This Painter session's copies of the listed textures (see _keep).
+_kept: Optional[Path] = None
 
 
 class SceneImportError(Exception):
@@ -469,6 +477,18 @@ def _qt() -> Any:
     )
 
 
+def _home_screen(widget: Any) -> bool:
+    """Whether *widget* is Painter's Home screen.
+
+    Painter 12 opens it as an application-modal dialog after every start and
+    leaves it open; a new project opens behind it, so it waits on nothing.
+    """
+    try:
+        return widget.objectName() == "WelcomeScreen" or widget.metaObject().className() == "Alg::WelcomeScreen"
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _modal_dialog() -> Optional[str]:
     """The title of the dialog Painter waits on (one that blocks the rest of its window), else None."""
     qt = _qt()
@@ -478,7 +498,7 @@ def _modal_dialog() -> Optional[str]:
         widget = qt.QApplication.activeModalWidget()
     except Exception:  # noqa: BLE001 - no application yet
         return None
-    if widget is None:
+    if widget is None or _home_screen(widget):
         return None
     try:
         title = printable(widget.windowTitle())
@@ -537,6 +557,41 @@ def _close_new_project(project: Any) -> None:
         pass
 
 
+def _remove_on_quit(folder: Path) -> None:
+    """Remove *folder* when Painter quits.
+
+    Painter ends without running Python's atexit handlers (checked on Painter
+    12.2); Qt's aboutToQuit comes after Painter has asked to save the project.
+    """
+    remove = functools.partial(shutil.rmtree, str(folder), True)
+    atexit.register(remove)
+    qt = _qt()
+    try:
+        qt.QCoreApplication.instance().aboutToQuit.connect(remove)
+    except Exception:  # noqa: BLE001 - outside Painter, no Qt application
+        pass
+
+
+def _keep(textures: Dict[str, Path]) -> Dict[str, Path]:
+    """Copies of *textures* that stay until Painter quits.
+
+    Painter may read an imported image only after the import has returned (on
+    Painter 12.2, at the next tool call or when the project is saved), and the
+    caller deletes its download folder once the import returns. A project
+    whose images are gone cannot be saved, so Painter is given copies.
+    """
+    global _kept
+    if _kept is None or not _kept.is_dir():
+        _kept = Path(tempfile.mkdtemp(prefix="meshy-dcc-painter-textures-"))
+        _remove_on_quit(_kept)
+    folder = Path(tempfile.mkdtemp(dir=str(_kept)))
+    copies = {}
+    for role, path in textures.items():
+        copies[role] = folder / f"{role}{path.suffix.lower()}"
+        shutil.copyfile(str(path), str(copies[role]))
+    return copies
+
+
 def _texture_layers(
     texture_sets: Sequence[Any],
     textures: Dict[str, Path],
@@ -579,6 +634,8 @@ def _texture_layers(
             raise TimeoutError(f"the import ran out of time after {len(layers)} of the texture set stacks")
 
     try:
+        in_time()
+        usable = _keep(usable)
         sources = {}
         for role, path in usable.items():
             in_time()
