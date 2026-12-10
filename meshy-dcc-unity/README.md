@@ -84,8 +84,8 @@ For local development, run `meshy-dcc-unity-standalone --bridge-port 13852 --wat
 5. Create GameObjects or change transforms through typed operations backed by Unity Undo, verify
    the hierarchy, then explicitly call `save_scene`.
    `import_model` imports an FBX or OBJ into the active scene: with a standard scene import
-   request it first copies the model, its `.mtl` or `.fbm` files and the listed textures into a
-   new `Assets/Imports/<name>/` folder, wires PNG base color, normal and metallic/roughness maps
+   request it first copies the model, its `.mtl`, the images it names, its `.fbm` files and the
+   listed textures (local images only) into a new `Assets/Imports/<name>/` folder, wires PNG base color, normal and metallic/roughness maps
    into one Standard or URP Lit material, numbers the object when its name is taken, and returns
    `imported_nodes` and `warnings`. The adapter declares it to Meshy DCC Core as its scene import
    tool (`fbx`, `obj`, with animation). `meshy-unity`'s `instantiate_model` is kept for one

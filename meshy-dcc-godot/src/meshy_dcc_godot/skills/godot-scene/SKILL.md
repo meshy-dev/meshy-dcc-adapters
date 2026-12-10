@@ -28,14 +28,19 @@ Scene mutations use Godot's `EditorUndoRedoManager`. Inspect the scene before ch
 
 `import_model` takes a standard scene import request: `descriptor` (with `asset_id` and absolute
 `variants[].local_path`), `material_mode`, `placement`, `target_collection`, `skip_existing` and
-`extra`. In one call it copies the `.glb` (or `.fbx`, with its `.fbm` folder and the textures in
+`extra`. In one call it copies the `.glb` with the buffers and images it refers to beside it (or
+the `.fbx` with the images it names beside it, its `.fbm` folder and the textures in
 `descriptor.extra.textures`) into a new `res://assets/imports/<name>/` folder, asks the editor to
 scan, waits until Godot has imported it (up to 90 s) and instances it once below the root of the
 open scene through undo/redo. The scene then uses the copy, so it keeps working after the
 original files are deleted. The node is named after `descriptor.extra.display_name` or
 `asset_id`, with `_2`, `_3`... added when the scene root already has a child with that name. The
 result has `success`, `imported_nodes` (the node name) and `warnings`. A scene must be open; the
-scene is not saved, and project settings are not changed.
+scene is not saved, and project settings are not changed. Only local images and `.bin` buffers
+are copied: nothing on a network share, no link that leads out of the model's folder, no link in
+the `.fbm` folder. A GLB that refers to a file outside its folder is refused
+(`external_reference`); a texture that is not copied comes back as a `missing_textures` warning,
+and a model without vertices is refused with `nothing_imported`.
 
 With `path` (a model already imported below `res://assets/meshy/` or `res://assets/imports/`)
 and an optional `name` instead, it only instances that model, as `meshy_godot__import_model` did.

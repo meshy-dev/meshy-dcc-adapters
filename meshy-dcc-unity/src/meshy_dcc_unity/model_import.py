@@ -8,20 +8,25 @@ which imports the model and instantiates it in the active scene with Undo.
 
 Unity only imports files that are inside the project, so for a standard
 request the model and the files it reads (an OBJ's ``.mtl`` and the images it
-names, an FBX's ``.fbm`` folder, the textures in ``descriptor.extra.textures``)
-are first copied into a new folder ``Assets/Imports/<name>/``. The scene then
-uses those copies, so it keeps working after the original files are deleted.
-The new GameObject is named after the asset, with a number added when a root
-object of the scene already has that name.
+names, the images an FBX names beside it and its ``.fbm`` folder, the textures
+in ``descriptor.extra.textures``) are first copied into a new folder
+``Assets/Imports/<name>/``. The scene then uses those copies, so it keeps
+working after the original files are deleted. Only local images and ``.mtl``
+files are copied, never a file on a network share or behind a link that leaves
+the model's folder (see :mod:`meshy_dcc_unity._model_files`); a file the model
+names that is not copied comes back as a ``missing_textures`` warning. The new
+GameObject is named after the asset, with a number added when a root object of
+the scene already has that name.
 """
 
 from __future__ import annotations
 
 import hashlib
-import re
+import logging
+import os
 import shutil
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
 
 from meshy_dcc_core.asset_import import (
@@ -37,6 +42,19 @@ from meshy_dcc_core.bridge import BridgeConnectionError, BridgeRpcError, BridgeT
 from meshy_dcc_core.skill import skill_error, skill_success
 
 from meshy_dcc_unity import bridge
+from meshy_dcc_unity._model_files import (
+    TEXTURE_SUFFIXES,
+    CopyPlan,
+    fbx_companions,
+    file_name,
+    listed_textures,
+    missing_warnings,
+    network_path,
+    reference,
+    remote,
+)
+
+_log = logging.getLogger(__name__)
 
 STANDARD_KEYS = (
     "descriptor",
@@ -54,8 +72,12 @@ WIRED_ROLES = ("base_color", "normal", "metallic", "roughness")
 _MAX_NAME = 64
 _MAX_OBJECT_NAME = 120
 _READY_WAIT_SECONDS = 10.0
-# Characters Windows or Unity cannot use in a file or folder name.
-_UNSAFE = re.compile(r'[\x00-\x1f<>:"/\\|?*]+')
+# What the Editor says when the model has no vertices to instantiate.
+EMPTY_GEOMETRY = "Imported asset contains no geometry"
+# The JSON-RPC error the Editor sends instead of an answer too large to send; the command ran.
+_RESPONSE_TOO_LARGE = -32003
+_MTL = frozenset((".mtl",))
+_MAX_MTL_BYTES = 16 * 1024 * 1024
 _OBJ_MAPS = (
     "map_ka",
     "map_kd",
@@ -131,11 +153,10 @@ def _pick_variant(variants: List[AssetFileVariant]) -> Optional[AssetFileVariant
     return next((variant for variant in variants if _importable(variant)), None)
 
 
-def _unapplied(arguments: Dict[str, Any]) -> List[ImportWarning]:
-    material_mode = arguments.get("material_mode")
+def _unapplied(arguments: Dict[str, Any], material_mode: str) -> List[ImportWarning]:
     hints = {
         f"material_mode {material_mode}": (
-            material_mode not in (None, MaterialMode.AS_AUTHORED),
+            material_mode != MaterialMode.AS_AUTHORED,
             "Unity keeps the materials the model file defines and applies no listed textures",
         ),
         "placement": (
@@ -159,16 +180,8 @@ def _unapplied(arguments: Dict[str, Any]) -> List[ImportWarning]:
 
 
 def safe_name(text: str, fallback: str = "model") -> str:
-    """A file or folder name Unity and every OS accept, keeping Unicode letters."""
-    name = _UNSAFE.sub("_", text).strip(" .~")
-    name = name[:_MAX_NAME].strip(" .~")
-    return name or fallback
-
-
-def _file_name(text: str, fallback: str) -> str:
-    """A file name Unity and every OS accept, with its extension and full length kept."""
-    name = _UNSAFE.sub("_", text).strip(" .~")
-    return name or fallback
+    """A folder name Unity and every OS accept, keeping Unicode letters."""
+    return file_name(file_name(text, fallback)[:_MAX_NAME], fallback)
 
 
 def _object_name(text: str) -> str:
@@ -180,110 +193,75 @@ def _asset_path(relative: Path) -> str:
     return "/".join(relative.parts)
 
 
-def _contained(folder: Path, target: Path) -> Optional[Path]:
-    """*target* relative to *folder*, or None when it is outside."""
-    try:
-        return target.resolve().relative_to(folder.resolve())
-    except (OSError, ValueError):
-        return None
-
-
-def _map_file(library: Path, tokens: List[str]) -> Optional[Path]:
-    """The image a .mtl map statement names: the rest of the line after its options.
+def _map_file(library: Path, tokens: List[str], plan: CopyPlan) -> bool:
+    """Plan the image a .mtl map statement names: the rest of the line after its options.
 
     Options such as ``-bm 1`` or ``-o 0 0 0`` come first and a file name may
-    contain spaces, so the longest tail that is an existing file wins.
+    contain spaces, so the longest tail that is a file wins.
     """
     for start in range(len(tokens)):
-        candidate = library.parent / " ".join(tokens[start:])
-        if candidate.is_file():
-            return candidate
-    return None
+        written = reference(" ".join(tokens[start:]))
+        if written is not None and plan.add(library.parent / written, TEXTURE_SUFFIXES):
+            return True
+    return False
 
 
-def _obj_companions(model: Path) -> List[Path]:
-    """The .mtl files an OBJ names and the images those materials name, inside the OBJ's folder."""
+def _obj_companions(model: Path, plan: CopyPlan) -> List[str]:
+    """Plan the .mtl files an OBJ names and the images they name; the names left out."""
     folder = model.parent
-    found: List[Path] = []
+    missing: List[str] = []
     libraries: List[Path] = []
     with model.open("rb") as handle:
         for raw in handle:
-            if not raw.lstrip().lower().startswith(b"mtllib"):
+            words = raw.split(None, 1)
+            if len(words) < 2 or words[0].lower() != b"mtllib":
                 continue
-            text = raw.decode("utf-8", "replace").strip()[len("mtllib") :].strip()
-            whole = folder / text
-            names = [text] if whole.is_file() else text.split()
-            libraries.extend(folder / name for name in names)
+            text = words[1].decode("utf-8", "replace").strip()
+            whole = reference(text)
+            if whole is not None and plan.add(folder / whole, _MTL):
+                libraries.append(folder / whole)
+                continue
+            for name in text.split():
+                written = reference(name)
+                if written is not None and plan.add(folder / written, _MTL):
+                    libraries.append(folder / written)
+                else:
+                    missing.append(name)
     for library in libraries:
-        if _contained(folder, library) is None or not library.is_file():
-            continue
-        found.append(library)
-        for raw in library.read_text(encoding="utf-8", errors="replace").splitlines():
-            parts = raw.strip().split()
+        with library.open("rb") as handle:
+            content = handle.read(_MAX_MTL_BYTES).decode("utf-8", "replace")
+        for line in content.splitlines():
+            parts = line.strip().split()
             if len(parts) < 2 or parts[0].lower() not in _OBJ_MAPS:
                 continue
-            image = _map_file(library, parts[1:])
-            if image is not None and _contained(folder, image) is not None:
-                found.append(image)
-    return found
+            if not _map_file(library, parts[1:], plan):
+                missing.append(parts[-1])
+    return list(dict.fromkeys(missing))
 
 
-def _companions(model: Path, copy_stem: str) -> List[Tuple[Path, Path]]:
-    """(source, path inside the copy folder) for the files the importer reads next to the model."""
-    folder = model.parent
-    found: Dict[Path, Path] = {}
-    suffix = model.suffix.lower()
-    if suffix == ".obj":
-        for source in _obj_companions(model):
-            relative = _contained(folder, source)
-            if relative is not None:
-                found[source.resolve()] = relative
-    if suffix == ".fbx":
-        # The FBX importer looks for embedded media in <model name>.fbm beside the model.
-        fbm = folder / f"{model.stem}.fbm"
-        if fbm.is_dir():
-            for source in fbm.rglob("*"):
-                relative = _contained(fbm, source)
-                if source.is_file() and relative is not None:
-                    found[source.resolve()] = Path(f"{copy_stem}.fbm") / relative
-    return sorted(found.items(), key=lambda item: str(item[1]))
+def _model_file(variant: AssetFileVariant) -> Path:
+    """The local model file a variant names; refuses anything else.
 
-
-def _texture_files(
-    textures: Any, model: Path, copy_name: str, companions: List[Tuple[Path, Path]]
-) -> Dict[str, Tuple[Path, Path]]:
-    """role -> (source, path in the copy folder) for the textures the request lists.
-
-    A texture the model already brings along keeps that copy. Another file
-    whose name is taken gets the role added to its name, so no copy replaces
-    a file the model reads or another texture.
+    A link is followed only to check where it leads: the files beside the model
+    are looked for next to the path given.
     """
-    picked: Dict[str, Tuple[Path, Path]] = {}
-    by_source: Dict[Path, Path] = dict(companions)
-    taken = {copy_name.lower()} | {str(relative).lower() for relative in by_source.values()}
-    if not isinstance(textures, dict):
-        return picked
-    for role, value in textures.items():
-        if not isinstance(value, str) or not value:
-            continue
-        source = Path(value)
-        if not source.is_absolute() or not source.is_file():
-            continue
-        resolved = source.resolve()
-        if resolved in by_source:
-            picked[str(role)] = (source, by_source[resolved])
-            continue
-        relative = _contained(model.parent, source) or Path(source.name)
-        relative = Path(*[_file_name(part, "texture") for part in relative.parts])
-        number, candidate = 1, relative
-        while str(candidate).lower() in taken:
-            tag = f"{role}" if number == 1 else f"{role}_{number}"
-            candidate = relative.with_name(f"{relative.stem}_{tag}{relative.suffix}")
-            number += 1
-        taken.add(str(candidate).lower())
-        by_source[resolved] = candidate
-        picked[str(role)] = (source, candidate)
-    return picked
+    text = variant.local_path
+    given = Path(text)
+    if "\x00" in text or not given.is_absolute():
+        raise _ImportError("file_not_found", f"The model file does not exist: {given.name}")
+    # Before any file system access: opening a network path authenticates to the remote host.
+    if remote(given):
+        raise _ImportError("file_not_found", f"{given.name} is on a network share; copy it first")
+    if not given.is_file():
+        raise _ImportError("file_not_found", f"The model file does not exist: {given.name}")
+    real = Path(os.path.realpath(given))
+    if network_path(str(real)):
+        raise _ImportError("file_not_found", f"{given.name} is on a network share; copy it first")
+    if real.suffix.lower() != given.suffix.lower():
+        raise _ImportError(
+            "unsupported_format", f"{given.name} leads to {real.name}, not an fbx or obj model"
+        )
+    return given
 
 
 def _import_root(workspace: str) -> Path:
@@ -310,7 +288,8 @@ def _import_root(workspace: str) -> Path:
 def _new_folder(base: Path, name: str) -> Path:
     number, target = 1, base / name
     while True:
-        if not Path(f"{target}.meta").exists():
+        # A dangling link still holds the name.
+        if not os.path.lexists(f"{target}.meta"):
             try:
                 target.mkdir()
                 return target
@@ -321,11 +300,16 @@ def _new_folder(base: Path, name: str) -> Path:
 
 
 def _remove_folder(folder: Path) -> None:
+    """Remove a copy folder Unity did not use; say so in the log when it cannot be removed."""
     shutil.rmtree(folder, ignore_errors=True)
+    if os.path.lexists(folder):
+        _log.warning("Could not remove %s from the project", folder)
     try:
         Path(f"{folder}.meta").unlink()
-    except OSError:
+    except FileNotFoundError:
         pass
+    except OSError as exc:
+        _log.warning("Could not remove %s.meta from the project: %s", folder, exc)
 
 
 def _file_record(path: Path) -> Tuple[int, str]:
@@ -339,7 +323,7 @@ def _file_record(path: Path) -> Tuple[int, str]:
 
 
 def _material_request(
-    textures: Dict[str, Tuple[Path, Path]],
+    textures: Dict[str, PurePosixPath],
     folder: Path,
     folder_asset: str,
     model_format: str,
@@ -358,9 +342,9 @@ def _material_request(
             )
         ]
     usable = {
-        role: entry
-        for role, entry in textures.items()
-        if role in WIRED_ROLES and entry[1].suffix.lower() == ".png"
+        role: relative
+        for role, relative in textures.items()
+        if role in WIRED_ROLES and relative.suffix.lower() == ".png"
     }
     if ("metallic" in usable) != ("roughness" in usable):
         usable.pop("metallic", None)
@@ -384,7 +368,7 @@ def _material_request(
             )
         )
     mapping: Dict[str, Any] = {"set": 0}
-    for role, (_source, relative) in usable.items():
+    for role, relative in usable.items():
         size, sha256 = _file_record(folder / relative)
         mapping[role] = {
             "key": f"texture_0_{role}",
@@ -396,6 +380,8 @@ def _material_request(
 
 
 def _wait_until_dispatching() -> bool:
+    """Wait until Unity's main thread dispatches (it does not while a new project opens, during a
+    domain reload or under a modal dialog); False when it still does not after a few seconds."""
     deadline = time.monotonic() + _READY_WAIT_SECONDS
     while not bridge.is_host_dispatch_ready():
         if time.monotonic() >= deadline:
@@ -418,7 +404,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         desc.validate()
     except (AssetImportValidationError, AttributeError, KeyError, TypeError, ValueError) as exc:
         return _failed(f"Invalid AssetDescriptor: {exc}", "invalid_descriptor")
-    extra = arguments.get("extra") or {}
+    extra = {} if arguments.get("extra") is None else arguments["extra"]
     if not isinstance(extra, dict):
         return _failed("extra must be an object", "invalid_arguments")
     material_mode = arguments.get("material_mode") or MaterialMode.AS_AUTHORED
@@ -426,12 +412,21 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     if variant is None:
         formats = sorted({variant.format for variant in desc.variants})
         return _failed(f"Unity imports fbx, obj, not {', '.join(formats)}", "unsupported_format")
-    model = Path(variant.local_path)
-    if not model.is_absolute() or not model.is_file():
-        return _failed(f"The model file does not exist: {model.name}", "file_not_found")
+    try:
+        model = _model_file(variant)
+    except _ImportError as exc:
+        return _failed(str(exc), exc.code)
     model_format = FORMATS[model.suffix.lower()]
 
-    warnings = _unapplied(arguments)
+    warnings = _unapplied(arguments, material_mode)
+    # A new project or a domain reload keeps the main thread busy for a few seconds after
+    # the Editor connects; every call is refused until it dispatches.
+    if not _wait_until_dispatching():
+        return _failed(
+            "Unity is not connected or its main thread is not dispatching; nothing was imported",
+            "host_unavailable",
+            warnings,
+        )
     try:
         session = bridge.call_host("meshy.session")
     except (BridgeConnectionError, BridgeTimeoutError, BridgeRpcError) as exc:
@@ -444,7 +439,25 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             warnings,
         )
 
-    label = str((desc.extra or {}).get("display_name") or desc.asset_id or model.stem)
+    descriptor_extra = desc.extra if isinstance(desc.extra, dict) else {}
+    label = (
+        str(descriptor_extra.get("display_name") or "").strip()
+        or str(desc.asset_id or "").strip()
+        or model.stem
+    )
+    copy_stem = safe_name(model.stem)
+    copy_name = f"{copy_stem}{model.suffix.lower()}"
+    plan = CopyPlan(model.parent, [copy_name], {f"{model.stem}.fbm": f"{copy_stem}.fbm"})
+    try:
+        skipped: List[str] = []
+        if model_format == "obj":
+            missing = _obj_companions(model, plan)
+        else:
+            missing, skipped = fbx_companions(model, plan)
+        textures, refused = listed_textures(descriptor_extra.get("textures"), plan)
+    except OSError as exc:
+        return _failed(f"Could not read {model.name}: {exc}", "copy_failed", warnings)
+
     try:
         root = _import_root(str(session.get("workspace") or ""))
         folder = _new_folder(root, safe_name(label))
@@ -455,19 +468,12 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     project = root.parent.parent
     folder_asset = _asset_path(folder.relative_to(project))
 
-    copy_stem = safe_name(model.stem)
-    copy_name = f"{copy_stem}{model.suffix.lower()}"
+    copied = plan.entries()
     try:
-        companions = _companions(model, copy_stem)
-        textures = _texture_files((desc.extra or {}).get("textures"), model, copy_name, companions)
-        copied: List[Path] = []
-        for source, relative in companions + list(textures.values()):
+        for source, relative in copied:
             destination = folder / relative
-            if destination.exists():
-                continue
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, destination)
-            copied.append(relative)
         shutil.copyfile(model, folder / copy_name)
         material_textures, material_warnings = _material_request(
             textures, folder, folder_asset, model_format, material_mode
@@ -477,28 +483,44 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         return _failed(
             f"Could not copy {model.name} into the project: {exc}", "copy_failed", warnings
         )
+    warnings.extend(missing_warnings(model.name, missing, refused, skipped))
     warnings.extend(material_warnings)
 
     parameters: Dict[str, Any] = {
         "path": f"{folder_asset}/{copy_name}",
         "name": _object_name(label),
-        "companion_paths": [f"{folder_asset}/{_asset_path(path)}" for path in copied],
+        "companion_paths": [f"{folder_asset}/{relative}" for _source, relative in copied],
         "material_fallback": True,
     }
     if material_textures is not None:
         parameters["material_root"] = folder_asset
         parameters["material_textures"] = material_textures
+    # A modal dialog may have opened while the files were copied.
     if not _wait_until_dispatching():
         _remove_folder(folder)
         return _failed(
-            "Unity's main thread is not responding; nothing was imported",
+            "Unity is not connected or its main thread is not dispatching; nothing was imported",
             "host_unavailable",
             warnings,
         )
     try:
         result = bridge.call_host("meshy.model.instantiate", parameters)
     except BridgeRpcError as exc:
+        if exc.code == _RESPONSE_TOO_LARGE:
+            # The Editor imported and instantiated the model, then could not send the answer.
+            return _failed(
+                f"Unity imported {model.name} but its answer was too large to send; "
+                "inspect the scene before trying again",
+                "outcome_unknown",
+                warnings,
+                folder=folder_asset,
+            )
+        # Every other refusal comes before the model is added to the scene.
         _remove_folder(folder)
+        if _reason(exc).startswith(EMPTY_GEOMETRY):
+            return _failed(
+                f"{model.name} has no geometry; nothing was imported", "nothing_imported", warnings
+            )
         return _failed(
             f"Unity could not import {model.name}: {_reason(exc)}", "import_failed", warnings
         )

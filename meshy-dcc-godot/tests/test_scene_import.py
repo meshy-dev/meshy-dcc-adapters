@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 import shutil
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import yaml
 from jsonschema import Draft202012Validator
-from meshy_dcc_core.bridge import BridgeRpcError, BridgeTimeoutError
+from meshy_dcc_core.bridge import BridgeConnectionError, BridgeRpcError, BridgeTimeoutError
 
 from meshy_dcc_godot import _scene_import_capability as capability
 from meshy_dcc_godot import model_import
@@ -145,9 +148,47 @@ def _schema(folder: Path, name: str):
     return next(tool for tool in tools if tool["name"] == name)
 
 
-def _glb(download: Path, name: str = "Stone_Golem.glb") -> Path:
+def _glb(download: Path, name: str = "Stone_Golem.glb", **document) -> Path:
+    """A GLB file: a JSON chunk (the *document* sections given) and a small binary chunk."""
+    content = {"asset": {"version": "2.0"}, "buffers": [{"byteLength": 4}], **document}
+    data = json.dumps(content).encode("utf-8")
+    data += b" " * (-len(data) % 4)
+    chunks = struct.pack("<II", len(data), 0x4E4F534A) + data
+    chunks += struct.pack("<II", 4, 0x004E4942) + b"\x00\x00\x00\x00"
     path = download / name
-    path.write_bytes(b"glTF-binary")
+    path.write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + len(chunks)) + chunks)
+    return path
+
+
+def _fbx(path: Path, names=(), embedded=()) -> Path:
+    """A binary FBX 7.4 with one Video object per image name; *embedded* ones carry Content."""
+
+    def text(value):
+        data = value.encode("utf-8")
+        return b"S" + struct.pack("<I", len(data)) + data
+
+    def raw(data):
+        return b"R" + struct.pack("<I", len(data)) + data
+
+    def node(start, name, props=(), children=()):
+        packed = b"".join(props)
+        body = start + 13 + len(name) + len(packed)
+        inner = b""
+        for child in children:
+            inner += child(body + len(inner))
+        if children:
+            inner += b"\x00" * 13
+        end = body + len(inner)
+        return struct.pack("<IIIB", end, len(props), len(packed), len(name)) + name + packed + inner
+
+    videos = []
+    for name in [*names, *embedded]:
+        kids = [lambda at, n=name: node(at, b"RelativeFilename", [text(n)])]
+        if name in embedded:
+            kids.append(lambda at: node(at, b"Content", [raw(b"png-inside")]))
+        videos.append(lambda at, k=kids: node(at, b"Video", [text("Video::tex")], k))
+    head = b"Kaydara FBX Binary  \x00\x1a\x00" + struct.pack("<I", 7400)
+    path.write_bytes(head + node(len(head), b"Objects", (), videos) + b"\x00" * 13 + b"footer")
     return path
 
 
@@ -377,14 +418,12 @@ def test_an_import_still_running_at_the_deadline_keeps_the_copy(
 
 
 def test_a_refused_instance_leaves_no_copy(godot, project, download):
-    godot.fail_import = BridgeRpcError(
-        -32000, "Imported model scene contains no MeshInstance3D nodes"
-    )
+    godot.fail_import = BridgeRpcError(-32000, "Imported GLB root is not a Node3D")
 
     result = _tool(SCENE)(**_request(_glb(download)))
 
     assert result["error"] == "import_failed"
-    assert "no MeshInstance3D" in result["context"]["error_message"]
+    assert "not a Node3D" in result["context"]["error_message"]
     assert list((project / "assets" / "imports").iterdir()) == []
 
 
@@ -441,6 +480,476 @@ def test_mixing_the_older_path_with_a_descriptor_is_refused(godot, download):
 )
 def test_folder_names_are_safe(text, expected):
     assert model_import.safe_name(text) == expected
+
+
+# ── what may be copied ───────────────────────────────────────────────────────
+
+
+def _codes(result):
+    return [warning["code"] for warning in result["context"]["warnings"]]
+
+
+def _copied(project: Path, name: str = "Stone Golem"):
+    folder = project / "assets" / "imports" / name
+    return sorted(
+        path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()
+    )
+
+
+def _fbx_request(download: Path, textures=None, **fbx):
+    model = _fbx(download / "Stone_Golem.fbx", **fbx)
+    request = _request(model, "fbx")
+    if textures is not None:
+        request["descriptor"]["extra"]["textures"] = textures
+    return request
+
+
+def test_a_texture_link_that_leaves_the_download_folder_is_not_copied(
+    godot, project, download, tmp_path
+):
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "id_rsa.png").write_bytes(b"private")
+    (download / "texture_0.png").symlink_to(private / "id_rsa.png")
+
+    result = _tool(SCENE)(**_fbx_request(download, {"base_color": str(download / "texture_0.png")}))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbx"]
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "missing_textures"
+    assert "base_color" in warning["message"]
+
+
+@pytest.mark.parametrize("name", ["tool.gd", "native.gdextension", "scene.tscn", "notes.txt"])
+def test_a_listed_file_that_is_not_an_image_is_not_copied(godot, project, download, name):
+    other = download.parent / "other"
+    other.mkdir()
+    (other / name).write_bytes(b"@tool\nextends Node\n")
+
+    result = _tool(SCENE)(**_fbx_request(download, {"emission": str(other / name)}))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbx"]
+    assert _codes(result) == ["missing_textures"]
+
+
+def test_an_fbm_folder_that_is_a_link_is_not_followed(godot, project, download, tmp_path):
+    outside = tmp_path / "home_ssh"
+    outside.mkdir()
+    (outside / "key.png").write_bytes(b"private")
+    (download / "Stone_Golem.fbm").symlink_to(outside, target_is_directory=True)
+
+    result = _tool(SCENE)(**_fbx_request(download))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbx"]
+
+
+def test_links_in_the_fbm_folder_are_not_followed(godot, project, download, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "outside.png").write_bytes(b"private")
+    fbm = download / "Stone_Golem.fbm"
+    fbm.mkdir()
+    (fbm / "real.png").write_bytes(b"png")
+    (fbm / "leak.png").symlink_to(outside / "outside.png")
+
+    result = _tool(SCENE)(**_fbx_request(download))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbm/real.png", "Stone_Golem.fbx"]
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "missing_textures"
+    assert "Stone_Golem.fbm/leak.png" in warning["message"]
+
+
+@pytest.fixture
+def no_network(monkeypatch):
+    """Fail the test when anything asks the file system about a path on a network share."""
+    touched = []
+
+    def guard(original):
+        def checked(path, *args, **kwargs):
+            text = os.fspath(path)
+            if isinstance(text, str) and ("server" in text or "evil" in text):
+                touched.append(text)
+                raise AssertionError(f"opened {text}")
+            return original(path, *args, **kwargs)
+
+        return checked
+
+    monkeypatch.setattr(os, "stat", guard(os.stat))
+    monkeypatch.setattr(os.path, "realpath", guard(os.path.realpath))
+    return touched
+
+
+@pytest.mark.parametrize(
+    "location", ["//server/share/a.png", "\\\\server\\share\\a.png", "//?/UNC/server/share/a.png"]
+)
+def test_a_texture_on_a_network_share_is_never_opened(
+    godot, project, download, no_network, location
+):
+    result = _tool(SCENE)(**_fbx_request(download, {"emission": location}))
+
+    assert result["success"] is True, result
+    assert no_network == []
+    assert "emission" in result["context"]["warnings"][-1]["message"]
+
+
+@pytest.mark.parametrize("target", ["model.fbx", "passwd"])
+def test_a_model_link_to_another_kind_of_file_is_refused(godot, project, download, target):
+    real = download / target
+    real.write_bytes(b"data")
+    alias = download / "alias.glb"
+    alias.symlink_to(real)
+
+    result = _tool(SCENE)(**_request(alias))
+
+    assert result["error"] == "unsupported_format"
+    assert not (project / "assets").exists()
+
+
+def test_a_texture_role_never_becomes_part_of_a_path(godot, project, download):
+    for role in ("base_color", "../../addons/x"):
+        folder = download.parent / f"elsewhere_{len(role)}"
+        folder.mkdir()
+        (folder / "texture.png").write_bytes(role.encode())
+    textures = {
+        "base_color": str(download.parent / "elsewhere_10" / "texture.png"),
+        "../../addons/x": str(download.parent / "elsewhere_14" / "texture.png"),
+    }
+
+    result = _tool(SCENE)(**_fbx_request(download, textures))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbx", "texture.png", "texture_addons_x.png"]
+    assert not (project / "addons").exists()
+
+
+# ── what a GLB refers to ─────────────────────────────────────────────────────
+
+
+def test_a_glb_brings_the_buffers_and_images_it_refers_to(godot, project, download):
+    (download / "tex").mkdir()
+    (download / "tex" / "wood grain.png").write_bytes(b"png-wood")
+    (download / "Stone_Golem.bin").write_bytes(b"\x00" * 8)
+    glb = _glb(
+        download,
+        buffers=[{"byteLength": 4}, {"uri": "Stone_Golem.bin", "byteLength": 8}],
+        images=[{"uri": "tex/wood%20grain.png"}, {"uri": "data:image/png;base64,AAAA"}],
+    )
+
+    result = _tool(SCENE)(**_request(glb))
+    shutil.rmtree(download)
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.bin", "Stone_Golem.glb", "tex/wood grain.png"]
+    assert result["context"]["warnings"] == []
+    assert result["context"]["extra"]["copied_files"] == 3
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "../outside.png",
+        "tex/../../outside.png",
+        "%2e%2e/outside.png",
+        "/etc/outside.png",
+        "//server/share/a.png",
+        "\\\\server\\share\\a.png",
+        "file:///etc/outside.png",
+        "C:/Users/outside.png",
+        "https://example.com/a.png",
+    ],
+)
+def test_a_glb_that_refers_outside_its_folder_is_refused(godot, project, download, uri):
+    glb = _glb(download, images=[{"uri": uri}])
+
+    result = _tool(SCENE)(**_request(glb))
+
+    assert result["success"] is False
+    assert result["error"] == "external_reference"
+    assert [method for method, _params in godot.calls] == ["meshy.session"]
+    assert not (project / "assets").exists()
+
+
+def test_a_glb_image_that_is_not_beside_it_is_reported(godot, project, download):
+    (download / "evil.gd").write_text("@tool\nextends Node\n", encoding="utf-8")
+    glb = _glb(download, images=[{"uri": "gone.png"}, {"uri": "evil.gd"}])
+
+    result = _tool(SCENE)(**_request(glb))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.glb"]
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "missing_textures"
+    assert "gone.png" in warning["message"]
+    assert "evil.gd" in warning["message"]
+
+
+@pytest.mark.parametrize("uri", ["gone.bin", "evil.gd"])
+def test_a_glb_whose_buffer_cannot_be_copied_is_refused(godot, project, download, uri):
+    (download / "evil.gd").write_text("@tool\nextends Node\n", encoding="utf-8")
+    glb = _glb(download, buffers=[{"uri": uri, "byteLength": 4}])
+
+    result = _tool(SCENE)(**_request(glb))
+
+    assert result["error"] == "file_not_found"
+    assert not (project / "assets").exists()
+
+
+def test_a_file_that_is_not_a_glb_is_refused(godot, project, download):
+    glb = download / "Stone_Golem.glb"
+    glb.write_bytes(b"not a glTF file")
+
+    result = _tool(SCENE)(**_request(glb))
+
+    assert result["error"] == "unsupported_format"
+    assert not (project / "assets").exists()
+
+
+def test_a_glb_too_deeply_nested_to_read_is_refused(godot, project, download):
+    glb = _glb(download)
+    data = b"[" * 200_000 + b"]" * 200_000
+    chunks = struct.pack("<II", len(data), 0x4E4F534A) + data
+    glb.write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + len(chunks)) + chunks)
+
+    result = _tool(SCENE)(**_request(glb))
+
+    assert result["error"] == "unsupported_format"
+    assert not (project / "assets").exists()
+
+
+def test_a_file_the_glb_refers_to_keeps_its_name(godot, project, download):
+    (download / "~mesh.bin").write_bytes(b"\x00" * 4)
+    (download / "aux.png").write_bytes(b"png")
+    glb = _glb(
+        download,
+        buffers=[{"uri": "~mesh.bin", "byteLength": 4}],
+        images=[{"uri": "aux.png"}],
+    )
+
+    result = _tool(SCENE)(**_request(glb))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.glb", "aux.png", "~mesh.bin"]
+
+
+def test_files_beside_a_linked_model_are_found_next_to_the_link(godot, project, download, tmp_path):
+    store = tmp_path / "store"
+    store.mkdir()
+    real = _glb(store, "ab12.glb", images=[{"uri": "chair_wood.png"}])
+    (download / "chair_wood.png").write_bytes(b"png-wood")
+    (download / "chair.glb").symlink_to(real)
+
+    result = _tool(SCENE)(**_request(download / "chair.glb"))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["chair.glb", "chair_wood.png"]
+
+
+# ── what an FBX names beside it ──────────────────────────────────────────────
+
+
+def test_an_fbx_brings_the_images_it_names_beside_it(godot, project, download):
+    (download / "maps").mkdir()
+    (download / "maps" / "wood.png").write_bytes(b"png-wood")
+    (download / "bark.png").write_bytes(b"png-bark")
+
+    result = _tool(SCENE)(
+        **_fbx_request(download, names=["maps/wood.png", "C:\\Users\\artist\\bark.png"])
+    )
+    shutil.rmtree(download)
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbx", "bark.png", "maps/wood.png"]
+    assert result["context"]["warnings"] == []
+
+
+def test_images_an_fbx_names_but_lacks_are_reported(godot, project, download):
+    result = _tool(SCENE)(
+        **_fbx_request(download, names=["gone.png", "Take.tak"], embedded=["inside.png"])
+    )
+
+    assert result["success"] is True, result
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "missing_textures"
+    assert "gone.png" in warning["message"]
+    assert "inside.png" not in warning["message"]
+
+
+# ── empty geometry, a lost response ──────────────────────────────────────────
+
+
+def test_a_model_without_vertices_is_nothing_imported_and_leaves_no_copy(godot, project, download):
+    godot.fail_import = BridgeRpcError(-32000, "Imported model scene contains no mesh geometry")
+
+    result = _tool(SCENE)(**_request(_glb(download)))
+
+    assert result["success"] is False
+    assert result["error"] == "nothing_imported"
+    assert list((project / "assets" / "imports").iterdir()) == []
+
+
+def test_the_editor_refuses_a_model_without_vertices_before_adding_it():
+    script = (
+        Path(__file__).parents[1]
+        / "src/meshy_dcc_godot/godot_addon/addons/meshy_dcc_godot/meshy_dcc.gd"
+    ).read_text(encoding="utf-8")
+    check = script.index("if not _has_geometry(instance):")
+    assert check < script.index("undo.commit_action()")
+    assert model_import.EMPTY_GEOMETRY in script[check : check + 200]
+
+
+def test_a_response_too_large_after_the_instance_keeps_the_copy(godot, project, download):
+    godot.fail_import = BridgeRpcError(
+        -32005,
+        "Godot bridge response exceeds the message byte limit.",
+        {"direction": "response", "outcome": "unknown"},
+    )
+
+    result = _tool(SCENE)(**_request(_glb(download)))
+
+    assert result["error"] == "outcome_unknown"
+    assert result["context"]["folder"] == "res://assets/imports/Stone Golem"
+    assert (project / "assets/imports/Stone Golem/Stone_Golem.glb").is_file()
+
+
+def test_a_request_too_large_to_send_leaves_no_copy(godot, project, download):
+    godot.fail_import = BridgeRpcError(
+        -32005,
+        "Godot bridge request exceeds the negotiated message byte limit.",
+        {"direction": "request", "outcome": "not_dispatched"},
+    )
+
+    result = _tool(SCENE)(**_request(_glb(download)))
+
+    assert result["error"] == "import_failed"
+    assert list((project / "assets" / "imports").iterdir()) == []
+
+
+def test_an_instance_request_that_was_never_sent_leaves_no_copy(godot, project, download):
+    godot.fail_import = BridgeConnectionError(
+        "No DCC plugin is connected.", outcome="not_dispatched"
+    )
+
+    result = _tool(SCENE)(**_request(_glb(download)))
+
+    assert result["error"] == "host_unavailable"
+    assert list((project / "assets" / "imports").iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Godot did not attach the imported model to the active scene",
+        "Imported GLB scene contains no readable MeshInstance3D nodes",
+    ],
+)
+def test_an_error_after_the_node_was_added_keeps_the_copy(godot, project, download, message):
+    godot.fail_import = BridgeRpcError(-32000, message)
+
+    result = _tool(SCENE)(**_request(_glb(download)))
+
+    assert result["error"] == "outcome_unknown"
+    assert (project / "assets/imports/Stone Golem/Stone_Golem.glb").is_file()
+
+
+def test_the_errors_after_adding_the_node_are_the_ones_the_editor_sends_after_adding_it():
+    script = (
+        Path(__file__).parents[1]
+        / "src/meshy_dcc_godot/godot_addon/addons/meshy_dcc_godot/meshy_dcc.gd"
+    ).read_text(encoding="utf-8")
+    start = script.index("func import_model(")
+    added = script.index("undo.commit_action()", start)
+    end = script.index("\nfunc ", added)
+    for message in model_import.AFTER_ADDING:
+        assert added < script.index(message, start) < end
+    assert script.index(model_import.EMPTY_GEOMETRY, start) < added
+
+
+# ── the ready deadline ──────────────────────────────────────────────────────
+
+
+def test_nothing_new_is_asked_after_the_deadline(godot, monkeypatch, project, download):
+    monkeypatch.setattr(model_import, "READY_TIMEOUT_SECONDS", 0)
+
+    result = _tool(SCENE)(**_request(_glb(download)))
+
+    assert result["error"] == "import_timeout"
+    assert "was not asked to import it" in result["context"]["error_message"]
+    assert [method for method, _params in godot.calls] == ["meshy.session"]
+    assert (project / "assets/imports/Stone Golem/Stone_Golem.glb").is_file()
+
+
+def test_an_unanswered_wait_is_a_timeout_and_keeps_the_copy(godot, project, download):
+    original = godot.call_host
+
+    def slow(method, params=None):
+        if method == "meshy.prepare_asset":
+            raise BridgeTimeoutError("no answer in 60 s")
+        return original(method, params)
+
+    model_import.bridge.call_host = slow
+    try:
+        result = _tool(SCENE)(**_request(_glb(download)))
+    finally:
+        model_import.bridge.call_host = original
+
+    assert result["error"] == "import_timeout"
+    assert (project / "assets/imports/Stone Golem/Stone_Golem.glb").is_file()
+
+
+# ── small edges ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("extra", [[], "", False, 0])
+def test_extra_that_is_not_an_object_is_refused(godot, download, extra):
+    result = _tool(SCENE)(**_request(_glb(download), extra=extra))
+
+    assert result["error"] == "invalid_arguments"
+    assert godot.calls == []
+
+
+def test_an_older_argument_given_empty_is_still_refused(godot, download):
+    result = _tool(SCENE)(name="", **_request(_glb(download)))
+
+    assert result["error"] == "invalid_arguments"
+
+
+def test_a_blank_display_name_falls_back_to_the_asset_id(godot, download):
+    request = _request(_glb(download))
+    request["descriptor"]["extra"]["display_name"] = "   "
+
+    result = _tool(SCENE)(**request)
+
+    assert result["context"]["imported_nodes"] == ["Stone Golem"]
+
+
+def test_an_empty_material_mode_is_the_default(godot, download):
+    result = _tool(SCENE)(**_request(_glb(download), material_mode=""))
+
+    assert result["success"] is True
+    assert result["context"]["warnings"] == []
+
+
+def test_a_name_windows_keeps_for_a_device_is_not_used(godot, download):
+    request = _request(_glb(download))
+    request["descriptor"]["extra"]["display_name"] = "aux"
+
+    result = _tool(SCENE)(**request)
+
+    assert result["context"]["extra"]["asset_path"].startswith("res://assets/imports/aux_/")
+
+
+def test_the_model_can_be_read_back_by_its_import_path():
+    validator = Draft202012Validator(_schema(LEGACY, "inspect_model")["input_schema"])
+
+    assert validator.is_valid({"path": "res://assets/imports/Stone Golem/Stone_Golem.glb"})
+    assert validator.is_valid({"path": "res://assets/imports/Fbx Golem/golem.FBX"})
+    assert validator.is_valid({"path": "res://assets/meshy/hero.glb"})
+    assert not validator.is_valid({"path": "res://scenes/main.tscn"})
 
 
 # ── the older path and tool ─────────────────────────────────────────────────

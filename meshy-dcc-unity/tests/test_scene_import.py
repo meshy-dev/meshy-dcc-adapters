@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import os
 import shutil
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import yaml
 from jsonschema import Draft202012Validator
-from meshy_dcc_core.bridge import BridgeRpcError, BridgeTimeoutError
+from meshy_dcc_core.bridge import BridgeConnectionError, BridgeRpcError, BridgeTimeoutError
 
 from meshy_dcc_unity import _scene_import_capability as capability
 from meshy_dcc_unity import model_import
@@ -37,9 +39,20 @@ class FakeUnity:
         self.fail = None
         self.result_name = None
         self.delivery = None
+        # How many more readiness checks find the main thread not dispatching yet.
+        self.blocked_checks = 0
+
+    def is_host_dispatch_ready(self):
+        if self.blocked_checks > 0:
+            self.blocked_checks -= 1
+            return False
+        return True
 
     def call_host(self, method, params=None):
         params = dict(params or {})
+        if self.blocked_checks > 0:
+            # bridge.call_host refuses before sending while the main thread does not dispatch.
+            raise BridgeConnectionError("not dispatching", outcome="not_dispatched")
         self.calls.append((method, params))
         if method == "meshy.session":
             return dict(self.session)
@@ -97,7 +110,8 @@ def project(tmp_path):
 def unity(monkeypatch, project):
     fake = FakeUnity(project)
     monkeypatch.setattr(model_import.bridge, "call_host", fake.call_host)
-    monkeypatch.setattr(model_import.bridge, "is_host_dispatch_ready", lambda: True)
+    monkeypatch.setattr(model_import.bridge, "is_host_dispatch_ready", fake.is_host_dispatch_ready)
+    monkeypatch.setattr(model_import.time, "sleep", lambda _seconds: None)
     return fake
 
 
@@ -136,9 +150,40 @@ def _schema(folder: Path, name: str):
     return next(tool for tool in tools if tool["name"] == name)
 
 
+def _fbx(path: Path, names=(), embedded=()) -> Path:
+    """A binary FBX 7.4 with one Video object per image name; *embedded* ones carry Content."""
+
+    def text(value):
+        data = value.encode("utf-8")
+        return b"S" + struct.pack("<I", len(data)) + data
+
+    def raw(data):
+        return b"R" + struct.pack("<I", len(data)) + data
+
+    def node(start, name, props=(), children=()):
+        packed = b"".join(props)
+        body = start + 13 + len(name) + len(packed)
+        inner = b""
+        for child in children:
+            inner += child(body + len(inner))
+        if children:
+            inner += b"\x00" * 13
+        end = body + len(inner)
+        return struct.pack("<IIIB", end, len(props), len(packed), len(name)) + name + packed + inner
+
+    videos = []
+    for name in [*names, *embedded]:
+        kids = [lambda at, n=name: node(at, b"RelativeFilename", [text(n)])]
+        if name in embedded:
+            kids.append(lambda at: node(at, b"Content", [raw(b"png-inside")]))
+        videos.append(lambda at, k=kids: node(at, b"Video", [text("Video::tex")], k))
+    head = b"Kaydara FBX Binary  \x00\x1a\x00" + struct.pack("<I", 7400)
+    path.write_bytes(head + node(len(head), b"Objects", (), videos) + b"\x00" * 13 + b"footer")
+    return path
+
+
 def _fbx_with_textures(download: Path):
-    fbx = download / "Stone_Golem.fbx"
-    fbx.write_bytes(b"fbx-binary")
+    fbx = _fbx(download / "Stone_Golem.fbx")
     textures = {}
     for role, name in (
         ("base_color", "texture_0.png"),
@@ -349,10 +394,11 @@ def test_a_texture_never_replaces_the_file_the_model_reads(unity, project, downl
     (download / "Stone_Golem.fbm").mkdir()
     (download / "Stone_Golem.fbm" / "texture_0.png").write_bytes(b"png-embedded")
     fbx, textures = _fbx_with_textures(download)
+    _fbx(fbx, names=["texture_0.png"])
     other = download.parent / "other"
     other.mkdir()
-    (other / "Stone_Golem.fbx").write_bytes(b"not-the-model")
-    textures["emission"] = str(other / "Stone_Golem.fbx")
+    (other / "texture_0.png").write_bytes(b"png-other")
+    textures["emission"] = str(other / "texture_0.png")
     request = _request(fbx)
     request["descriptor"]["extra"]["textures"] = textures
 
@@ -360,8 +406,9 @@ def test_a_texture_never_replaces_the_file_the_model_reads(unity, project, downl
 
     assert result["success"] is True, result
     folder = project / "Assets/Imports/Stone Golem"
-    assert (folder / "Stone_Golem.fbx").read_bytes() == b"fbx-binary"
-    assert (folder / "Stone_Golem_emission.fbx").read_bytes() == b"not-the-model"
+    assert (folder / "Stone_Golem.fbx").read_bytes() == fbx.read_bytes()
+    assert (folder / "texture_0.png").read_bytes() == b"png-base_color"
+    assert (folder / "texture_0_emission.png").read_bytes() == b"png-other"
     assert (folder / "Stone_Golem.fbm" / "texture_0.png").read_bytes() == b"png-embedded"
 
 
@@ -393,13 +440,13 @@ def test_an_empty_result_is_a_failure(unity, project, download):
 
 def test_a_refused_import_leaves_no_copy(unity, project, download):
     fbx, _textures = _fbx_with_textures(download)
-    unity.fail = BridgeRpcError(-32000, "Imported asset contains no meshes.")
+    unity.fail = BridgeRpcError(-32000, "Unity could not load a model from Assets/x.fbx")
 
     result = _tool(SCENE, "import_model")(**_request(fbx))
 
     assert result["success"] is False
     assert result["error"] == "import_failed"
-    assert "no meshes" in result["context"]["error_message"]
+    assert "could not load" in result["context"]["error_message"]
     assert list((project / "Assets" / "Imports").iterdir()) == []
 
 
@@ -545,6 +592,414 @@ def test_the_editor_keeps_the_new_name_and_its_own_materials():
     assert "catch (Exception error)" in keep
     assert "sharedMaterials = original[i]" in keep
     assert "AssetDatabase.DeleteAsset(plan.Output)" in keep
+
+
+# ── what may be copied ───────────────────────────────────────────────────────
+
+
+def _codes(result):
+    return [warning["code"] for warning in result["context"]["warnings"]]
+
+
+def _copied(project: Path, name: str = "Stone Golem"):
+    folder = project / "Assets" / "Imports" / name
+    return sorted(
+        path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()
+    )
+
+
+def test_a_texture_link_that_leaves_the_download_folder_is_not_copied(
+    unity, project, download, tmp_path
+):
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "id_rsa.png").write_bytes(b"private")
+    fbx, textures = _fbx_with_textures(download)
+    (download / "texture_0.png").unlink()
+    (download / "texture_0.png").symlink_to(private / "id_rsa.png")
+    request = _request(fbx)
+    request["descriptor"]["extra"]["textures"] = textures
+
+    result = _tool(SCENE, "import_model")(**request)
+
+    assert result["success"] is True, result
+    assert "texture_0.png" not in _copied(project)
+    assert "id_rsa.png" not in _copied(project)
+    assert "missing_textures" in _codes(result)
+    assert "base_color" in result["context"]["warnings"][-1]["message"]
+
+
+@pytest.mark.parametrize("name", ["Evil.cs", "Plugin.dll", "Code.asmdef", "notes.txt"])
+def test_a_listed_file_that_is_not_an_image_is_not_copied(unity, project, download, name):
+    fbx, textures = _fbx_with_textures(download)
+    other = download.parent / "other"
+    other.mkdir()
+    (other / name).write_bytes(b"code")
+    textures["emission"] = str(other / name)
+    request = _request(fbx)
+    request["descriptor"]["extra"]["textures"] = textures
+
+    result = _tool(SCENE, "import_model")(**request)
+
+    assert result["success"] is True, result
+    assert not any(path.endswith(Path(name).suffix) for path in _copied(project))
+    assert not any(
+        path.endswith(Path(name).suffix) for path in unity.calls[-1][1]["companion_paths"]
+    )
+    (warning,) = [w for w in result["context"]["warnings"] if w["code"] == "missing_textures"]
+    assert "emission" in warning["message"]
+
+
+def test_an_fbm_folder_that_is_a_link_is_not_followed(unity, project, download, tmp_path):
+    outside = tmp_path / "home_ssh"
+    outside.mkdir()
+    (outside / "key.png").write_bytes(b"private")
+    fbx = _fbx(download / "Stone_Golem.fbx")
+    (download / "Stone_Golem.fbm").symlink_to(outside, target_is_directory=True)
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbx"]
+
+
+def test_links_in_the_fbm_folder_are_not_followed(unity, project, download, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "outside.png").write_bytes(b"private")
+    fbm = download / "Stone_Golem.fbm"
+    fbm.mkdir()
+    (fbm / "real.png").write_bytes(b"png")
+    (fbm / "leak.png").symlink_to(outside / "outside.png")
+    (fbm / "leak_dir").symlink_to(outside, target_is_directory=True)
+    fbx = _fbx(download / "Stone_Golem.fbx")
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbm/real.png", "Stone_Golem.fbx"]
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "missing_textures"
+    assert "Stone_Golem.fbm/leak.png" in warning["message"]
+
+
+@pytest.fixture
+def no_network(monkeypatch):
+    """Fail the test when anything asks the file system about a path on a network share."""
+    touched = []
+
+    def guard(original):
+        def checked(path, *args, **kwargs):
+            text = os.fspath(path)
+            if isinstance(text, str) and ("server" in text or "evil" in text):
+                touched.append(text)
+                raise AssertionError(f"opened {text}")
+            return original(path, *args, **kwargs)
+
+        return checked
+
+    monkeypatch.setattr(os, "stat", guard(os.stat))
+    monkeypatch.setattr(os.path, "realpath", guard(os.path.realpath))
+    return touched
+
+
+@pytest.mark.parametrize(
+    "location", ["//server/share/a.png", "\\\\server\\share\\a.png", "//?/UNC/server/share/a.png"]
+)
+def test_a_texture_on_a_network_share_is_never_opened(
+    unity, project, download, no_network, location
+):
+    fbx, textures = _fbx_with_textures(download)
+    textures["emission"] = location
+    request = _request(fbx)
+    request["descriptor"]["extra"]["textures"] = textures
+
+    result = _tool(SCENE, "import_model")(**request)
+
+    assert result["success"] is True, result
+    assert no_network == []
+    assert "emission" in result["context"]["warnings"][-1]["message"]
+
+
+def test_obj_names_on_a_network_share_are_never_opened(unity, project, download, no_network):
+    (download / "golem.mtl").write_text(
+        "newmtl m\nmap_Kd \\\\evil\\share\\a.png\nmap_Ks //evil/share/b.png\n", encoding="utf-8"
+    )
+    obj = download / "golem.obj"
+    obj.write_text(
+        "mtllib //server/share/a.mtl\nmtllib golem.mtl\nv 0 0 0\nf 1 1 1\n", encoding="utf-8"
+    )
+
+    result = _tool(SCENE, "import_model")(**_request(obj, "obj"))
+
+    assert result["success"] is True, result
+    assert no_network == []
+    assert _copied(project) == ["golem.mtl", "golem.obj"]
+
+
+def test_obj_brings_only_material_libraries_and_images(unity, project, download):
+    (download / "evil.cs").write_text("class Evil {}", encoding="utf-8")
+    (download / "payload.dll").write_bytes(b"MZ")
+    (download / "diffuse.png").write_bytes(b"png")
+    (download / "golem.mtl").write_text(
+        "newmtl m\nmap_Kd diffuse.png\nmap_Ks payload.dll\n", encoding="utf-8"
+    )
+    obj = download / "golem.obj"
+    obj.write_text("mtllib golem.mtl evil.cs\nv 0 0 0\nf 1 1 1\n", encoding="utf-8")
+
+    result = _tool(SCENE, "import_model")(**_request(obj, "obj"))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["diffuse.png", "golem.mtl", "golem.obj"]
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "missing_textures"
+    assert "payload.dll" in warning["message"]
+
+
+def test_obj_maps_written_with_backslashes_are_found(unity, project, download):
+    (download / "maps").mkdir()
+    (download / "maps" / "diffuse.png").write_bytes(b"png")
+    (download / "golem.mtl").write_text("newmtl m\nmap_Kd maps\\diffuse.png\n", encoding="utf-8")
+    obj = download / "golem.obj"
+    obj.write_text("mtllib golem.mtl\nv 0 0 0\nf 1 1 1\n", encoding="utf-8")
+
+    result = _tool(SCENE, "import_model")(**_request(obj, "obj"))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["golem.mtl", "golem.obj", "maps/diffuse.png"]
+
+
+@pytest.mark.parametrize("target", ["model.obj", "passwd"])
+def test_a_model_link_to_another_kind_of_file_is_refused(unity, project, download, target):
+    real = download / target
+    real.write_text("v 0 0 0\n", encoding="utf-8")
+    alias = download / "alias.fbx"
+    alias.symlink_to(real)
+
+    result = _tool(SCENE, "import_model")(**_request(alias))
+
+    assert result["error"] == "unsupported_format"
+    assert not (project / "Assets" / "Imports").exists()
+
+
+def test_a_texture_role_never_becomes_part_of_a_path(unity, project, download):
+    fbx, textures = _fbx_with_textures(download)
+    other = download.parent / "other"
+    other.mkdir()
+    (other / "texture_0.png").write_bytes(b"png-other")
+    textures["../../Editor/x"] = str(other / "texture_0.png")
+    request = _request(fbx)
+    request["descriptor"]["extra"]["textures"] = textures
+
+    result = _tool(SCENE, "import_model")(**request)
+
+    assert result["success"] is True, result
+    copied = _copied(project)
+    assert "texture_0_Editor_x.png" in [Path(path).name for path in copied]
+    assert all("/" not in path for path in copied)
+    assert not (project / "Assets" / "Editor").exists()
+
+
+# ── what an FBX names beside it ──────────────────────────────────────────────
+
+
+def test_an_fbx_brings_the_images_it_names_beside_it(unity, project, download):
+    (download / "maps").mkdir()
+    (download / "maps" / "wood.png").write_bytes(b"png-wood")
+    (download / "bark.png").write_bytes(b"png-bark")
+    fbx = _fbx(
+        download / "Stone_Golem.fbx",
+        names=["maps/wood.png", "C:\\Users\\artist\\textures\\bark.png"],
+    )
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+    shutil.rmtree(download)
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbx", "bark.png", "maps/wood.png"]
+    assert sorted(unity.calls[-1][1]["companion_paths"]) == [
+        "Assets/Imports/Stone Golem/bark.png",
+        "Assets/Imports/Stone Golem/maps/wood.png",
+    ]
+    assert result["context"]["warnings"] == []
+
+
+def test_images_an_fbx_names_but_lacks_are_reported(unity, project, download):
+    fbx = _fbx(
+        download / "Stone_Golem.fbx", names=["gone.png", "E2E|Take.tak"], embedded=["inside.png"]
+    )
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["success"] is True, result
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "missing_textures"
+    assert "gone.png" in warning["message"]
+    assert "inside.png" not in warning["message"]
+    assert "Take" not in warning["message"]
+
+
+# ── empty geometry, a busy main thread, a lost response ──────────────────────
+
+
+def test_a_model_without_vertices_is_nothing_imported_and_leaves_no_copy(unity, project, download):
+    fbx, _textures = _fbx_with_textures(download)
+    unity.fail = BridgeRpcError(-32000, "Imported asset contains no geometry.")
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["success"] is False
+    assert result["error"] == "nothing_imported"
+    assert list((project / "Assets" / "Imports").iterdir()) == []
+
+
+def test_the_editor_refuses_a_model_without_vertices_before_instantiating():
+    handoff = (
+        Path(__file__).parents[1] / "src/meshy_dcc_unity/unity_package/Editor/MeshyDccHandoff.cs"
+    ).read_text(encoding="utf-8")
+    check = handoff.index("meshes.Length == 0 || (instantiate && vertices == 0)")
+    assert check < handoff.index("PrefabUtility.InstantiatePrefab(model")
+    assert model_import.EMPTY_GEOMETRY in handoff[check : check + 200]
+
+
+def test_the_import_waits_for_the_main_thread_before_asking_for_the_session(
+    unity, project, download
+):
+    fbx, _textures = _fbx_with_textures(download)
+    unity.blocked_checks = 3
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["success"] is True, result
+    assert [method for method, _params in unity.calls] == [
+        "meshy.session",
+        "meshy.model.instantiate",
+    ]
+
+
+def test_a_main_thread_that_never_dispatches_is_refused_before_copying(
+    unity, project, download, monkeypatch
+):
+    fbx, _textures = _fbx_with_textures(download)
+    unity.blocked_checks = 10**9
+    monkeypatch.setattr(model_import, "_READY_WAIT_SECONDS", 0)
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["error"] == "host_unavailable"
+    assert unity.calls == []
+    assert not (project / "Assets" / "Imports").exists()
+
+
+def test_a_response_too_large_after_the_import_keeps_the_copy(unity, project, download):
+    fbx, _textures = _fbx_with_textures(download)
+    unity.fail = BridgeRpcError(
+        -32003, "Unity response exceeds 900 KiB; request a smaller bounded result."
+    )
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["success"] is False
+    assert result["error"] == "outcome_unknown"
+    assert result["context"]["folder"] == "Assets/Imports/Stone Golem"
+    assert (project / "Assets/Imports/Stone Golem/Stone_Golem.fbx").is_file()
+
+
+def test_files_beside_a_linked_model_are_found_next_to_the_link(unity, project, download, tmp_path):
+    store = tmp_path / "store"
+    store.mkdir()
+    real = _fbx(store / "ab12.fbx", names=["chair_wood.png"])
+    (download / "chair.fbm").mkdir()
+    (download / "chair.fbm" / "embedded.png").write_bytes(b"png")
+    (download / "chair_wood.png").write_bytes(b"png-wood")
+    (download / "chair.fbx").symlink_to(real)
+
+    result = _tool(SCENE, "import_model")(**_request(download / "chair.fbx"))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["chair.fbm/embedded.png", "chair.fbx", "chair_wood.png"]
+    assert (project / "Assets/Imports/Stone Golem/chair.fbx").read_bytes() == real.read_bytes()
+
+
+def test_a_file_the_model_names_keeps_its_name(unity, project, download):
+    (download / "aux.png").write_bytes(b"png")
+    (download / "~bark.png").write_bytes(b"png")
+    fbx = _fbx(download / "Stone_Golem.fbx", names=["aux.png", "~bark.png"])
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbx", "aux.png", "~bark.png"]
+
+
+def test_a_link_in_the_fbm_folder_the_fbx_names_is_copied_under_a_shortened_name(
+    unity, project, download
+):
+    stem = "Golem_" + "x" * 70
+    (download / "real_tex.png").write_bytes(b"png")
+    (download / f"{stem}.fbm").mkdir()
+    (download / f"{stem}.fbm" / "tex.png").symlink_to(download / "real_tex.png")
+    fbx = _fbx(download / f"{stem}.fbx", names=["tex.png"])
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["success"] is True, result
+    copy_stem = model_import.safe_name(stem)
+    assert f"{copy_stem}.fbm/tex.png" in _copied(project)
+    assert result["context"]["warnings"] == []
+
+
+# ── small edges ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("extra", [[], "", False, 0])
+def test_extra_that_is_not_an_object_is_refused(unity, download, extra):
+    fbx, _textures = _fbx_with_textures(download)
+
+    result = _tool(SCENE, "import_model")(**_request(fbx, extra=extra))
+
+    assert result["error"] == "invalid_arguments"
+    assert unity.calls == []
+
+
+def test_a_blank_display_name_falls_back_to_the_asset_id(unity, download):
+    fbx, _textures = _fbx_with_textures(download)
+    request = _request(fbx)
+    request["descriptor"]["extra"]["display_name"] = "   "
+
+    result = _tool(SCENE, "import_model")(**request)
+
+    assert result["context"]["imported_nodes"] == ["Stone Golem"]
+
+
+def test_an_empty_material_mode_is_the_default(unity, download):
+    fbx, _textures = _fbx_with_textures(download)
+
+    result = _tool(SCENE, "import_model")(**_request(fbx, material_mode=""))
+
+    assert result["success"] is True
+    assert result["context"]["warnings"] == []
+
+
+def test_a_name_windows_keeps_for_a_device_is_not_used(unity, project, download):
+    fbx, _textures = _fbx_with_textures(download)
+    request = _request(fbx)
+    request["descriptor"]["extra"]["display_name"] = "CON"
+
+    result = _tool(SCENE, "import_model")(**request)
+
+    assert result["context"]["extra"]["folder"] == "Assets/Imports/CON_"
+
+
+def test_a_dangling_meta_link_takes_the_folder_name(unity, project, download, tmp_path):
+    fbx, _textures = _fbx_with_textures(download)
+    imports = project / "Assets" / "Imports"
+    imports.mkdir()
+    (imports / "Stone Golem.meta").symlink_to(tmp_path / "nowhere.meta")
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["context"]["extra"]["folder"] == "Assets/Imports/Stone Golem_2"
 
 
 # ── the older path and tool ─────────────────────────────────────────────────

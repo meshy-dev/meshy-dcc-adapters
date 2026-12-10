@@ -48,12 +48,12 @@ tools:
     timeout_hint_secs: 120
     source_file: scripts/import_model.py
   - name: inspect_model
-    description: Read back a model node in the active scene (node_path, relative to the scene root) or an imported GLB (path) - meshes, surface, vertex and triangle counts, PBR materials, texture bindings, bounds and transforms. Read-only.
+    description: Read back a model node in the active scene (node_path, relative to the scene root) or an imported GLB or FBX (path, below res://assets/meshy/ or res://assets/imports/) - meshes, surface, vertex and triangle counts, PBR materials, texture bindings, bounds and transforms. Read-only.
     input_schema:
       type: object
       properties:
         node_path: {type: string, maxLength: 500}
-        path: {type: string, pattern: "^res://assets/meshy/.+\\.[gG][lL][bB]$", maxLength: 500}
+        path: {type: string, pattern: "^res://assets/(meshy|imports)/.+\\.([gG][lL][bB]|[fF][bB][xX])$", maxLength: 500}
       additionalProperties: false
     output_schema: {type: object}
     read_only: true

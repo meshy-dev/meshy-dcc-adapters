@@ -39,9 +39,12 @@ material, as `meshy_unity__instantiate_model` did.
 It also takes a standard scene import request instead of `path`: `descriptor` (with `asset_id`
 and absolute `variants[].local_path`), `material_mode`, `placement`, `target_collection`,
 `skip_existing` and `extra`. The `.fbx` or `.obj` variant and the files it reads (an OBJ's `.mtl`
-and its images, an FBX's `.fbm` folder, the textures in `descriptor.extra.textures`) are copied
-into a new `Assets/Imports/<name>/` folder first, so the scene keeps working after the originals
-are deleted. With `material_mode: as_authored`, PNG `base_color`, `normal` and a
+and its images, the images an FBX names beside it and its `.fbm` folder, the textures in
+`descriptor.extra.textures`) are copied into a new `Assets/Imports/<name>/` folder first, so the
+scene keeps working after the originals are deleted. Only local image and `.mtl` files are
+copied: nothing on a network share, no link that leads out of the model's folder, no link in the
+`.fbm` folder. A file the model names that is not copied comes back as a `missing_textures`
+warning. A model without vertices is refused with `nothing_imported`. With `material_mode: as_authored`, PNG `base_color`, `normal` and a
 `metallic`/`roughness` pair become one material; textures Unity cannot wire leave the model's own
 materials and come back as warnings. The object is named after `descriptor.extra.display_name` or
 `asset_id`, with `_2`, `_3`... added when a root object already has the name. The result has

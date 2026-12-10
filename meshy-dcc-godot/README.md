@@ -39,7 +39,8 @@ exits when no scene or script is unsaved and refuses otherwise, unless the
 request carries `discard_unsaved`.
 
 `godot-scene`'s `import_model` imports a model file into the open scene in one
-call: it copies the GLB (or an FBX with its textures) into a new
+call: it copies the GLB with the buffers and images it refers to (or an FBX
+with its textures; local images only) into a new
 `res://assets/imports/<name>/` folder, scans, waits for Godot's import and
 instances it through undo/redo, numbering the node when its name is taken. It
 takes the standard scene import request (`descriptor`, `material_mode`,

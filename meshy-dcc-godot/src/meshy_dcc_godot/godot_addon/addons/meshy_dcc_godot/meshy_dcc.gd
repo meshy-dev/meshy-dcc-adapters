@@ -142,6 +142,10 @@ func import_model(params: Dictionary) -> Dictionary:
 	if _mesh_instance_count(instance) < 1:
 		instance.free()
 		return _error("Imported model scene contains no MeshInstance3D nodes")
+	# Refused before the node is added, so the scene is left as it was.
+	if not _has_geometry(instance):
+		instance.free()
+		return _error("Imported model scene contains no mesh geometry")
 	if scene_root.get_node_or_null(NodePath(requested_name)) != null:
 		if params.get("unique_name", false) != true:
 			instance.free()
@@ -227,6 +231,25 @@ func _mesh_instance_count(root: Node) -> int:
 	for child in root.get_children():
 		count += _mesh_instance_count(child)
 	return count
+
+
+# Whether a mesh below root has a surface with at least one vertex.
+func _has_geometry(root: Node) -> bool:
+	if root is MeshInstance3D and (root as MeshInstance3D).mesh != null:
+		var mesh := (root as MeshInstance3D).mesh
+		for index in range(mesh.get_surface_count()):
+			if mesh is ArrayMesh:
+				if (mesh as ArrayMesh).surface_get_array_len(index) > 0:
+					return true
+			else:
+				var arrays := mesh.surface_get_arrays(index)
+				if arrays.size() > Mesh.ARRAY_VERTEX and arrays[Mesh.ARRAY_VERTEX] is PackedVector3Array \
+						and not (arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).is_empty():
+					return true
+	for child in root.get_children():
+		if _has_geometry(child):
+			return true
+	return false
 
 
 func _set_scene_owner(node: Node, owner: Node) -> void:

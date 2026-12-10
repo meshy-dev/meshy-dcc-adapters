@@ -703,9 +703,11 @@ namespace MeshyDcc.Unity
                 throw new InvalidOperationException("material_root is valid only with an explicit material_textures mapping.");
             var all = AssetDatabase.LoadAllAssetsAtPath(relative);
             var meshes = all.OfType<Mesh>().ToArray();
-            if (meshes.Length == 0) throw new InvalidOperationException("Imported asset contains no meshes.");
+            var vertices = meshes.Sum(m => m.vertexCount);
+            // An import is refused before anything is instantiated, so the scene is left as it was.
+            if (meshes.Length == 0 || (instantiate && vertices == 0)) throw new InvalidOperationException("Imported asset contains no geometry.");
             var result = new JObject { ["path"] = relative, ["guid"] = AssetDatabase.AssetPathToGUID(relative),
-                ["meshes"] = meshes.Length, ["vertices"] = meshes.Sum(m => m.vertexCount),
+                ["meshes"] = meshes.Length, ["vertices"] = vertices,
                 ["materials"] = new JArray(all.OfType<Material>().Select(m => m.name)),
                 ["animations"] = new JArray(all.OfType<AnimationClip>().Where(c => !c.name.StartsWith("__preview__")).Select(c => c.name)),
                 ["dependencies"] = new JArray(AssetDatabase.GetDependencies(relative)) };

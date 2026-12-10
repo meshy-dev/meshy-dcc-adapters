@@ -6,22 +6,32 @@ with an optional ``name``, or a standard scene import request (``descriptor``
 with file variants, ``material_mode``, ``extra`` ...).
 
 Godot only imports files inside the project, so for a standard request one
-call does every step: copy the model (an FBX with its textures and ``.fbm``
-folder) into a new folder ``res://assets/imports/<name>/``, ask the editor to
-scan, wait until Godot has imported it, and instance it once below the root of
-the open scene through undo/redo. The scene then uses the copy, so it keeps
-working after the original files are deleted. The node is named after the
-asset, with a number added when the scene root already has a child with that
-name.
+call does every step: copy the model and the files it reads (the buffers and
+images a GLB refers to; the images an FBX names beside it, its ``.fbm`` folder
+and the listed textures) into a new folder ``res://assets/imports/<name>/``,
+ask the editor to scan, wait until Godot has imported it, and instance it once
+below the root of the open scene through undo/redo. The scene then uses the
+copy, so it keeps working after the original files are deleted. Only local
+images and ``.bin`` buffers are copied, never a file on a network share or
+behind a link that leaves the model's folder (see
+:mod:`meshy_dcc_godot._model_files`); a GLB that refers outside its folder is
+refused, and a texture that is not copied comes back as a ``missing_textures``
+warning. The node is named after the asset, with a number added when the scene
+root already has a child with that name.
 """
 
 from __future__ import annotations
 
+import json
+import logging
+import os
 import re
 import shutil
+import struct
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import unquote
 
 from meshy_dcc_core.asset_import import (
     AssetDescriptor,
@@ -36,6 +46,19 @@ from meshy_dcc_core.bridge import BridgeConnectionError, BridgeRpcError, BridgeT
 from meshy_dcc_core.skill import skill_error, skill_success
 
 from meshy_dcc_godot import bridge
+from meshy_dcc_godot._model_files import (
+    TEXTURE_SUFFIXES,
+    CopyPlan,
+    fbx_companions,
+    file_name,
+    listed_textures,
+    missing_warnings,
+    network_path,
+    reference,
+    remote,
+)
+
+_log = logging.getLogger(__name__)
 
 STANDARD_KEYS = (
     "descriptor",
@@ -58,7 +81,17 @@ _MAX_NAME = 64
 _MAX_NODE_NAME = 128
 # Characters Windows or Godot cannot use in a file, folder or node name.
 _UNSAFE = re.compile(r'[\x00-\x1f<>:"/\\|?*%@.]+')
-_UNSAFE_FILE = re.compile(r'[\x00-\x1f<>:"/\\|?*]+')
+# What the editor says when the model has no mesh geometry to instance.
+EMPTY_GEOMETRY = "Imported model scene contains no"
+# What the editor says when something went wrong after the node was added to the scene.
+AFTER_ADDING = (
+    "Godot did not attach the imported model",
+    "Imported GLB scene contains no readable",
+)
+_BUFFER_SUFFIXES = frozenset((".bin",))
+_GLB_MAGIC = b"glTF"
+_GLB_JSON = 0x4E4F534A
+_MAX_GLTF_JSON_BYTES = 64 * 1024 * 1024
 
 
 def run_import_tool(**arguments: Any) -> Dict[str, Any]:
@@ -122,11 +155,12 @@ def _pick_variant(variants: List[AssetFileVariant]) -> Optional[AssetFileVariant
     return importable[0] if importable else None
 
 
-def _unapplied(arguments: Dict[str, Any], extra: Dict[str, Any]) -> List[ImportWarning]:
-    material_mode = arguments.get("material_mode")
+def _unapplied(
+    arguments: Dict[str, Any], extra: Dict[str, Any], material_mode: str
+) -> List[ImportWarning]:
     hints = {
         "material_mode": (
-            material_mode not in (None, MaterialMode.AS_AUTHORED),
+            material_mode != MaterialMode.AS_AUTHORED,
             "Godot builds the materials the file has",
         ),
         "placement": (bool(arguments.get("placement")), "the model is instanced at its own origin"),
@@ -157,12 +191,7 @@ def _unapplied(arguments: Dict[str, Any], extra: Dict[str, Any]) -> List[ImportW
 def safe_name(text: str, fallback: str = "model") -> str:
     """A folder name Godot and every OS accept, keeping Unicode letters."""
     name = _UNSAFE.sub("_", text).strip(" _")
-    return name[:_MAX_NAME].strip(" _") or fallback
-
-
-def _file_name(text: str, fallback: str) -> str:
-    name = _UNSAFE_FILE.sub("_", text).strip(" .")
-    return name or fallback
+    return file_name(name[:_MAX_NAME].strip(" _"), fallback)
 
 
 def _node_name(text: str) -> str:
@@ -171,51 +200,95 @@ def _node_name(text: str) -> str:
     return name[:_MAX_NODE_NAME].strip() or "model"
 
 
-def _contained(folder: Path, target: Path) -> Optional[Path]:
-    """*target* relative to *folder*, or None when it is outside."""
-    try:
-        return target.resolve().relative_to(folder.resolve())
-    except (OSError, ValueError):
-        return None
+def _model_file(variant: AssetFileVariant) -> Path:
+    """The local model file a variant names; refuses anything else.
 
-
-def _fbx_files(
-    model: Path, copy_stem: str, copy_name: str, textures: Any
-) -> List[Tuple[Path, Path]]:
-    """(source, path in the copy folder) for an FBX's .fbm media and the listed textures.
-
-    A listed texture whose name is already taken by another file gets its role
-    added to its name, so no copy replaces a file the model reads.
+    A link is followed only to check where it leads: the files beside the model
+    are looked for next to the path given.
     """
-    folder = model.parent
-    found: Dict[Path, Path] = {}
-    fbm = folder / f"{model.stem}.fbm"
-    if fbm.is_dir():
-        for source in fbm.rglob("*"):
-            relative = _contained(fbm, source)
-            if source.is_file() and relative is not None:
-                found[source.resolve()] = Path(f"{copy_stem}.fbm") / relative
-    if isinstance(textures, dict):
-        taken = {copy_name.lower()} | {str(relative).lower() for relative in found.values()}
-        for role, value in textures.items():
-            if not isinstance(value, str) or not value:
+    text = variant.local_path
+    given = Path(text)
+    if "\x00" in text or not given.is_absolute():
+        raise _ImportError("file_not_found", f"The model file does not exist: {given.name}")
+    # Before any file system access: opening a network path authenticates to the remote host.
+    if remote(given):
+        raise _ImportError("file_not_found", f"{given.name} is on a network share; copy it first")
+    if not given.is_file():
+        raise _ImportError("file_not_found", f"The model file does not exist: {given.name}")
+    real = Path(os.path.realpath(given))
+    if network_path(str(real)):
+        raise _ImportError("file_not_found", f"{given.name} is on a network share; copy it first")
+    if real.suffix.lower() != given.suffix.lower():
+        raise _ImportError(
+            "unsupported_format", f"{given.name} leads to {real.name}, not a glb or fbx model"
+        )
+    return given
+
+
+def _glb_document(model: Path) -> Dict[str, Any]:
+    """The JSON chunk of a GLB file."""
+    try:
+        with model.open("rb") as stream:
+            header = stream.read(20)
+            if len(header) < 20:
+                raise ValueError("too short")
+            magic, version, _length, size, kind = struct.unpack("<4sIIII", header)
+            if magic != _GLB_MAGIC or version != 2 or kind != _GLB_JSON:
+                raise ValueError("no glTF 2.0 header")
+            if size > _MAX_GLTF_JSON_BYTES:
+                raise ValueError("oversized JSON chunk")
+            chunk = stream.read(size)
+            if len(chunk) != size:
+                raise ValueError("truncated")
+            document = json.loads(chunk.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise _ImportError(
+            "unsupported_format", f"{model.name} is not a glTF 2.0 binary (GLB) file: {exc}"
+        ) from None
+    if not isinstance(document, dict):
+        raise _ImportError("unsupported_format", f"{model.name} has no glTF JSON document")
+    return document
+
+
+def _glb_companions(model: Path, plan: CopyPlan) -> List[str]:
+    """Plan the buffers and images a GLB refers to beside it; the images left out.
+
+    Godot's importer reads them relative to the copy, so a reference that could
+    lead out of the copy folder (or to a network share) refuses the whole
+    import, and a buffer that cannot be copied too: the mesh would be broken.
+    """
+    document = _glb_document(model)
+    missing: List[str] = []
+    for section, suffixes in (("buffers", _BUFFER_SUFFIXES), ("images", TEXTURE_SUFFIXES)):
+        items = document.get(section) or []
+        if not isinstance(items, list):
+            raise _ImportError("unsupported_format", f"{model.name}: {section} is not a list")
+        for item in items:
+            uri = item.get("uri") if isinstance(item, dict) else None
+            if uri is None:
                 continue
-            source = Path(value)
-            if not source.is_absolute() or not source.is_file():
+            if not isinstance(uri, str):
+                raise _ImportError(
+                    "unsupported_format", f"{model.name}: a {section} uri is not text"
+                )
+            if uri.startswith("data:"):
                 continue
-            if source.resolve() in found:
+            written = None if "\\" in uri else reference(unquote(uri))
+            if written is None:
+                raise _ImportError(
+                    "external_reference",
+                    f"{model.name} refers to {uri!r}, outside its folder; "
+                    "import a GLB that embeds its buffers and images",
+                )
+            if plan.add(model.parent / written, suffixes) is not None:
                 continue
-            # Keep the place the FBX names the texture by: beside it, or in a subfolder.
-            relative = _contained(folder, source) or Path(source.name)
-            relative = Path(*[_file_name(part, "texture") for part in relative.parts])
-            number, candidate = 1, relative
-            while str(candidate).lower() in taken:
-                tag = f"{role}" if number == 1 else f"{role}_{number}"
-                candidate = relative.with_name(f"{relative.stem}_{tag}{relative.suffix}")
-                number += 1
-            taken.add(str(candidate).lower())
-            found[source.resolve()] = candidate
-    return sorted(found.items(), key=lambda item: str(item[1]))
+            if section == "buffers":
+                raise _ImportError(
+                    "file_not_found",
+                    f"{model.name} reads {uri!r}, which is not a local .bin file beside it",
+                )
+            missing.append(written.name)
+    return list(dict.fromkeys(missing))
 
 
 def _import_root(workspace: str) -> Path:
@@ -251,6 +324,13 @@ def _new_folder(base: Path, name: str) -> Path:
             target = base / f"{name}_{number}"
 
 
+def _remove_folder(folder: Path) -> None:
+    """Remove a copy folder Godot did not use; say so in the log when it cannot be removed."""
+    shutil.rmtree(folder, ignore_errors=True)
+    if os.path.lexists(folder):
+        _log.warning("Could not remove %s from the project", folder)
+
+
 def _wait_until_imported(asset_path: str, deadline: float) -> Tuple[bool, bool]:
     """Scan the project and wait until Godot has imported *asset_path*; (ready, timed out)."""
     scans = 0
@@ -258,6 +338,9 @@ def _wait_until_imported(asset_path: str, deadline: float) -> Tuple[bool, bool]:
     idle_since: Optional[float] = None
     while True:
         now = time.monotonic()
+        # Nothing new is asked after the deadline: a scan started now could outlast the call.
+        if now >= deadline:
+            return False, True
         if not started:
             prepared = bridge.call_host("meshy.prepare_asset", {"path": asset_path})
             started = bool(prepared.get("scan_started"))
@@ -283,7 +366,7 @@ def _wait_until_imported(asset_path: str, deadline: float) -> Tuple[bool, bool]:
 
 def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     """Import the file an ImportToSceneRequest names and return an ImportToSceneResult."""
-    mixed = sorted(key for key in LEGACY_KEYS if arguments.get(key))
+    mixed = sorted(key for key in LEGACY_KEYS if arguments.get(key) is not None)
     if mixed:
         return _failed(
             f"Pass either descriptor or {' and '.join(mixed)}, not both", "invalid_arguments"
@@ -295,20 +378,22 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         desc.validate()
     except (AssetImportValidationError, AttributeError, KeyError, TypeError, ValueError) as exc:
         return _failed(f"Invalid AssetDescriptor: {exc}", "invalid_descriptor")
-    extra = arguments.get("extra") or {}
+    extra = {} if arguments.get("extra") is None else arguments["extra"]
     if not isinstance(extra, dict):
         return _failed("extra must be an object", "invalid_arguments")
+    material_mode = arguments.get("material_mode") or MaterialMode.AS_AUTHORED
     variant = _pick_variant(list(desc.variants))
     if variant is None:
         formats = sorted({variant.format for variant in desc.variants})
         return _failed(f"Godot imports glb, fbx, not {', '.join(formats)}", "unsupported_format")
-    model = Path(variant.local_path)
-    if not model.is_absolute() or not model.is_file():
-        return _failed(f"The model file does not exist: {model.name}", "file_not_found")
+    try:
+        model = _model_file(variant)
+    except _ImportError as exc:
+        return _failed(str(exc), exc.code)
     model_format = FORMATS[model.suffix.lower()]
     deadline = time.monotonic() + READY_TIMEOUT_SECONDS
 
-    warnings = _unapplied(arguments, extra)
+    warnings = _unapplied(arguments, extra, material_mode)
     try:
         session = bridge.call_host("meshy.session")
     except (BridgeConnectionError, BridgeTimeoutError, BridgeRpcError) as exc:
@@ -318,7 +403,38 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             "No scene is open in Godot; open or create a scene first", "no_open_scene", warnings
         )
 
-    label = str((desc.extra or {}).get("display_name") or desc.asset_id or model.stem)
+    descriptor_extra = desc.extra if isinstance(desc.extra, dict) else {}
+    label = (
+        str(descriptor_extra.get("display_name") or "").strip()
+        or str(desc.asset_id or "").strip()
+        or model.stem
+    )
+    copy_stem = file_name(model.stem, "model")
+    copy_name = f"{copy_stem}{model.suffix.lower()}"
+    plan = CopyPlan(model.parent, [copy_name], {f"{model.stem}.fbm": f"{copy_stem}.fbm"})
+    textures = descriptor_extra.get("textures")
+    missing: List[str] = []
+    refused: List[str] = []
+    skipped: List[str] = []
+    try:
+        if model_format == "fbx":
+            missing, skipped = fbx_companions(model, plan)
+            _listed, refused = listed_textures(textures, plan)
+        else:
+            missing = _glb_companions(model, plan)
+            if isinstance(textures, dict) and textures:
+                warnings.append(
+                    _warning(
+                        ImportWarningCode.UNSUPPORTED_FEATURE,
+                        "Godot uses the materials and textures the GLB has; "
+                        "descriptor.extra.textures was not used",
+                    )
+                )
+    except _ImportError as exc:
+        return _failed(str(exc), exc.code, warnings)
+    except OSError as exc:
+        return _failed(f"Could not read {model.name}: {exc}", "copy_failed", warnings)
+
     try:
         root = _import_root(str(session.get("workspace") or ""))
         folder = _new_folder(root, safe_name(label))
@@ -327,41 +443,47 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     except OSError as exc:
         return _failed(f"Could not create the import folder: {exc}", "copy_failed", warnings)
     project = root.parent.parent
-    copy_stem = _file_name(model.stem, "model")
-    copy_name = f"{copy_stem}{model.suffix.lower()}"
     asset_path = "res://" + (folder.relative_to(project) / copy_name).as_posix()
 
-    textures = (desc.extra or {}).get("textures")
+    companions = plan.entries()
     try:
-        companions: List[Tuple[Path, Path]] = []
-        if model_format == "fbx":
-            companions = _fbx_files(model, copy_stem, copy_name, textures)
-        elif isinstance(textures, dict) and textures:
-            warnings.append(
-                _warning(
-                    ImportWarningCode.UNSUPPORTED_FEATURE,
-                    "Godot uses the materials and textures embedded in the GLB; "
-                    "descriptor.extra.textures was not used",
-                )
-            )
         for source, relative in companions:
             destination = folder / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, destination)
         shutil.copyfile(model, folder / copy_name)
     except OSError as exc:
-        shutil.rmtree(folder, ignore_errors=True)
+        _remove_folder(folder)
         return _failed(
             f"Could not copy {model.name} into the project: {exc}", "copy_failed", warnings
         )
+    warnings.extend(missing_warnings(model.name, missing, refused, skipped))
 
     folder_path = "res://" + folder.relative_to(project).as_posix()
+    if time.monotonic() >= deadline:
+        return _failed(
+            f"Copying {model.name} took longer than {int(READY_TIMEOUT_SECONDS)} s, so Godot "
+            f"was not asked to import it; nothing was added to the scene. "
+            f"The copy is in {folder_path}",
+            "import_timeout",
+            warnings,
+            folder=folder_path,
+        )
     try:
         ready, timed_out = _wait_until_imported(asset_path, deadline)
     except BridgeRpcError as exc:
-        shutil.rmtree(folder, ignore_errors=True)
+        _remove_folder(folder)
         return _failed(f"Godot refused the copied file: {_reason(exc)}", "import_failed", warnings)
-    except (BridgeConnectionError, BridgeTimeoutError) as exc:
+    except BridgeTimeoutError as exc:
+        # The copy stays, as below: Godot may still be importing it.
+        return _failed(
+            f"Godot did not answer while importing {model.name} ({exc}); "
+            f"nothing was added to the scene. The copy is in {folder_path}",
+            "import_timeout",
+            warnings,
+            folder=folder_path,
+        )
+    except BridgeConnectionError as exc:
         return _failed(
             f"Godot stopped answering while importing {model.name} ({exc}); "
             "nothing was added to the scene",
@@ -380,7 +502,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             folder=folder_path,
         )
     if not ready:
-        shutil.rmtree(folder, ignore_errors=True)
+        _remove_folder(folder)
         return _failed(
             f"Godot scanned the project but did not import {model.name} as a scene",
             "import_failed",
@@ -393,12 +515,35 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             {"path": asset_path, "name": _node_name(label), "unique_name": True},
         )
     except BridgeRpcError as exc:
-        # The editor refuses before it adds anything to the scene, so the copy is not needed.
-        shutil.rmtree(folder, ignore_errors=True)
+        data = exc.data if isinstance(exc.data, dict) else {}
+        if (
+            data.get("outcome") == "unknown"
+            or data.get("direction") == "response"
+            or _reason(exc).startswith(AFTER_ADDING)
+        ):
+            # The node was added, then the answer was too large to send or the readback failed.
+            return _failed(
+                f"Godot instanced {model.name} but could not report it ({_reason(exc)}); "
+                "read the scene before trying again",
+                "outcome_unknown",
+                warnings,
+                folder=folder_path,
+            )
+        # Every other refusal comes before anything is added to the scene.
+        _remove_folder(folder)
+        if _reason(exc).startswith(EMPTY_GEOMETRY):
+            return _failed(
+                f"{model.name} has no mesh geometry; nothing was imported",
+                "nothing_imported",
+                warnings,
+            )
         return _failed(
             f"Godot could not instance {model.name}: {_reason(exc)}", "import_failed", warnings
         )
     except (BridgeConnectionError, BridgeTimeoutError) as exc:
+        if getattr(exc, "outcome", "unknown") == "not_dispatched":
+            _remove_folder(folder)
+            return _failed(f"Godot did not receive the import: {exc}", "host_unavailable", warnings)
         return _failed(
             f"Godot did not answer the instancing of {model.name} ({exc}); "
             "read the scene before trying again",
