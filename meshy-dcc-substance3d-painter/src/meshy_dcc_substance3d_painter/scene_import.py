@@ -282,7 +282,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         if settings["template"] is not None:
             create_kwargs["template_file_path"] = str(settings["template"])
         project.create(str(model), **create_kwargs)
-    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+    except Exception as exc:  # noqa: BLE001 - Painter raises its own ProjectError, not a RuntimeError
         return failed(f"Painter could not create a project from {model.name}: {exc}", "import_failed", warnings)
     if not project.is_open():
         return failed(
@@ -381,7 +381,7 @@ def _open_project(project: Any, policy: str, label: str, warnings: List[ImportWa
     if policy == "close_and_new" and not dirty:
         try:
             project.close()
-        except (RuntimeError, TypeError, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001 - Painter raises its own ProjectError, not a RuntimeError
             return failed(f"Painter could not close the open project: {exc}", "import_failed", warnings)
         if not project.is_open():
             return None

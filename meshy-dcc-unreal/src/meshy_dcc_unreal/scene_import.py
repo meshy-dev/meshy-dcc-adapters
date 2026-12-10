@@ -74,7 +74,7 @@ _MAX_LABEL = 120
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 # Characters a Content Browser path or asset name cannot hold, and anything else that is not a word character.
 _NOT_CONTENT = re.compile(r"[^\w]+", re.UNICODE)
-_CONTENT_PATH = re.compile(r"^/Game(?:/\w+)*$", re.UNICODE)
+_CONTENT_PATH = re.compile(r"/Game(?:/\w+)+", re.UNICODE)
 _GLB_MAGIC = b"glTF"
 _GLB_JSON = 0x4E4F534A
 _MAX_GLTF_JSON_BYTES = 64 * 1024 * 1024
@@ -292,7 +292,7 @@ def _vector(value: Any, name: str) -> Optional[Tuple[float, float, float]]:
 
 def content_root(extra: Dict[str, Any]) -> str:
     root = extra.get("content_root", CONTENT_ROOT)
-    if not isinstance(root, str) or not _CONTENT_PATH.match(root.rstrip("/")) or root.rstrip("/") == "/Game":
+    if not isinstance(root, str) or not _CONTENT_PATH.fullmatch(root.rstrip("/")):
         raise SceneImportError("invalid_arguments", "extra.content_root must be a folder below /Game")
     return root.rstrip("/")
 
@@ -415,48 +415,61 @@ class UnrealEditor:
     def save_folder(self, folder: str) -> bool:
         return bool(self.unreal.EditorAssetLibrary.save_directory(folder, only_if_is_dirty=True, recursive=True))
 
-    def bounds(self, mesh_paths: Sequence[str]) -> Optional[Tuple[Tuple[float, ...], Tuple[float, ...]]]:
-        """(min, max) corners around the meshes, or None when Unreal does not report them."""
-        lows: List[Tuple[float, ...]] = []
-        highs: List[Tuple[float, ...]] = []
-        for path in mesh_paths:
-            try:
-                box = self.unreal.EditorAssetLibrary.load_asset(path).get_bounds()
-                origin = (float(box.origin.x), float(box.origin.y), float(box.origin.z))
-                extent = (float(box.box_extent.x), float(box.box_extent.y), float(box.box_extent.z))
-            except Exception:  # noqa: BLE001 - placement falls back to the asset's own origin
-                return None
-            lows.append(tuple(o - e for o, e in zip(origin, extent)))
-            highs.append(tuple(o + e for o, e in zip(origin, extent)))
-        if not lows:
-            return None
-        return tuple(min(axis) for axis in zip(*lows)), tuple(max(axis) for axis in zip(*highs))
-
     def level_labels(self) -> List[str]:
         actors = self.unreal.get_editor_subsystem(self.unreal.EditorActorSubsystem).get_all_level_actors()
         return [str(actor.get_actor_label()) for actor in actors]
 
-    def spawn(self, name: str, placements: Sequence[Dict[str, Any]]) -> List[str]:
-        """Place each mesh in the open level in one undo transaction; the labels Unreal reads back."""
+    def spawn(self, name: str, placements: Sequence[Dict[str, Any]], base: Sequence[float]) -> List[str]:
+        """Place each mesh in the open level in one undo transaction; the labels Unreal reads back.
+
+        Once rotated and scaled, the actors move together so that the bottom
+        centre of their combined bounds is at *base*. When a mesh cannot be
+        placed, the actors placed so far are removed again.
+        """
         unreal = self.unreal
-        actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
-        labels = []
+        subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+        placed: List[Any] = []
         with unreal.ScopedEditorTransaction(f"Import {name}"):
-            for item in placements:
-                mesh = unreal.EditorAssetLibrary.load_asset(item["mesh"])
-                actor = actors.spawn_actor_from_object(mesh, unreal.Vector(*item["location"]))
-                if actor is None:
-                    raise RuntimeError(f"Unreal did not place {item['mesh']}")
-                if item.get("rotation") is not None:
-                    x, y, z = item["rotation"]
-                    actor.set_actor_rotation(unreal.Rotator(roll=x, pitch=y, yaw=z), False)
-                if item.get("scale") is not None:
-                    actor.set_actor_scale3d(unreal.Vector(*item["scale"]))
-                actor.set_actor_label(item["label"])
-                if item.get("folder"):
-                    actor.set_folder_path(item["folder"])
-                labels.append(str(actor.get_actor_label()))
-        return labels
+            try:
+                for item in placements:
+                    mesh = unreal.EditorAssetLibrary.load_asset(item["mesh"])
+                    actor = subsystem.spawn_actor_from_object(mesh, unreal.Vector(*base))
+                    if actor is None:
+                        raise RuntimeError(f"Unreal did not place {item['mesh']}")
+                    placed.append(actor)
+                    if item.get("rotation") is not None:
+                        x, y, z = item["rotation"]
+                        actor.set_actor_rotation(unreal.Rotator(roll=x, pitch=y, yaw=z), False)
+                    if item.get("scale") is not None:
+                        actor.set_actor_scale3d(unreal.Vector(*item["scale"]))
+                    actor.set_actor_label(item["label"])
+                    if item.get("folder"):
+                        actor.set_folder_path(item["folder"])
+                self._rest_on(placed, base)
+            except BaseException:
+                for actor in placed:
+                    subsystem.destroy_actor(actor)
+                raise
+        return [str(actor.get_actor_label()) for actor in placed]
+
+    def _rest_on(self, actors: Sequence[Any], base: Sequence[float]) -> None:
+        """Move *actors* together so the bottom centre of their bounds is at *base*."""
+        lows: List[Tuple[float, ...]] = []
+        highs: List[Tuple[float, ...]] = []
+        for actor in actors:
+            try:
+                origin, extent = actor.get_actor_bounds(False)
+            except Exception:  # noqa: BLE001 - the actors stay at their own origin
+                return
+            centre = (float(origin.x), float(origin.y), float(origin.z))
+            size = (float(extent.x), float(extent.y), float(extent.z))
+            lows.append(tuple(c - e for c, e in zip(centre, size)))
+            highs.append(tuple(c + e for c, e in zip(centre, size)))
+        low = [min(axis) for axis in zip(*lows)]
+        high = [max(axis) for axis in zip(*highs)]
+        shift = self.unreal.Vector(base[0] - (low[0] + high[0]) / 2, base[1] - (low[1] + high[1]) / 2, base[2] - low[2])
+        for actor in actors:
+            actor.set_actor_location(actor.get_actor_location() + shift, False, False)
 
 
 def material_wiring(textures: Dict[str, Any]) -> List[Tuple[str, List[Tuple[str, str]]]]:
@@ -758,37 +771,28 @@ def _place(
         )
         return asset_names, [], level
     location, rotation, scale = transform
-    corners = editor.bounds(meshes)
-    if corners is not None:
-        low, high = corners
-        # The base of the model goes to the location, centred on it; the models are centred on their origin.
-        location = (
-            location[0] - (low[0] + high[0]) / 2,
-            location[1] - (low[1] + high[1]) / 2,
-            location[2] - low[2],
-        )
     base = actor_label(label)
     labels = set(editor.level_labels())
     group = "/".join(part for part in (target, base if len(meshes) > 1 else "") if part)
     placements = []
-    collided = False
+    renamed: List[Tuple[str, str]] = []
     for mesh, asset in zip(meshes, asset_names):
         wanted = base if len(meshes) == 1 else f"{base}_{asset}"
         chosen = unique(wanted, lambda candidate: candidate in labels)
-        collided = collided or chosen != wanted
+        if chosen != wanted:
+            renamed.append((wanted, chosen))
         labels.add(chosen)
         placements.append(
             {
                 "mesh": mesh,
                 "label": chosen,
-                "location": list(location),
                 "rotation": list(rotation) if rotation else None,
                 "scale": list(scale) if scale else None,
                 "folder": group,
             }
         )
     try:
-        placed = editor.spawn(label, placements)
+        placed = editor.spawn(label, placements, list(location))
     except Exception as exc:  # noqa: BLE001 - the assets are imported and saved
         warnings.append(
             _warning(
@@ -797,16 +801,15 @@ def _place(
             )
         )
         return asset_names, [], level
-    if collided:
+    if renamed:
         warnings.append(
             _warning(
                 ImportWarningCode.NAMES_COLLIDED,
-                f"The level already has an actor named {base}, so the new one is named {placed[0]}",
+                "The level already has actors with these names, so the new ones are named: "
+                + ", ".join(f"{wanted} -> {chosen}" for wanted, chosen in renamed),
             )
         )
-    actors = [
-        {"label": actor, "mesh": item["mesh"], "location": item["location"]} for actor, item in zip(placed, placements)
-    ]
+    actors = [{"label": actor, "mesh": item["mesh"]} for actor, item in zip(placed, placements)]
     return placed, actors, level
 
 

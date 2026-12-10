@@ -73,8 +73,15 @@ user opened is never stopped this way.
   materials; import resources; bake mesh maps as a job; build an export preset
   and export textures with readback; `execute_materialized_script` for a
   script materialized by core.
+- `painter-material`: per-layer channel inventory and uniform channel values.
+- `painter-compositing`: layer visibility, opacity, blending mode.
+- `painter-lighting`: environment map, exposure and rotation (Painter has no
+  light objects).
+- `painter-diagnostics`: `ping`, which proves the main-thread bridge answers.
 
-### Scene import
+Every mutation reads the value back from Painter before it reports success.
+
+## Scene import
 
 `painter-project` `create_project` is the scene import tool the adapter
 declares to Meshy DCC Core (`glb`, `fbx`, `obj`, no animation). Painter cannot
@@ -92,13 +99,6 @@ add a mesh to an open project, so with a standard scene import request:
   changes and creates the new one.
 
 Checked on Painter 12.2 for Windows.
-- `painter-material`: per-layer channel inventory and uniform channel values.
-- `painter-compositing`: layer visibility, opacity, blending mode.
-- `painter-lighting`: environment map, exposure and rotation (Painter has no
-  light objects).
-- `painter-diagnostics`: `ping`, which proves the main-thread bridge answers.
-
-Every mutation reads the value back from Painter before it reports success.
 
 ## Development
 

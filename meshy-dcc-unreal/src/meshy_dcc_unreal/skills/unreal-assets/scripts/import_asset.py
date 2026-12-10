@@ -14,7 +14,7 @@ from meshy_dcc_core.skill import skill_entry, skill_error, skill_success
 
 from meshy_dcc_unreal.import_persistence import import_snapshot, persist_import
 from meshy_dcc_unreal.plugin_preflight import require_plugins
-from meshy_dcc_unreal.scene_import import STANDARD_KEYS, import_to_scene
+from meshy_dcc_unreal.scene_import import STANDARD_KEYS, failed, import_to_scene
 
 
 @skill_entry
@@ -67,7 +67,27 @@ def import_asset(
         dict: ActionResultModel with the imported asset's object path.
     """
     if any(key in kwargs for key in STANDARD_KEYS):
-        return import_to_scene(dict(kwargs, source_path=source_path))
+        given = {
+            "source_path": source_path,
+            "destination_path": destination_path != "/Game/Imports",
+            "asset_name": asset_name,
+            "replace_existing": replace_existing,
+            "combine_meshes": not combine_meshes,
+            "import_materials": not import_materials,
+            "import_textures": not import_textures,
+            "import_as_skeletal": import_as_skeletal,
+            "import_animations": not import_animations,
+            "import_as_geometry_cache": import_as_geometry_cache,
+            "source_color_space": source_color_space,
+            "non_color_texture": non_color_texture,
+        }
+        mixed = sorted(name for name, value in given.items() if value)
+        if mixed:
+            return failed(
+                f"Pass either descriptor or {', '.join(mixed)}, not both; host options for a descriptor go in extra",
+                "invalid_arguments",
+            )
+        return import_to_scene(kwargs)
 
     import unreal  # noqa: PLC0415
 

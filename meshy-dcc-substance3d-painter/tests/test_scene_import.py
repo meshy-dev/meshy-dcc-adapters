@@ -314,6 +314,25 @@ def test_no_texture_set_is_a_failure_and_the_new_project_is_closed(monkeypatch, 
     assert painter.closed == 1
 
 
+def test_a_painter_project_error_is_a_structured_failure(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+
+    class ProjectError(Exception):
+        pass
+
+    def refuse(_mesh, **_kwargs):
+        raise ProjectError("Failed to load mesh")
+
+    painter.project.create = refuse
+    model = _glb(downloads / "golem.glb")
+
+    result = _load_script().main(**_request(model, animation=True))
+
+    assert result["error"] == "import_failed"
+    assert "Failed to load mesh" in result["context"]["error_message"]
+    assert [warning["code"] for warning in result["context"]["warnings"]] == ["unsupported_feature"]
+
+
 def test_a_project_painter_did_not_open_is_a_failure(monkeypatch, profile, downloads):
     painter = Painter(monkeypatch)
     painter.project.create = lambda mesh, **kwargs: None

@@ -37,6 +37,7 @@ class FakeEditor:
         self.skeletal_meshes = True
         self.fail_spawn = None
         self.fail_material = None
+        self.mesh_names = ["SM_Golem"]
 
     # The same methods as scene_import.UnrealEditor.
     def level_path(self):
@@ -65,9 +66,9 @@ class FakeEditor:
             return [path]
         if fbx is not None and fbx["skeletal"] and not self.skeletal_meshes:
             return []
-        stem = name or "SM_Golem"
         kind = "SkeletalMesh" if fbx is not None and fbx["skeletal"] else self.mesh_kind
-        created = [(f"{folder}/{stem}.{stem}", kind)]
+        created = [(f"{folder}/{stem}.{stem}", kind) for stem in ([name] if name else self.mesh_names)]
+        stem = created[0][0].rsplit(".", 1)[1]
         if kind == "SkeletalMesh":
             created.append((f"{folder}/{stem}_Anim.{stem}_Anim", "AnimSequence"))
         assets.extend(created)
@@ -102,16 +103,13 @@ class FakeEditor:
         self.saved.append(folder)
         return True
 
-    def bounds(self, meshes):
-        return (-50.0, -50.0, -100.0), (50.0, 50.0, 100.0)
-
     def level_labels(self):
         return list(self.labels)
 
-    def spawn(self, name, placements):
+    def spawn(self, name, placements, base):
         if self.fail_spawn:
             raise RuntimeError(self.fail_spawn)
-        self.spawned.append(list(placements))
+        self.spawned.append({"placements": list(placements), "base": list(base)})
         self.labels.extend(item["label"] for item in placements)
         return [item["label"] for item in placements]
 
@@ -228,9 +226,9 @@ def test_a_glb_is_imported_into_its_own_folder_and_placed_with_its_base_on_the_f
     imported = editor.imports[0]
     assert imported["folder"] == "/Game/Imports/Stone_Golem"
     assert imported["name"] == "" and imported["fbx"] is None
-    placement = editor.spawned[0][0]
+    placement = editor.spawned[0]["placements"][0]
     assert placement["label"] == "Stone Golem"
-    assert placement["location"] == [0.0, 0.0, 100.0]
+    assert editor.spawned[0]["base"] == [0.0, 0.0, 0.0]
     assert placement["folder"] == ""
     assert editor.saved == ["/Game/Imports/Stone_Golem"]
 
@@ -266,6 +264,20 @@ def test_a_taken_folder_and_a_taken_actor_label_get_a_number(downloads):
     assert result["context"]["extra"]["folder"] == "/Game/Imports/Stone_Golem_2"
     assert result["context"]["imported_nodes"] == ["Stone Golem_2"]
     assert _codes(result) == ["names_collided"]
+    assert "Stone Golem -> Stone Golem_2" in result["context"]["warnings"][0]["message"]
+
+
+def test_each_mesh_of_a_model_gets_its_own_actor_in_one_outliner_folder(downloads):
+    editor = FakeEditor(labels=["Car_SM_Wheel"])
+    editor.mesh_names = ["SM_Body", "SM_Wheel"]
+    model = _glb(downloads / "car.glb")
+
+    result = scene_import.import_to_scene(_request(model, display_name="Car"), editor)
+
+    assert result["context"]["imported_nodes"] == ["Car_SM_Body", "Car_SM_Wheel_2"]
+    assert {item["folder"] for item in editor.spawned[0]["placements"]} == {"Car"}
+    message = result["context"]["warnings"][0]["message"]
+    assert "Car_SM_Wheel -> Car_SM_Wheel_2" in message and "Car_SM_Body" not in message
 
 
 def test_an_import_without_a_mesh_fails_and_leaves_no_folder(downloads):
@@ -372,8 +384,8 @@ def test_placement_and_the_outliner_folder_are_applied(downloads):
 
     scene_import.import_to_scene(request, editor)
 
-    placement = editor.spawned[0][0]
-    assert placement["location"] == [100.0, 200.0, 100.0]
+    placement = editor.spawned[0]["placements"][0]
+    assert editor.spawned[0]["base"] == [100.0, 200.0, 0.0]
     assert placement["rotation"] == [0.0, 0.0, 90.0]
     assert placement["scale"] == [2.0, 2.0, 2.0]
     assert placement["folder"] == "Props"
@@ -549,10 +561,12 @@ def test_bad_requests_are_refused_before_the_editor_is_touched(downloads):
     usd.write_bytes(b"usd")
     mixed = dict(_request(model), source_path=str(model))
     root = _request(model, content_root="/Engine/Stuff")
+    newline = _request(model, content_root="/Game/Props\n")
     placement = dict(_request(model), placement={"translate": [1, "x", 3]})
 
     assert scene_import.import_to_scene(mixed, editor)["error"] == "invalid_arguments"
     assert scene_import.import_to_scene(root, editor)["error"] == "invalid_arguments"
+    assert scene_import.import_to_scene(newline, editor)["error"] == "invalid_arguments"
     assert scene_import.import_to_scene(placement, editor)["error"] == "invalid_arguments"
     assert scene_import.import_to_scene(_request(usd), editor)["error"] == "unsupported_format"
     assert scene_import.import_to_scene({"descriptor": {"variants": []}}, editor)["error"] == "invalid_descriptor"
@@ -578,8 +592,12 @@ def test_import_asset_hands_a_standard_request_to_the_scene_import(scripts, monk
     request = _request(_glb(downloads / "golem.glb"))
 
     assert scripts.asset.import_asset(**request) == {"ok": 1}
-    assert seen[0]["descriptor"] == request["descriptor"]
-    assert seen[0]["source_path"] == ""
+    assert seen[0] == request
+
+    mixed = scripts.asset.import_asset(destination_path="/Game/Props", import_as_skeletal=True, **request)
+    assert mixed["error"] == "invalid_arguments"
+    assert "destination_path, import_as_skeletal" in mixed["message"]
+    assert len(seen) == 1
 
 
 def test_the_older_meshy_tool_forwards_with_its_arguments(scripts, monkeypatch, downloads):
@@ -612,3 +630,107 @@ def test_the_older_meshy_tool_puts_the_model_under_game_meshy(scripts, downloads
     result = scene_import.import_to_scene(request, editor)
 
     assert result["context"]["extra"]["folder"] == "/Game/Meshy/Orb"
+
+
+# ── the editor calls, against a stand-in unreal module ───────────────────────
+
+
+class _Vector:
+    def __init__(self, x=0.0, y=0.0, z=0.0):
+        self.x, self.y, self.z = float(x), float(y), float(z)
+
+    def __add__(self, other):
+        return _Vector(self.x + other.x, self.y + other.y, self.z + other.z)
+
+
+class _Actor:
+    def __init__(self, mesh, location):
+        self.mesh, self.location, self.scale, self.label, self.folder = mesh, location, _Vector(1, 1, 1), "", ""
+        self.destroyed = False
+
+    def set_actor_rotation(self, rotation, teleport):
+        self.rotation = rotation
+
+    def set_actor_scale3d(self, scale):
+        self.scale = scale
+
+    def set_actor_label(self, label):
+        self.label = label
+
+    def get_actor_label(self):
+        return self.label
+
+    def set_folder_path(self, folder):
+        self.folder = folder
+
+    def get_actor_location(self):
+        return self.location
+
+    def set_actor_location(self, location, sweep, teleport):
+        self.location = location
+
+    def get_actor_bounds(self, only_colliding):
+        # A mesh centred on its origin, 100 cm on a side, scaled with the actor.
+        half = _Vector(50 * self.scale.x, 50 * self.scale.y, 50 * self.scale.z)
+        return _Vector(self.location.x, self.location.y, self.location.z), half
+
+
+def _unreal(fail_on=None):
+    spawned = []
+
+    def spawn(mesh, location):
+        if mesh == fail_on:
+            return None
+        actor = _Actor(mesh, location)
+        spawned.append(actor)
+        return actor
+
+    class Transaction:
+        def __init__(self, description):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    subsystem = SimpleNamespace(
+        spawn_actor_from_object=spawn, destroy_actor=lambda actor: setattr(actor, "destroyed", True)
+    )
+    return SimpleNamespace(
+        Vector=_Vector,
+        Rotator=lambda roll, pitch, yaw: (roll, pitch, yaw),
+        ScopedEditorTransaction=Transaction,
+        EditorActorSubsystem="actors",
+        get_editor_subsystem=lambda _kind: subsystem,
+        EditorAssetLibrary=SimpleNamespace(load_asset=lambda path: path),
+        spawned=spawned,
+    )
+
+
+def test_the_base_lands_on_the_location_after_rotation_and_scale():
+    unreal = _unreal()
+    editor = scene_import.UnrealEditor(unreal)
+    placements = [{"mesh": "/Game/A/SM.SM", "label": "Golem", "rotation": [0, 0, 90], "scale": [2, 2, 2]}]
+
+    assert editor.spawn("Golem", placements, [100.0, 200.0, 0.0]) == ["Golem"]
+
+    actor = unreal.spawned[0]
+    # Scaled 2x, the 100 cm cube is 200 cm tall: its centre goes 100 cm above the location.
+    assert (actor.location.x, actor.location.y, actor.location.z) == (100.0, 200.0, 100.0)
+    assert actor.rotation == (0, 0, 90)
+
+
+def test_a_failed_placement_removes_the_actors_already_placed():
+    unreal = _unreal(fail_on="/Game/A/SM_Wheel.SM_Wheel")
+    editor = scene_import.UnrealEditor(unreal)
+    placements = [
+        {"mesh": "/Game/A/SM_Body.SM_Body", "label": "Car_SM_Body"},
+        {"mesh": "/Game/A/SM_Wheel.SM_Wheel", "label": "Car_SM_Wheel"},
+    ]
+
+    with pytest.raises(RuntimeError):
+        editor.spawn("Car", placements, [0.0, 0.0, 0.0])
+
+    assert [actor.destroyed for actor in unreal.spawned] == [True]
