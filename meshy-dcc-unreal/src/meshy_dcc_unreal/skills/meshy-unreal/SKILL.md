@@ -40,9 +40,11 @@ count as unsaved, and it must never be saved.
    material. For an FBX, the texture set (found by name, or passed as
    `textures`) becomes one PBR material `M_<name>` on every slot, because
    Unreal's FBX material would read roughness as shininess. The model is
-   placed with its base at `location` (default the world origin). The tool
-   refuses a folder that already holds assets. Never repeat it when the
-   outcome is unknown; inspect instead.
+   placed with its base at `location` (default the world origin). When the
+   folder already holds assets, `_2`, `_3`... is added; no asset is ever
+   replaced. Never repeat it when the outcome is unknown; inspect instead.
+   This tool is kept for one release and runs `unreal-assets` `import_asset`
+   with a standard scene import request; use that directly.
 4. `inspect_model` with `actor` set to that name reads back vertices,
    triangles, bounds, material slots and, per texture, the role it feeds, its
    sRGB, compression and green-channel flip. Unreal may build Nanite for a

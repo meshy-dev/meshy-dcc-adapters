@@ -256,8 +256,11 @@ class UnrealMcpServer(DccServerBase):  # type: ignore[misc]
         """Start with UI Control scoped to the current Unreal process."""
         _configure_ui_control_for_process()
         from meshy_dcc_unreal._safe_stop import attach_safe_stop  # noqa: PLC0415
+        from meshy_dcc_unreal._scene_import_capability import publish_scene_import  # noqa: PLC0415
 
         handle = super().start(install_atexit_hook=install_atexit_hook)
+        # Declare scene import as soon as the instance is registered, not on first use.
+        self._gateway_capabilities = publish_scene_import(handle, getattr(self, "_gateway_capabilities", None))
         attach_safe_stop(self)
         self._main_thread_dispatcher.attach_scene_publisher(self._publish_scene_context)
         return handle

@@ -1,0 +1,555 @@
+"""Scene import through painter_project__create_project, against stand-ins for Painter's modules."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import struct
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import MagicMock
+
+import jsonschema
+import pytest
+import yaml
+
+from meshy_dcc_substance3d_painter import _scene_import_capability as capability
+from meshy_dcc_substance3d_painter import scene_import
+
+SKILL = Path(__file__).parent.parent / "src" / "meshy_dcc_substance3d_painter" / "skills" / "painter-project"
+
+
+def _load_script():
+    spec = importlib.util.spec_from_file_location("create_project", SKILL / "scripts" / "create_project.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class FakeTextureSet:
+    def __init__(self, name, stacks=1, property_name=True):
+        # Painter 12.2 has a name property; earlier releases a name() method.
+        self.name = name if property_name else (lambda: name)
+        self.stacks = [FakeStack() for _ in range(stacks)]
+
+    def all_stacks(self):
+        return self.stacks
+
+
+class FakeStack:
+    def __init__(self):
+        self.channels = {"BaseColor", "Normal", "Roughness", "Metallic", "Height"}
+        self.added = []
+
+    def has_channel(self, channel):
+        return channel in self.channels
+
+    def add_channel(self, channel, fmt):
+        self.channels.add(channel)
+        self.added.append((channel, fmt))
+
+
+class FakeLayer:
+    def __init__(self, stack):
+        self.stack = stack
+        self.name = None
+        self.active_channels = set()
+        self.sources = {}
+
+    def set_name(self, name):
+        self.name = name
+
+    def set_source(self, channel, source):
+        self.sources[channel] = source
+
+
+class Painter:
+    """Stand-ins for substance_painter.project, textureset, resource and layerstack."""
+
+    def __init__(self, monkeypatch, texture_sets=("CubeMat", "MonkeyMat")):
+        self.open = False
+        self.dirty = False
+        self.file_path = None
+        self.created = []
+        self.closed = 0
+        self.layers = []
+        self.resources = []
+        self.next_sets = [FakeTextureSet(name) for name in texture_sets]
+        self.texture_sets = []
+
+        project = ModuleType("substance_painter.project")
+        project.is_open = lambda: self.open
+        project.needs_saving = lambda: self.dirty
+        project.file_path = lambda: self.file_path
+        project.Settings = lambda **kwargs: SimpleNamespace(**kwargs)
+        project.NormalMapFormat = SimpleNamespace(DirectX="dx", OpenGL="gl")
+        project.ProjectWorkflow = SimpleNamespace(Default="default", TextureSetPerUVTile="legacy", UVTile="uv-tile")
+        project.create = self._create
+        project.close = self._close
+
+        textureset = ModuleType("substance_painter.textureset")
+        textureset.all_texture_sets = lambda: list(self.texture_sets)
+        textureset.ChannelType = SimpleNamespace(
+            BaseColor="BaseColor",
+            Normal="Normal",
+            Metallic="Metallic",
+            Roughness="Roughness",
+            Emissive="Emissive",
+            Height="Height",
+        )
+        textureset.ChannelFormat = SimpleNamespace(sRGB8="sRGB8", RGB8="RGB8", L8="L8", L16F="L16F")
+
+        resource = ModuleType("substance_painter.resource")
+        resource.Usage = SimpleNamespace(TEXTURE="texture")
+        resource.import_project_resource = self._import_resource
+
+        layerstack = ModuleType("substance_painter.layerstack")
+        layerstack.InsertPosition = SimpleNamespace(from_textureset_stack=lambda stack: stack)
+        layerstack.insert_fill = self._insert_fill
+
+        package = ModuleType("substance_painter")
+        for name, module in (
+            ("project", project),
+            ("textureset", textureset),
+            ("resource", resource),
+            ("layerstack", layerstack),
+        ):
+            setattr(package, name, module)
+            monkeypatch.setitem(sys.modules, f"substance_painter.{name}", module)
+        monkeypatch.setitem(sys.modules, "substance_painter", package)
+        self.project = project
+
+    def _create(self, mesh, **kwargs):
+        self.created.append((mesh, kwargs))
+        self.open = True
+        self.dirty = True
+        self.texture_sets = list(self.next_sets)
+
+    def _close(self):
+        self.closed += 1
+        self.open = False
+        self.texture_sets = []
+
+    def _import_resource(self, path, usage, name, group):
+        self.resources.append({"path": path, "usage": usage, "name": name, "group": group})
+        identifier = f"resource://project/{name}"
+        return SimpleNamespace(identifier=lambda: identifier)
+
+    def _insert_fill(self, stack):
+        layer = FakeLayer(stack)
+        self.layers.append(layer)
+        return layer
+
+
+def _glb(path: Path, document=None) -> Path:
+    data = json.dumps(document or {"asset": {"version": "2.0"}}).encode()
+    data += b" " * (-len(data) % 4)
+    path.write_bytes(
+        struct.pack("<4sII", b"glTF", 2, 20 + len(data)) + struct.pack("<II", len(data), 0x4E4F534A) + data
+    )
+    return path
+
+
+def _request(model: Path, **extra):
+    descriptor_extra = {"display_name": extra.pop("display_name", "Stone Golem")}
+    if "textures" in extra:
+        descriptor_extra["textures"] = extra.pop("textures")
+    return {
+        "descriptor": {
+            "asset_id": "Stone Golem",
+            "variants": [{"local_path": str(model), "format": model.suffix.lstrip("."), "preferred": True}],
+            "extra": descriptor_extra,
+        },
+        "material_mode": extra.pop("material_mode", "as_authored"),
+        "extra": extra,
+    }
+
+
+@pytest.fixture
+def profile(tmp_path, monkeypatch):
+    folder = tmp_path / "profile"
+    monkeypatch.setenv("MESHY_DCC_SUBSTANCE3D_PAINTER_PROFILE", str(folder))
+    return folder
+
+
+@pytest.fixture
+def downloads(tmp_path):
+    folder = tmp_path / "downloads"
+    folder.mkdir()
+    return folder
+
+
+# ── declaration ───────────────────────────────────────────────────────────────
+
+
+def test_the_declaration_points_at_create_project_and_takes_project_open_options():
+    declared = capability.SCENE_IMPORT_CAPABILITY
+    assert declared == {
+        "version": 1,
+        "skill": "painter-project",
+        "tool": "painter_project__create_project",
+        "formats": ["glb", "fbx", "obj"],
+        "accepts_animation": False,
+        "max_file_size_mb": 256,
+        "supports_project_open_options": True,
+    }
+    tools = yaml.safe_load((SKILL / "tools.yaml").read_text(encoding="utf-8"))["tools"]
+    assert any(tool["name"] == "create_project" for tool in tools)
+
+
+def test_publishing_keeps_other_capabilities_and_never_raises():
+    handle = MagicMock()
+    merged = capability.publish_scene_import(handle, {"other": {"x": 1}})
+    handle.update_gateway_extras.assert_called_once_with({"capabilities": merged})
+    assert merged["other"] == {"x": 1}
+    assert merged["scene_import"]["tool"] == "painter_project__create_project"
+
+    broken = MagicMock()
+    broken.update_gateway_extras.side_effect = RuntimeError("registry down")
+    assert capability.publish_scene_import(broken)["scene_import"]
+    assert capability.publish_scene_import(object())["scene_import"]
+
+
+def test_the_server_declares_scene_import_when_it_starts(monkeypatch):
+    from meshy_dcc_substance3d_painter import server
+
+    handle = MagicMock()
+    monkeypatch.setattr(server.DccServerBase, "start", lambda _self, *args, **kwargs: handle)
+    instance = server.SubstancePainterMcpServer.__new__(server.SubstancePainterMcpServer)
+
+    assert instance.start() is handle
+    declared = handle.update_gateway_extras.call_args.args[0]["capabilities"]["scene_import"]
+    assert declared == capability.SCENE_IMPORT_CAPABILITY
+
+
+def test_the_schema_takes_the_standard_request_and_the_older_arguments(downloads):
+    tool = next(
+        tool
+        for tool in yaml.safe_load((SKILL / "tools.yaml").read_text(encoding="utf-8"))["tools"]
+        if tool["name"] == "create_project"
+    )
+    schema = tool["input_schema"]
+    model = _glb(downloads / "golem.glb")
+    request = _request(model, conflict_policy="ask", animation=False)
+    request["extra"]["textures"] = {}
+    jsonschema.validate(request, schema)
+    jsonschema.validate({"mesh_path": "/a.fbx", "project_path": "/a.spp", "resolution": 1024}, schema)
+    # No schema default may fill in options the request leaves to the tool.
+    assert all("default" not in prop for prop in schema["properties"].values())
+
+
+# ── no project open ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("suffix", [".glb", ".fbx", ".obj"])
+def test_a_standard_request_creates_a_project_and_lists_its_texture_sets(monkeypatch, profile, downloads, suffix):
+    painter = Painter(monkeypatch)
+    model = downloads / f"golem{suffix}"
+    if suffix == ".glb":
+        _glb(model)
+    else:
+        model.write_bytes(b"mesh")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is True, result
+    context = result["context"]
+    assert context["imported_nodes"] == ["CubeMat", "MonkeyMat"]
+    assert context["warnings"] == []
+    mesh, kwargs = painter.created[0]
+    assert mesh == str(model)
+    settings = kwargs["settings"]
+    assert settings.default_save_path == str(profile / "projects" / "Stone Golem.spp")
+    assert settings.normal_map_format == "gl"
+    assert settings.default_texture_resolution == 2048
+    assert settings.project_workflow == "default"
+    assert (profile / "projects").is_dir()
+    assert context["extra"]["saved"] is False
+    assert painter.closed == 0
+
+
+def test_the_default_project_file_gets_a_number_when_the_name_is_taken(monkeypatch, profile, downloads):
+    Painter(monkeypatch)
+    (profile / "projects").mkdir(parents=True)
+    (profile / "projects" / "Stone Golem.spp").write_bytes(b"spp")
+    (profile / "projects" / "Stone Golem_2.spp").write_bytes(b"spp")
+    model = _glb(downloads / "golem.glb")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["context"]["extra"]["project_path"] == str(profile / "projects" / "Stone Golem_3.spp")
+
+
+def test_project_options_come_from_the_arguments_or_extra(monkeypatch, profile, downloads, tmp_path):
+    painter = Painter(monkeypatch)
+    model = _glb(downloads / "golem.glb")
+    target = tmp_path / "work" / "mine.spp"
+    request = _request(model, resolution=1024, normal_map_format="DirectX", uv_workflow="uv-tile")
+    request["project_path"] = str(target)
+
+    result = _load_script().main(**request)
+
+    assert result["success"] is True
+    settings = painter.created[0][1]["settings"]
+    assert settings.default_save_path == str(target)
+    assert (settings.default_texture_resolution, settings.normal_map_format, settings.project_workflow) == (
+        1024,
+        "dx",
+        "uv-tile",
+    )
+
+
+def test_no_texture_set_is_a_failure_and_the_new_project_is_closed(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch, texture_sets=())
+    model = _glb(downloads / "golem.glb")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is False
+    assert result["error"] == "nothing_imported"
+    assert result["context"]["imported_nodes"] == []
+    assert painter.closed == 1
+
+
+def test_a_project_painter_did_not_open_is_a_failure(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    painter.project.create = lambda mesh, **kwargs: None
+    model = _glb(downloads / "golem.glb")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is False
+    assert result["error"] == "import_failed"
+
+
+def test_control_characters_leave_texture_set_names_and_the_project_name(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch, texture_sets=("Cube\x07Mat\n",))
+    painter.next_sets[0] = FakeTextureSet("Cube\x07Mat\n", property_name=False)
+    model = _glb(downloads / "golem.glb")
+
+    result = _load_script().main(**_request(model, display_name="Stone\x1bGolem\t"))
+
+    assert result["context"]["imported_nodes"] == ["CubeMat"]
+    assert result["context"]["extra"]["project_path"].endswith(os.sep + "StoneGolem.spp")
+
+
+# ── a project is open ─────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("policy", [None, "ask", "import_resource"])
+def test_an_open_project_answers_needs_action_and_is_left_alone(monkeypatch, profile, downloads, policy):
+    painter = Painter(monkeypatch)
+    painter.open, painter.dirty, painter.file_path = True, False, "C:/work/orb.spp"
+    model = _glb(downloads / "golem.glb")
+    extra = {} if policy is None else {"conflict_policy": policy}
+
+    result = _load_script().main(**_request(model, **extra))
+
+    assert result["success"] is False
+    assert result["error"] == "project_already_open"
+    needs_action = result["context"]["extra"]["needs_action"]
+    assert needs_action["code"] == "project_already_open"
+    assert needs_action["details"] == {"dirty": False, "file_name": "orb.spp", "allowed_policies": ["close_and_new"]}
+    assert result["context"]["success"] is False
+    assert painter.created == [] and painter.closed == 0
+    assert not (profile / "projects").exists()
+
+
+def test_close_and_new_closes_a_saved_project_then_creates_one(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    painter.open, painter.dirty, painter.file_path = True, False, "/work/orb.spp"
+    model = _glb(downloads / "golem.glb")
+
+    result = _load_script().main(**_request(model, conflict_policy="close_and_new"))
+
+    assert result["success"] is True
+    assert painter.closed == 1
+    assert len(painter.created) == 1
+
+
+def test_close_and_new_never_closes_unsaved_work(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    painter.open, painter.dirty, painter.file_path = True, True, None
+    model = _glb(downloads / "golem.glb")
+
+    result = _load_script().main(**_request(model, conflict_policy="close_and_new"))
+
+    assert result["error"] == "project_already_open"
+    details = result["context"]["extra"]["needs_action"]["details"]
+    assert details["dirty"] is True and details["file_name"] is None
+    assert painter.closed == 0 and painter.created == []
+
+
+def test_an_unknown_conflict_policy_is_refused_before_anything_happens(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    painter.open = True
+    model = _glb(downloads / "golem.glb")
+
+    result = _load_script().main(**_request(model, conflict_policy="replace"))
+
+    assert result["error"] == "invalid_arguments"
+    assert painter.closed == 0 and painter.created == []
+
+
+# ── textures ──────────────────────────────────────────────────────────────────
+
+
+def test_listed_textures_become_one_fill_layer_per_texture_set(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = _glb(downloads / "golem.glb")
+    textures = {}
+    for role in ("base_color", "normal", "roughness", "metallic", "emission", "metallic_roughness"):
+        image = downloads / f"golem_{role}.png"
+        image.write_bytes(b"png")
+        textures[role] = str(image)
+
+    result = _load_script().main(**_request(model, textures=textures))
+
+    assert result["success"] is True
+    assert sorted(item["name"] for item in painter.resources) == sorted(
+        f"Stone Golem_{role}" for role in ("base_color", "normal", "roughness", "metallic", "emission")
+    )
+    assert {item["usage"] for item in painter.resources} == {"texture"}
+    assert len(painter.layers) == 2
+    for layer in painter.layers:
+        assert layer.name == "Stone Golem"
+        assert layer.sources["BaseColor"] == "resource://project/Stone Golem_base_color"
+        assert layer.sources["Emissive"] == "resource://project/Stone Golem_emission"
+        assert layer.active_channels == {"BaseColor", "Normal", "Roughness", "Metallic", "Emissive"}
+        assert ("Emissive", "sRGB8") in layer.stack.added
+    codes = [warning["code"] for warning in result["context"]["warnings"]]
+    assert codes == ["unsupported_feature"]
+    assert "metallic_roughness" in result["context"]["warnings"][0]["message"]
+
+
+def test_only_local_image_files_are_read(monkeypatch, profile, downloads, tmp_path):
+    painter = Painter(monkeypatch)
+    model = _glb(downloads / "golem.glb")
+    image = downloads / "golem.png"
+    image.write_bytes(b"png")
+    outside = tmp_path / "private.png"
+    outside.write_bytes(b"png")
+    link = downloads / "linked.png"
+    link.symlink_to(outside)
+    text = downloads / "notes.txt"
+    text.write_text("x")
+    textures = {
+        "base_color": str(image),
+        "normal": str(link),
+        "roughness": "//server/share/rough.png",
+        "metallic": str(text),
+        "height": "relative.png",
+        "emission": str(downloads / "bad\x00.png"),
+    }
+
+    result = _load_script().main(**_request(model, textures=textures))
+
+    assert result["success"] is True
+    assert [item["path"] for item in painter.resources] == [str(image)]
+    warning = result["context"]["warnings"][0]
+    assert warning["code"] == "missing_textures"
+    for role in ("normal", "roughness", "metallic", "height", "emission"):
+        assert role in warning["message"]
+
+
+def test_a_texture_failure_is_a_warning_and_the_project_stays(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+
+    def refuse(*_args, **_kwargs):
+        raise RuntimeError("Failed load resource")
+
+    sys.modules["substance_painter.resource"].import_project_resource = refuse
+    model = _glb(downloads / "golem.glb")
+    image = downloads / "golem.png"
+    image.write_bytes(b"png")
+
+    result = _load_script().main(**_request(model, textures={"base_color": str(image)}))
+
+    assert result["success"] is True
+    assert result["context"]["imported_nodes"] == ["CubeMat", "MonkeyMat"]
+    assert [warning["code"] for warning in result["context"]["warnings"]] == ["material_fallback"]
+    assert painter.closed == 0
+
+
+def test_a_glb_with_its_own_images_says_painter_does_not_apply_them(monkeypatch, profile, downloads):
+    Painter(monkeypatch)
+    model = _glb(downloads / "golem.glb", {"asset": {"version": "2.0"}, "images": [{"bufferView": 0}]})
+
+    result = _load_script().main(**_request(model))
+
+    assert [warning["code"] for warning in result["context"]["warnings"]] == ["material_fallback"]
+
+
+def test_options_painter_cannot_apply_come_back_as_warnings(monkeypatch, profile, downloads):
+    Painter(monkeypatch)
+    model = _glb(downloads / "golem.glb")
+    request = _request(model, animation=True)
+    request.update(placement={"translate": [1, 2, 3]}, target_collection="Props", skip_existing=True)
+
+    result = _load_script().main(**request)
+
+    assert result["success"] is True
+    messages = [warning["message"] for warning in result["context"]["warnings"]]
+    assert len(messages) == 4
+    assert all(warning["code"] == "unsupported_feature" for warning in result["context"]["warnings"])
+
+
+# ── refusals ──────────────────────────────────────────────────────────────────
+
+
+def test_a_model_on_a_network_share_is_never_opened(monkeypatch, profile):
+    painter = Painter(monkeypatch)
+    opened = []
+    monkeypatch.setattr(Path, "is_file", lambda self: opened.append(self) or True)
+    request = _request(Path("//server/share/golem.glb"))
+
+    result = _load_script().main(**request)
+
+    assert result["error"] == "file_not_found"
+    assert opened == []
+    assert painter.created == []
+
+
+def test_a_format_painter_does_not_take_is_refused(monkeypatch, profile, downloads):
+    Painter(monkeypatch)
+    model = downloads / "golem.usdz"
+    model.write_bytes(b"usd")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "unsupported_format"
+
+
+def test_mixing_mesh_path_with_a_descriptor_is_refused(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = _glb(downloads / "golem.glb")
+    request = _request(model)
+    request["mesh_path"] = str(model)
+
+    result = _load_script().main(**request)
+
+    assert result["error"] == "invalid_arguments"
+    assert painter.created == []
+
+
+def test_the_older_arguments_still_create_a_project(monkeypatch, tmp_path):
+    painter = Painter(monkeypatch)
+    mesh = tmp_path / "weapon.fbx"
+    mesh.write_bytes(b"fbx")
+
+    result = _load_script().main(mesh_path=str(mesh), project_path=str(tmp_path / "weapon.spp"))
+
+    assert result["success"] is True
+    settings = painter.created[0][1]["settings"]
+    assert (settings.normal_map_format, settings.default_texture_resolution) == ("dx", 1024)
+    assert "imported_nodes" not in result["context"]
+    missing = _load_script().main(mesh_path=str(mesh))
+    assert missing["success"] is False
+
+
+def test_texture_set_names_read_the_property_or_the_older_method():
+    assert scene_import.texture_set_name(FakeTextureSet("Body")) == "Body"
+    assert scene_import.texture_set_name(FakeTextureSet("Body", property_name=False)) == "Body"

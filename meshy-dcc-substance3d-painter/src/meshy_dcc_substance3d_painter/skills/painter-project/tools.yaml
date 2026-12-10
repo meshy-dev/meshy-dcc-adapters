@@ -158,39 +158,59 @@ tools:
       on-failure:
         - painter_project__inspect_camera
   - name: create_project
-    description: Create a Painter project from a mesh with explicit template, UV workflow, resolution, and normal-map format.
+    description: >-
+      Create a Painter project from a mesh with explicit template, UV workflow, resolution, and
+      normal-map format. Instead of mesh_path, takes a standard scene import request (descriptor,
+      material_mode, extra ...): with no project open it creates one from the GLB, FBX or OBJ
+      (project_path optional: by default <Painter profile>/projects/<name>.spp, a number added when
+      taken), turns descriptor.extra.textures into one fill layer per texture set and lists the
+      texture sets in imported_nodes. With a project open it changes nothing and returns
+      needs_action project_already_open; extra.conflict_policy close_and_new closes a project
+      without unsaved changes first. The new project is not saved.
     input_schema:
       type: object
       additionalProperties: false
-      required: [mesh_path, project_path]
       properties:
         mesh_path:
           type: string
-          description: Existing FBX, OBJ, DAE, PLY, USD or glTF (.gltf, .glb) mesh path.
+          description: Existing FBX, OBJ, DAE, PLY, USD or glTF (.gltf, .glb) mesh path. Use instead of descriptor.
         project_path:
           type: string
-          description: Target .spp path used as the default save path.
+          description: Target .spp path used as the default save path. Required with mesh_path.
+        descriptor:
+          type: object
+          additionalProperties: true
+          description: AssetDescriptor with asset_id and variants[].local_path (absolute). Use instead of mesh_path.
+        material_mode: {type: string, enum: [as_authored, default_gray, skip]}
+        placement: {type: object, additionalProperties: true}
+        target_collection: {type: string}
+        skip_existing: {type: boolean}
+        extra:
+          type: object
+          additionalProperties: true
+          description: "conflict_policy (ask, import_resource or close_and_new; with a project open only close_and_new proceeds), and project_path, resolution, normal_map_format, template_path, uv_workflow."
         resolution:
           type: integer
           enum: [128, 256, 512, 1024, 2048, 4096]
-          default: 1024
+          description: Default texture resolution; 1024 with mesh_path, 2048 with descriptor.
         normal_map_format:
           type: string
           enum: [DirectX, OpenGL]
-          default: DirectX
+          description: DirectX with mesh_path; OpenGL with descriptor, as the textures sent with a model are OpenGL style.
         template_path:
           type: string
           description: Optional existing Painter project template path.
         uv_workflow:
           type: string
           enum: [default, texture-set-per-uv-tile, uv-tile]
-          default: default
+          description: Defaults to default.
     read_only: false
     destructive: false
     idempotent: false
-    execution: async
+    # Synchronous so a caller gets the result in one call; creating a project takes a few seconds.
+    execution: sync
     affinity: main
-    timeout_hint_secs: 300
+    timeout_hint_secs: 110
     source_file: scripts/create_project.py
     annotations:
       read_only_hint: false

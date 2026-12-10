@@ -21,9 +21,37 @@ metadata:
 
 # Painter Project
 
-Every tool in this skill runs through Painter's main-thread bridge and returns
-a core job envelope. Use `--wait` when calling through `meshy-dcc`, or poll
-`jobs_get_status` with the returned `job_id` until the job is terminal.
+Every tool in this skill runs through Painter's main-thread bridge. All but
+`create_project` return a core job envelope: use `--wait` when calling through
+`meshy-dcc`, or poll `jobs_get_status` with the returned `job_id` until the job
+is terminal. `create_project` answers in the same call.
+
+## Creating a project from an imported model
+
+`create_project` takes `mesh_path` and `project_path`, or a standard scene
+import request instead: `descriptor` (with `asset_id` and absolute
+`variants[].local_path` to a `.glb`, `.fbx` or `.obj`), `material_mode` and
+`extra`. Project options (`project_path`, `resolution`, `normal_map_format`,
+`template_path`, `uv_workflow`) may be top-level or in `extra`.
+
+- Painter cannot add a mesh to an open project. With no project open, a new
+  project is created from the model; the result lists its texture sets in
+  `imported_nodes`. Defaults: OpenGL normal maps, resolution 2048, default save
+  path `<Painter profile>/projects/<name>.spp` (`_2`... when the file exists).
+  The project is not saved.
+- With a project open, nothing changes: the result is `success: false` with
+  `extra.needs_action` (`code: project_already_open`, `details.dirty`,
+  `details.file_name`, `allowed_policies: ["close_and_new"]`). Call again with
+  `extra.conflict_policy: close_and_new` to close a project without unsaved
+  changes and create the new one; unsaved work is never closed.
+- With `material_mode: as_authored`, `descriptor.extra.textures` (local image
+  files; no links, nothing on a network share) are imported as project
+  resources and become one fill layer on every texture set: `base_color`,
+  `normal`, `metallic`, `roughness`, `emission`, `height`. A packed
+  `metallic_roughness` map is reported as unused. A texture problem is a
+  warning; the project stays. Painter does not apply the images inside a GLB.
+- Placement, collections, `skip_existing` and animation come back as
+  `unsupported_feature` warnings.
 
 `execute_materialized_script` is the bounded companion to Core's
 `materialize_script`. It accepts only the unchanged Python `file_ref` returned

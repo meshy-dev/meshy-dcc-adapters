@@ -1,0 +1,822 @@
+"""Import a model file into the open Unreal project and place it in the open level.
+
+``unreal_assets__import_asset`` takes either the older flat arguments
+(``source_path`` ...) or a standard scene import request (``descriptor`` with
+file variants, ``material_mode``, ``placement``, ``extra`` ...). This module
+handles the standard request:
+
+- The model (GLB, glTF or FBX) and the files it reads beside it (a glTF's
+  buffers and images, the images an FBX names and its ``.fbm`` folder) are
+  copied into a private work folder first, and Unreal imports from there. Only
+  local files are copied, never a file on a network share or behind a link
+  that leaves the model's folder (see :mod:`meshy_dcc_unreal._model_files`).
+  A glTF that refers outside its folder and an FBX that names a texture on a
+  network share or another host are refused, as Unreal would open those paths.
+- The assets go into a new Content Browser folder ``/Game/Imports/<name>``
+  (with a number added when the folder already holds assets) and are saved, so
+  the project keeps them after the original and the work folder are deleted.
+- ``descriptor.extra.textures`` becomes one material on every slot: sRGB base
+  colour and emission, a normal map with its green channel flipped (the maps
+  are OpenGL style), linear metallic and roughness, or a packed
+  metallic-roughness map read by channel (G roughness, B metallic).
+- Each imported mesh is placed in the open level as one actor, named after the
+  asset, through one undo transaction; the level is left unsaved.
+
+Unreal never changes the project's frame rate or other settings on import.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import shutil
+import struct
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import unquote
+
+from meshy_dcc_core.asset_import import (
+    AssetDescriptor,
+    AssetFileVariant,
+    AssetImportValidationError,
+    ImportToSceneResult,
+    ImportWarning,
+    ImportWarningCode,
+    MaterialMode,
+)
+from meshy_dcc_core.skill import skill_error, skill_success
+
+from meshy_dcc_unreal._model_files import (
+    TEXTURE_SUFFIXES,
+    CopyPlan,
+    fbx_companions,
+    fbx_texture_names,
+    file_name,
+    listed_textures,
+    missing_warnings,
+    network_path,
+    reference,
+    remote,
+)
+
+_log = logging.getLogger(__name__)
+
+STANDARD_KEYS = ("descriptor", "material_mode", "placement", "target_collection", "skip_existing", "extra")
+FORMATS = {".glb": "glb", ".gltf": "gltf", ".fbx": "fbx"}
+CONTENT_ROOT = "/Game/Imports"
+# The roles one material can wire; height is reported as unsupported.
+MATERIAL_ROLES = ("base_color", "normal", "metallic", "roughness", "metallic_roughness", "emission")
+_MAX_NAME = 64
+_MAX_LABEL = 120
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+# Characters a Content Browser path or asset name cannot hold, and anything else that is not a word character.
+_NOT_CONTENT = re.compile(r"[^\w]+", re.UNICODE)
+_CONTENT_PATH = re.compile(r"^/Game(?:/\w+)*$", re.UNICODE)
+_GLB_MAGIC = b"glTF"
+_GLB_JSON = 0x4E4F534A
+_MAX_GLTF_JSON_BYTES = 64 * 1024 * 1024
+_BUFFER_SUFFIXES = frozenset((".bin",))
+_MESH_CLASSES = ("StaticMesh", "SkeletalMesh")
+
+
+class SceneImportError(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+# ── names ─────────────────────────────────────────────────────────────────────
+
+
+def printable(value: Any) -> str:
+    """Text without control characters, trimmed."""
+    return _CONTROL.sub("", str(value or "")).strip()
+
+
+def content_name(text: str, fallback: str = "Model") -> str:
+    """A Content Browser folder or asset name: word characters and underscores, starting with a letter."""
+    name = _NOT_CONTENT.sub("_", printable(text)).strip("_")[:_MAX_NAME].strip("_")
+    if not name:
+        return fallback
+    return name if name[0].isalpha() else f"M_{name}"
+
+
+def actor_label(text: str) -> str:
+    return printable(text)[:_MAX_LABEL].strip() or "Model"
+
+
+def unique(name: str, taken: Any, separator: str = "_") -> str:
+    """*name*, or *name* with the first free number (from 2) when *taken* says it is used."""
+    if not taken(name):
+        return name
+    number = 2
+    while taken(f"{name}{separator}{number}"):
+        number += 1
+    return f"{name}{separator}{number}"
+
+
+# ── the request ───────────────────────────────────────────────────────────────
+
+
+def _warning(code: str, message: str) -> ImportWarning:
+    return ImportWarning(code=code, message=message)
+
+
+def failed(message: str, code: str, warnings: Optional[List[ImportWarning]] = None, **context: Any) -> Dict[str, Any]:
+    result = ImportToSceneResult(success=False, warnings=list(warnings or []), error_message=message)
+    return skill_error(message, code, **context, **result.to_dict())
+
+
+def _importable(variant: AssetFileVariant) -> bool:
+    suffix = Path(variant.local_path).suffix.lower()
+    return suffix in FORMATS and variant.format.lower() in ("unknown", FORMATS[suffix])
+
+
+def pick_variant(variants: Sequence[AssetFileVariant]) -> Optional[AssetFileVariant]:
+    """The preferred importable variant, else the first importable one."""
+    for variant in variants:
+        if variant.preferred and _importable(variant):
+            return variant
+    return next((variant for variant in variants if _importable(variant)), None)
+
+
+def model_file(variant: AssetFileVariant) -> Path:
+    """The local model file a variant names; refuses anything else.
+
+    A link is followed only to check where it leads: the files beside the model
+    are looked for next to the path given.
+    """
+    text = variant.local_path
+    given = Path(text)
+    if "\x00" in text or not given.is_absolute():
+        raise SceneImportError("file_not_found", f"The model file does not exist: {given.name}")
+    # Before any file system access: opening a network path authenticates to the remote host.
+    if remote(given):
+        raise SceneImportError("file_not_found", f"{given.name} is on a network share; copy it first")
+    if not given.is_file():
+        raise SceneImportError("file_not_found", f"The model file does not exist: {given.name}")
+    real = Path(os.path.realpath(given))
+    if network_path(str(real)):
+        raise SceneImportError("file_not_found", f"{given.name} is on a network share; copy it first")
+    if real.suffix.lower() != given.suffix.lower():
+        raise SceneImportError("unsupported_format", f"{given.name} leads to {real.name}, not a glb, gltf or fbx model")
+    return given
+
+
+def _gltf_document(model: Path) -> Dict[str, Any]:
+    """The JSON document of a GLB (its JSON chunk) or a glTF file."""
+    try:
+        with model.open("rb") as stream:
+            if model.suffix.lower() == ".gltf":
+                text = stream.read(_MAX_GLTF_JSON_BYTES + 1)
+                if len(text) > _MAX_GLTF_JSON_BYTES:
+                    raise ValueError("oversized JSON document")
+            else:
+                header = stream.read(20)
+                if len(header) < 20:
+                    raise ValueError("too short")
+                magic, version, _length, size, kind = struct.unpack("<4sIIII", header)
+                if magic != _GLB_MAGIC or version != 2 or kind != _GLB_JSON:
+                    raise ValueError("no glTF 2.0 header")
+                if size > _MAX_GLTF_JSON_BYTES:
+                    raise ValueError("oversized JSON chunk")
+                text = stream.read(size)
+                if len(text) != size:
+                    raise ValueError("truncated")
+            document = json.loads(text.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise SceneImportError("unsupported_format", f"{model.name} is not a glTF 2.0 file: {exc}") from None
+    if not isinstance(document, dict):
+        raise SceneImportError("unsupported_format", f"{model.name} has no glTF JSON document")
+    return document
+
+
+def gltf_companions(model: Path, plan: CopyPlan) -> Tuple[List[str], bool]:
+    """Plan the buffers and images a GLB or glTF refers to beside it.
+
+    Returns (the images left out, whether the file has images). Unreal reads
+    them relative to the copy, so a reference that could lead out of the copy
+    folder (or to a network share) refuses the whole import, and a buffer that
+    cannot be copied too: the mesh would be broken.
+    """
+    document = _gltf_document(model)
+    missing: List[str] = []
+    for section, suffixes in (("buffers", _BUFFER_SUFFIXES), ("images", TEXTURE_SUFFIXES)):
+        items = document.get(section) or []
+        if not isinstance(items, list):
+            raise SceneImportError("unsupported_format", f"{model.name}: {section} is not a list")
+        for item in items:
+            uri = item.get("uri") if isinstance(item, dict) else None
+            if uri is None:
+                continue
+            if not isinstance(uri, str):
+                raise SceneImportError("unsupported_format", f"{model.name}: a {section} uri is not text")
+            if uri.startswith("data:"):
+                continue
+            written = None if "\\" in uri else reference(unquote(uri))
+            if written is None:
+                raise SceneImportError(
+                    "external_reference",
+                    f"{model.name} refers to {uri!r}, outside its folder; "
+                    "import a GLB that embeds its buffers and images",
+                )
+            if plan.add(model.parent / written, suffixes) is not None:
+                continue
+            if section == "buffers":
+                raise SceneImportError(
+                    "file_not_found", f"{model.name} reads {uri!r}, which is not a local .bin file beside it"
+                )
+            missing.append(written.name)
+    return list(dict.fromkeys(missing)), bool(document.get("images"))
+
+
+def _other_host(name: str) -> bool:
+    """A path on a network share, or a URL that names a host."""
+    text = name.strip()
+    if network_path(text):
+        return True
+    match = re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://([^/\\]*)", text)
+    return bool(match and match.group(1))
+
+
+def check_fbx_paths(model: Path) -> None:
+    """Refuse an FBX that names a texture on a network share or another host: Unreal would open it."""
+    names, _embedded = fbx_texture_names(model)
+    remote_names = [name for name in names if _other_host(name)]
+    if remote_names:
+        raise SceneImportError(
+            "external_reference",
+            f"{model.name} names a texture on a network share or another host "
+            f"({remote_names[0]!r}); Unreal would open it, so nothing was imported",
+        )
+
+
+def unapplied(arguments: Dict[str, Any], material_mode: str, placement: Dict[str, Any]) -> List[ImportWarning]:
+    hints = {
+        f"material_mode {material_mode}": (
+            material_mode != MaterialMode.AS_AUTHORED,
+            "Unreal keeps the materials the model file defines and applies no listed textures",
+        ),
+        "placement.parent_name": (
+            bool(placement.get("parent_name")),
+            "imported actors are placed at the level's root",
+        ),
+        "skip_existing": (
+            bool(arguments.get("skip_existing")),
+            "Unreal cannot tell whether the asset is already in the level",
+        ),
+    }
+    return [
+        _warning(ImportWarningCode.UNSUPPORTED_FEATURE, f"{name} was ignored: {reason}")
+        for name, (given, reason) in hints.items()
+        if given
+    ]
+
+
+def _vector(value: Any, name: str) -> Optional[Tuple[float, float, float]]:
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise SceneImportError("invalid_arguments", f"placement.{name} must be three numbers")
+    try:
+        numbers = tuple(float(item) for item in value)
+    except (TypeError, ValueError):
+        raise SceneImportError("invalid_arguments", f"placement.{name} must be three numbers") from None
+    if any(number != number or number in (float("inf"), float("-inf")) for number in numbers):
+        raise SceneImportError("invalid_arguments", f"placement.{name} must be finite")
+    return numbers  # type: ignore[return-value]
+
+
+def content_root(extra: Dict[str, Any]) -> str:
+    root = extra.get("content_root", CONTENT_ROOT)
+    if not isinstance(root, str) or not _CONTENT_PATH.match(root.rstrip("/")) or root.rstrip("/") == "/Game":
+        raise SceneImportError("invalid_arguments", "extra.content_root must be a folder below /Game")
+    return root.rstrip("/")
+
+
+# ── the editor ────────────────────────────────────────────────────────────────
+
+
+class UnrealEditor:
+    """The editor calls the import makes; every method runs on the editor thread."""
+
+    def __init__(self, unreal: Any) -> None:
+        self.unreal = unreal
+
+    def level_path(self) -> Optional[str]:
+        world = self.unreal.get_editor_subsystem(self.unreal.UnrealEditorSubsystem).get_editor_world()
+        return str(world.get_outermost().get_name()) if world is not None else None
+
+    def folder_has_assets(self, folder: str) -> bool:
+        assets = self.unreal.EditorAssetLibrary
+        return bool(assets.does_directory_exist(folder) and assets.list_assets(folder, recursive=True))
+
+    def import_file(self, filename: str, folder: str, name: str, fbx: Optional[Dict[str, bool]] = None) -> List[str]:
+        unreal = self.unreal
+        task = unreal.AssetImportTask()
+        task.set_editor_property("filename", filename)
+        task.set_editor_property("destination_path", folder)
+        task.set_editor_property("destination_name", name)
+        task.set_editor_property("replace_existing", False)
+        task.set_editor_property("automated", True)
+        task.set_editor_property("save", True)
+        if fbx is not None:
+            skeletal = bool(fbx.get("skeletal"))
+            options = unreal.FbxImportUI()
+            options.set_editor_property("import_mesh", True)
+            options.set_editor_property("import_as_skeletal", skeletal)
+            options.set_editor_property(
+                "mesh_type_to_import",
+                unreal.FBXImportType.FBXIT_SKELETAL_MESH if skeletal else unreal.FBXImportType.FBXIT_STATIC_MESH,
+            )
+            options.set_editor_property("import_materials", True)
+            options.set_editor_property("import_textures", True)
+            options.set_editor_property("import_animations", skeletal)
+            if not skeletal:
+                options.get_editor_property("static_mesh_import_data").set_editor_property("combine_meshes", True)
+            task.set_editor_property("options", options)
+        unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
+        return [str(path) for path in task.get_editor_property("imported_object_paths") or []]
+
+    def assets(self, folder: str) -> List[Tuple[str, str]]:
+        """(object path, class name) of every asset in *folder* and below."""
+        library = self.unreal.EditorAssetLibrary
+        found = []
+        for path in library.list_assets(folder, recursive=True):
+            asset = library.load_asset(path)
+            if asset is not None:
+                found.append((asset.get_path_name(), asset.get_class().get_name()))
+        return sorted(found)
+
+    def delete_folder(self, folder: str) -> None:
+        library = self.unreal.EditorAssetLibrary
+        if library.does_directory_exist(folder) and not library.delete_directory(folder):
+            _log.warning("Could not remove %s from the project", folder)
+
+    def build_material(self, folder: str, name: str, textures: Dict[str, str]) -> str:
+        """One Material wired from *textures* (role -> file); returns its object path."""
+        unreal = self.unreal
+        layout = {
+            "base_color": (True, "SAMPLERTYPE_COLOR", "TC_DEFAULT"),
+            "normal": (False, "SAMPLERTYPE_NORMAL", "TC_NORMALMAP"),
+            "metallic": (False, "SAMPLERTYPE_MASKS", "TC_MASKS"),
+            "roughness": (False, "SAMPLERTYPE_MASKS", "TC_MASKS"),
+            "metallic_roughness": (False, "SAMPLERTYPE_MASKS", "TC_MASKS"),
+            "emission": (True, "SAMPLERTYPE_COLOR", "TC_DEFAULT"),
+        }
+        library = unreal.MaterialEditingLibrary
+        material = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+            f"M_{name}", folder, unreal.Material, unreal.MaterialFactoryNew()
+        )
+        if material is None:
+            raise RuntimeError(f"Could not create the material M_{name}")
+        for row, (role, outputs) in enumerate(material_wiring(textures)):
+            srgb, sampler, compression = layout[role]
+            imported = self.import_file(textures[role], folder, f"T_{name}_{role}")
+            texture = next(
+                (
+                    asset
+                    for asset in map(unreal.EditorAssetLibrary.load_asset, imported)
+                    if isinstance(asset, unreal.Texture2D)
+                ),
+                None,
+            )
+            if texture is None:
+                raise RuntimeError(f"{os.path.basename(textures[role])} did not import as a texture")
+            texture.set_editor_property("srgb", srgb)
+            texture.set_editor_property("compression_settings", getattr(unreal.TextureCompressionSettings, compression))
+            if role == "normal":
+                # The maps are OpenGL style (green up); Unreal expects green down.
+                texture.set_editor_property("flip_green_channel", True)
+            node = library.create_material_expression(material, unreal.MaterialExpressionTextureSample, -420, row * 280)
+            node.set_editor_property("texture", texture)
+            node.set_editor_property("sampler_type", getattr(unreal.MaterialSamplerType, sampler))
+            for output, prop in outputs:
+                library.connect_material_property(node, output, getattr(unreal.MaterialProperty, prop))
+        library.recompile_material(material)
+        return str(material.get_path_name())
+
+    def assign_material(self, mesh_path: str, material_path: str) -> None:
+        unreal = self.unreal
+        mesh = unreal.EditorAssetLibrary.load_asset(mesh_path)
+        material = unreal.EditorAssetLibrary.load_asset(material_path)
+        if isinstance(mesh, unreal.StaticMesh):
+            for index in range(len(mesh.get_editor_property("static_materials"))):
+                mesh.set_material(index, material)
+        elif isinstance(mesh, unreal.SkeletalMesh):
+            slots = list(mesh.get_editor_property("materials"))
+            for slot in slots:
+                slot.set_editor_property("material_interface", material)
+            mesh.set_editor_property("materials", slots)
+
+    def save_folder(self, folder: str) -> bool:
+        return bool(self.unreal.EditorAssetLibrary.save_directory(folder, only_if_is_dirty=True, recursive=True))
+
+    def bounds(self, mesh_paths: Sequence[str]) -> Optional[Tuple[Tuple[float, ...], Tuple[float, ...]]]:
+        """(min, max) corners around the meshes, or None when Unreal does not report them."""
+        lows: List[Tuple[float, ...]] = []
+        highs: List[Tuple[float, ...]] = []
+        for path in mesh_paths:
+            try:
+                box = self.unreal.EditorAssetLibrary.load_asset(path).get_bounds()
+                origin = (float(box.origin.x), float(box.origin.y), float(box.origin.z))
+                extent = (float(box.box_extent.x), float(box.box_extent.y), float(box.box_extent.z))
+            except Exception:  # noqa: BLE001 - placement falls back to the asset's own origin
+                return None
+            lows.append(tuple(o - e for o, e in zip(origin, extent)))
+            highs.append(tuple(o + e for o, e in zip(origin, extent)))
+        if not lows:
+            return None
+        return tuple(min(axis) for axis in zip(*lows)), tuple(max(axis) for axis in zip(*highs))
+
+    def level_labels(self) -> List[str]:
+        actors = self.unreal.get_editor_subsystem(self.unreal.EditorActorSubsystem).get_all_level_actors()
+        return [str(actor.get_actor_label()) for actor in actors]
+
+    def spawn(self, name: str, placements: Sequence[Dict[str, Any]]) -> List[str]:
+        """Place each mesh in the open level in one undo transaction; the labels Unreal reads back."""
+        unreal = self.unreal
+        actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+        labels = []
+        with unreal.ScopedEditorTransaction(f"Import {name}"):
+            for item in placements:
+                mesh = unreal.EditorAssetLibrary.load_asset(item["mesh"])
+                actor = actors.spawn_actor_from_object(mesh, unreal.Vector(*item["location"]))
+                if actor is None:
+                    raise RuntimeError(f"Unreal did not place {item['mesh']}")
+                if item.get("rotation") is not None:
+                    x, y, z = item["rotation"]
+                    actor.set_actor_rotation(unreal.Rotator(roll=x, pitch=y, yaw=z), False)
+                if item.get("scale") is not None:
+                    actor.set_actor_scale3d(unreal.Vector(*item["scale"]))
+                actor.set_actor_label(item["label"])
+                if item.get("folder"):
+                    actor.set_folder_path(item["folder"])
+                labels.append(str(actor.get_actor_label()))
+        return labels
+
+
+def material_wiring(textures: Dict[str, Any]) -> List[Tuple[str, List[Tuple[str, str]]]]:
+    """(role, [(sampler output, material property)]) for each texture that feeds the material.
+
+    A separate metallic or roughness map wins over the packed metallic-roughness map for its output.
+    """
+    plan: List[Tuple[str, List[Tuple[str, str]]]] = []
+    for role in ("base_color", "normal", "metallic", "roughness", "emission"):
+        if role in textures:
+            output, prop = {
+                "base_color": ("RGB", "MP_BASE_COLOR"),
+                "normal": ("RGB", "MP_NORMAL"),
+                "metallic": ("R", "MP_METALLIC"),
+                "roughness": ("R", "MP_ROUGHNESS"),
+                "emission": ("RGB", "MP_EMISSIVE_COLOR"),
+            }[role]
+            plan.append((role, [(output, prop)]))
+    if "metallic_roughness" in textures:
+        packed = [("G", "MP_ROUGHNESS")] if "roughness" not in textures else []
+        packed += [("B", "MP_METALLIC")] if "metallic" not in textures else []
+        if packed:
+            plan.append(("metallic_roughness", packed))
+    return plan
+
+
+def _editor() -> UnrealEditor:
+    try:
+        import unreal  # noqa: PLC0415
+    except ImportError:
+        raise SceneImportError("host_unavailable", "The Unreal Editor's Python API is not available") from None
+    return UnrealEditor(unreal)
+
+
+# ── the import ────────────────────────────────────────────────────────────────
+
+
+def import_to_scene(arguments: Dict[str, Any], editor: Optional[UnrealEditor] = None) -> Dict[str, Any]:
+    """Import the file an ImportToSceneRequest names and return an ImportToSceneResult."""
+    if arguments.get("source_path"):
+        return failed("Pass either descriptor or source_path, not both", "invalid_arguments")
+    if arguments.get("descriptor") is None:
+        return failed("descriptor is required", "invalid_descriptor")
+    try:
+        desc = AssetDescriptor.from_dict(arguments["descriptor"])
+        desc.validate()
+    except (AssetImportValidationError, AttributeError, KeyError, TypeError, ValueError) as exc:
+        return failed(f"Invalid AssetDescriptor: {exc}", "invalid_descriptor")
+    extra = {} if arguments.get("extra") is None else arguments["extra"]
+    placement = {} if arguments.get("placement") is None else arguments["placement"]
+    if not isinstance(extra, dict) or not isinstance(placement, dict):
+        return failed("extra and placement must be objects", "invalid_arguments")
+    material_mode = arguments.get("material_mode") or MaterialMode.AS_AUTHORED
+    try:
+        root = content_root(extra)
+        location = _vector(placement.get("translate"), "translate") or (0.0, 0.0, 0.0)
+        rotation = _vector(placement.get("rotate"), "rotate")
+        scale = _vector(placement.get("scale"), "scale")
+    except SceneImportError as exc:
+        return failed(str(exc), exc.code)
+    place = extra.get("place", True) is not False
+    variant = pick_variant(list(desc.variants))
+    if variant is None:
+        formats = sorted({variant.format for variant in desc.variants})
+        return failed(f"Unreal imports glb, gltf, fbx, not {', '.join(formats)}", "unsupported_format")
+    try:
+        model = model_file(variant)
+    except SceneImportError as exc:
+        return failed(str(exc), exc.code)
+    model_format = FORMATS[model.suffix.lower()]
+    warnings = unapplied(arguments, material_mode, placement)
+
+    descriptor_extra = desc.extra if isinstance(desc.extra, dict) else {}
+    label = printable(descriptor_extra.get("display_name")) or printable(desc.asset_id) or model.stem
+    copy_stem = file_name(model.stem, "model")[:_MAX_NAME] or "model"
+    copy_name = f"{copy_stem}{model.suffix.lower()}"
+    plan = CopyPlan(model.parent, [copy_name], {f"{model.stem}.fbm": f"{copy_stem}.fbm"})
+    has_images = False
+    try:
+        skipped: List[str] = []
+        if model_format == "fbx":
+            check_fbx_paths(model)
+            missing, skipped = fbx_companions(model, plan)
+        else:
+            missing, has_images = gltf_companions(model, plan)
+        textures, refused = listed_textures(descriptor_extra.get("textures"), plan)
+    except SceneImportError as exc:
+        return failed(str(exc), exc.code, warnings)
+    except OSError as exc:
+        return failed(f"Could not read {model.name}: {exc}", "copy_failed", warnings)
+    warnings.extend(missing_warnings(model.name, missing, refused, skipped))
+
+    try:
+        editor = editor or _editor()
+    except SceneImportError as exc:
+        return failed(str(exc), exc.code, warnings)
+    name = content_name(label)
+    folder = f"{root}/{unique(name, lambda candidate: editor.folder_has_assets(f'{root}/{candidate}'))}"
+
+    work = Path(tempfile.mkdtemp(prefix="meshy-dcc-unreal-import-"))
+    try:
+        try:
+            for source, relative in plan.entries():
+                destination = work / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, destination)
+            shutil.copyfile(model, work / copy_name)
+        except OSError as exc:
+            return failed(f"Could not copy {model.name} for the import: {exc}", "copy_failed", warnings)
+        return _import(
+            editor,
+            desc,
+            extra,
+            warnings,
+            model=model,
+            model_format=model_format,
+            work_model=work / copy_name,
+            textures={role: str(work / relative) for role, relative in textures.items()},
+            has_images=has_images,
+            material_mode=material_mode,
+            label=label,
+            folder=folder,
+            place=place,
+            target=printable(arguments.get("target_collection")),
+            transform=(location, rotation, scale),
+        )
+    finally:
+        # Unreal has read every file into the project's own assets by now.
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _import(
+    editor: UnrealEditor,
+    desc: AssetDescriptor,
+    extra: Dict[str, Any],
+    warnings: List[ImportWarning],
+    *,
+    model: Path,
+    model_format: str,
+    work_model: Path,
+    textures: Dict[str, str],
+    has_images: bool,
+    material_mode: str,
+    label: str,
+    folder: str,
+    place: bool,
+    target: str,
+    transform: Tuple[Any, Any, Any],
+) -> Dict[str, Any]:
+    name = folder.rsplit("/", 1)[-1]
+    animation = extra.get("animation") is True
+    fbx = {"skeletal": animation} if model_format == "fbx" else None
+    try:
+        editor.import_file(str(work_model), folder, name if fbx is not None else "", fbx)
+        assets = editor.assets(folder)
+        if fbx is not None and fbx["skeletal"] and not _meshes(assets):
+            # An FBX without a skinned mesh: Unreal's skeletal import adds nothing; import it as a static mesh.
+            editor.delete_folder(folder)
+            editor.import_file(str(work_model), folder, name, {"skeletal": False})
+            assets = editor.assets(folder)
+            if _meshes(assets):
+                warnings.append(
+                    _warning(
+                        ImportWarningCode.ANIMATION_STRIPPED,
+                        f"{model.name} has no skinned mesh, so it was imported as a static mesh without animation",
+                    )
+                )
+    except Exception as exc:  # noqa: BLE001 - the editor raises its own error types
+        editor.delete_folder(folder)
+        return failed(f"Unreal could not import {model.name}: {exc}", "import_failed", warnings)
+    meshes = _meshes(assets)
+    if not meshes:
+        editor.delete_folder(folder)
+        return failed(f"{model.name} has no mesh Unreal can import; nothing was imported", "nothing_imported", warnings)
+
+    material = _material(editor, folder, name, textures, material_mode, has_images, warnings)
+    try:
+        if not editor.save_folder(folder):
+            raise RuntimeError("save_directory returned false")
+    except Exception as exc:  # noqa: BLE001 - the assets are imported; saving is reported
+        warnings.append(
+            _warning(
+                ImportWarningCode.UNSUPPORTED_FEATURE,
+                f"Some assets in {folder} are not saved yet ({exc}); save them before closing the editor",
+            )
+        )
+
+    animations = [path for path, kind in assets if kind == "AnimSequence"]
+    if extra.get("animation") is False and animations:
+        warnings.append(
+            _warning(
+                ImportWarningCode.UNSUPPORTED_FEATURE,
+                "extra.animation false was ignored: Unreal imports the animation the file has",
+            )
+        )
+    nodes, actors, level = _place(editor, meshes, label, folder, place, target, transform, warnings)
+    outcome = ImportToSceneResult(
+        success=True,
+        imported_nodes=nodes,
+        warnings=warnings,
+        extra={
+            "asset_id": desc.asset_id,
+            "format": model_format,
+            "folder": folder,
+            "assets": [path for path, _kind in assets] + ([material] if material else []),
+            "meshes": meshes,
+            "material": material,
+            "animations": animations,
+            "actors": actors,
+            "level": level,
+        },
+    )
+    where = f" and placed it in {level}" if actors else ""
+    return skill_success(
+        f"Imported {model_format} model into {folder}{where}.",
+        prompt="The assets are saved; the level is not. Read the actor back with meshy_unreal__inspect_model.",
+        **outcome.to_dict(),
+    )
+
+
+def _meshes(assets: Sequence[Tuple[str, str]]) -> List[str]:
+    return [path for path, kind in assets if kind in _MESH_CLASSES]
+
+
+def _material(
+    editor: UnrealEditor,
+    folder: str,
+    name: str,
+    textures: Dict[str, str],
+    material_mode: str,
+    has_images: bool,
+    warnings: List[ImportWarning],
+) -> Optional[str]:
+    """Build and assign the material from the listed textures; any problem is a warning."""
+    if not textures or material_mode != MaterialMode.AS_AUTHORED:
+        return None
+    if "height" in textures:
+        warnings.append(
+            _warning(ImportWarningCode.UNSUPPORTED_FEATURE, "The height map was imported with no material input")
+        )
+    usable = {role: path for role, path in textures.items() if role in MATERIAL_ROLES}
+    if "base_color" not in usable:
+        warnings.append(
+            _warning(
+                ImportWarningCode.MATERIAL_FALLBACK,
+                "No base_color texture was given, so the model keeps its own materials; "
+                f"these maps were not used: {', '.join(sorted(textures))}",
+            )
+        )
+        return None
+    unknown = sorted(set(textures) - set(MATERIAL_ROLES) - {"height"})
+    if unknown:
+        warnings.append(
+            _warning(ImportWarningCode.UNSUPPORTED_FEATURE, f"These maps were not used: {', '.join(unknown)}")
+        )
+    try:
+        material = editor.build_material(folder, name, usable)
+        for mesh in _meshes(editor.assets(folder)):
+            editor.assign_material(mesh, material)
+    except Exception as exc:  # noqa: BLE001 - the model is imported; the material is reported
+        warnings.append(_warning(ImportWarningCode.MATERIAL_FALLBACK, f"The model keeps its own materials: {exc}"))
+        return None
+    if has_images:
+        warnings.append(
+            _warning(
+                ImportWarningCode.MATERIAL_FALLBACK,
+                "The listed textures replace the materials the model file brought along",
+            )
+        )
+    return material
+
+
+def _place(
+    editor: UnrealEditor,
+    meshes: List[str],
+    label: str,
+    folder: str,
+    place: bool,
+    target: str,
+    transform: Tuple[Any, Any, Any],
+    warnings: List[ImportWarning],
+) -> Tuple[List[str], List[Dict[str, Any]], Optional[str]]:
+    """(imported_nodes, placed actors, level): the actor labels, or the mesh names when nothing is placed."""
+    asset_names = [path.rsplit("/", 1)[-1].split(".", 1)[0] for path in meshes]
+    if not place:
+        return asset_names, [], None
+    try:
+        level = editor.level_path()
+    except Exception as exc:  # noqa: BLE001
+        level, reason = None, str(exc)
+    else:
+        reason = "no level is open" if not level else f"the open level {level} is not part of the project"
+    if not level or not level.startswith(("/Game/", "/Temp/")):
+        warnings.append(
+            _warning(
+                ImportWarningCode.UNSUPPORTED_FEATURE,
+                f"The model was imported into {folder} but not placed: {reason}",
+            )
+        )
+        return asset_names, [], level
+    location, rotation, scale = transform
+    corners = editor.bounds(meshes)
+    if corners is not None:
+        low, high = corners
+        # The base of the model goes to the location, centred on it; the models are centred on their origin.
+        location = (
+            location[0] - (low[0] + high[0]) / 2,
+            location[1] - (low[1] + high[1]) / 2,
+            location[2] - low[2],
+        )
+    base = actor_label(label)
+    labels = set(editor.level_labels())
+    group = "/".join(part for part in (target, base if len(meshes) > 1 else "") if part)
+    placements = []
+    collided = False
+    for mesh, asset in zip(meshes, asset_names):
+        wanted = base if len(meshes) == 1 else f"{base}_{asset}"
+        chosen = unique(wanted, lambda candidate: candidate in labels)
+        collided = collided or chosen != wanted
+        labels.add(chosen)
+        placements.append(
+            {
+                "mesh": mesh,
+                "label": chosen,
+                "location": list(location),
+                "rotation": list(rotation) if rotation else None,
+                "scale": list(scale) if scale else None,
+                "folder": group,
+            }
+        )
+    try:
+        placed = editor.spawn(label, placements)
+    except Exception as exc:  # noqa: BLE001 - the assets are imported and saved
+        warnings.append(
+            _warning(
+                ImportWarningCode.UNSUPPORTED_FEATURE,
+                f"The model was imported into {folder} but could not be placed: {exc}",
+            )
+        )
+        return asset_names, [], level
+    if collided:
+        warnings.append(
+            _warning(
+                ImportWarningCode.NAMES_COLLIDED,
+                f"The level already has an actor named {base}, so the new one is named {placed[0]}",
+            )
+        )
+    actors = [
+        {"label": actor, "mesh": item["mesh"], "location": item["location"]} for actor, item in zip(placed, placements)
+    ]
+    return placed, actors, level
+
+
+__all__ = [
+    "CONTENT_ROOT",
+    "FORMATS",
+    "STANDARD_KEYS",
+    "SceneImportError",
+    "UnrealEditor",
+    "content_name",
+    "import_to_scene",
+    "material_wiring",
+]

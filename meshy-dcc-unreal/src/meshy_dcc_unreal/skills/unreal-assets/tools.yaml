@@ -29,7 +29,16 @@ tools:
       on-failure: [dcc_diagnostics__screenshot, dcc_diagnostics__audit_log]
 
   - name: import_asset
-    description: Import a source file into a Content Browser destination folder; USD sources require the USDImporter plugin.
+    description: >-
+      Import a source file into a Content Browser destination folder; USD sources require the
+      USDImporter plugin. Instead of source_path, takes a standard scene import request (descriptor,
+      material_mode, placement, target_collection, skip_existing, extra): then a GLB, glTF or FBX
+      model and the files it reads are copied to a work folder and imported into a new
+      /Game/Imports/<name> folder (saved, a number added when the folder already holds assets),
+      descriptor.extra.textures becomes one PBR material, each mesh is placed in the open level
+      through one undo transaction with its base at placement.translate, and the result lists the
+      actor labels in imported_nodes with warnings. The level is left unsaved; never repeat it when
+      the outcome is unknown.
     source_file: scripts/import_asset.py
     execution: sync
     affinity: main
@@ -40,12 +49,26 @@ tools:
     idempotent: false
     input_schema:
       type: object
-      required: [source_path]
       properties:
         source_path:
           type: string
           minLength: 1
-          description: Absolute path to the source file on disk.
+          description: Absolute path to the source file on disk. Use instead of descriptor.
+        descriptor:
+          type: object
+          additionalProperties: true
+          description: AssetDescriptor with asset_id and variants[].local_path (absolute). Use instead of source_path.
+        material_mode: {type: string, enum: [as_authored, default_gray, skip]}
+        placement:
+          type: object
+          additionalProperties: true
+          description: translate (where the base of the model goes, in centimetres), rotate (degrees), scale.
+        target_collection: {type: string, description: World Outliner folder for the placed actors.}
+        skip_existing: {type: boolean}
+        extra:
+          type: object
+          additionalProperties: true
+          description: "animation (import an FBX as a skeletal mesh with its animation), place (false imports without placing), content_root (a folder below /Game, default /Game/Imports)."
         destination_path:
           type: string
           description: Content Browser destination folder.

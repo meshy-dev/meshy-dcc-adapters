@@ -417,7 +417,14 @@ def test_affected_tool_input_schemas_remain_backward_compatible() -> None:
     by_name = {tool["name"]: tool for tool in assets + cinematics + automation}
 
     assert by_name["import_static_groom"]["input_schema"]["required"] == ["source_path"]
+    # The older arguments stay; the standard scene import request was added beside them.
     assert set(by_name["import_asset"]["input_schema"]["properties"]) == {
+        "descriptor",
+        "material_mode",
+        "placement",
+        "target_collection",
+        "skip_existing",
+        "extra",
         "source_path",
         "destination_path",
         "asset_name",

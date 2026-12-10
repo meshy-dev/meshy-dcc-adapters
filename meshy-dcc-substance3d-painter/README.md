@@ -73,6 +73,25 @@ user opened is never stopped this way.
   materials; import resources; bake mesh maps as a job; build an export preset
   and export textures with readback; `execute_materialized_script` for a
   script materialized by core.
+
+### Scene import
+
+`painter-project` `create_project` is the scene import tool the adapter
+declares to Meshy DCC Core (`glb`, `fbx`, `obj`, no animation). Painter cannot
+add a mesh to an open project, so with a standard scene import request:
+
+- With no project open, it creates a project from the model (OpenGL normal
+  maps and 2048 by default) and returns its texture sets in `imported_nodes`.
+  `descriptor.extra.textures` (local image files only) become one fill layer
+  on every texture set. The project is not saved; its default save path is
+  `project_path` when given, else `<profile>/projects/<name>.spp`, numbered
+  when the file exists.
+- With a project open, it changes nothing and returns `needs_action`
+  (`project_already_open`, offering only `close_and_new`). Calling again with
+  `extra.conflict_policy: close_and_new` closes a project that has no unsaved
+  changes and creates the new one.
+
+Checked on Painter 12.2 for Windows.
 - `painter-material`: per-layer channel inventory and uniform channel values.
 - `painter-compositing`: layer visibility, opacity, blending mode.
 - `painter-lighting`: environment map, exposure and rotation (Painter has no

@@ -10,6 +10,7 @@ from meshy_dcc_core import DccServerOptions, HostExecutionBridge
 from meshy_dcc_core.server_base import DccServerBase
 
 from meshy_dcc_substance3d_painter.__version__ import __version__
+from meshy_dcc_substance3d_painter._scene_import_capability import publish_scene_import
 
 DEFAULT_PORT = 0
 SERVER_NAME = "meshy-dcc-substance3d-painter"
@@ -47,6 +48,12 @@ class SubstancePainterMcpServer(DccServerBase):
         )
         if not self.load_skill("painter-diagnostics"):
             raise RuntimeError("Painter diagnostics skill could not be loaded")
+
+    def start(self, *args: Any, **kwargs: Any) -> Any:
+        """Start the server and declare scene import as soon as the instance is registered."""
+        handle = super().start(*args, **kwargs)
+        self._gateway_capabilities = publish_scene_import(handle, getattr(self, "_gateway_capabilities", None))
+        return handle
 
     def _version_string(self) -> str:
         return painter_version()
