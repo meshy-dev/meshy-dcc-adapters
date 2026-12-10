@@ -164,9 +164,11 @@ tools:
       material_mode, extra ...): with no project open it creates one from the GLB, FBX or OBJ
       (project_path optional: by default <Painter profile>/projects/<name>.spp, a number added when
       taken), turns descriptor.extra.textures into one fill layer per texture set and lists the
-      texture sets in imported_nodes. With a project open it changes nothing and returns
-      needs_action project_already_open; extra.conflict_policy close_and_new closes a project
-      without unsaved changes first. The new project is not saved.
+      texture sets in imported_nodes. A model naming a file on another host, or a GLB buffer or
+      image or OBJ material library outside its folder, is refused (external_reference). With a
+      project open it changes nothing and returns needs_action project_already_open;
+      extra.conflict_policy close_and_new closes a project without unsaved changes first. The new
+      project is not saved.
     input_schema:
       type: object
       additionalProperties: false

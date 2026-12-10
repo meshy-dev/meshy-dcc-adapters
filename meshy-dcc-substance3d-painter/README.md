@@ -94,14 +94,20 @@ add a mesh to an open project, so with a standard scene import request:
   `project_path` when given, else `<profile>/projects/<name>.spp`, numbered
   when the file exists.
 - With a project open, it changes nothing and returns `needs_action`
-  (`project_already_open`, offering only `close_and_new`). Calling again with
+  (`project_already_open`, offering only `close_and_new`, and nothing when the
+  project has unsaved changes). Calling again with
   `extra.conflict_policy: close_and_new` closes a project that has no unsaved
   changes and creates the new one.
+- Before Painter opens the model, the paths inside it are read: a model that
+  names a file on another host (a network share or a URL), or a GLB buffer or
+  image or an OBJ material library outside its folder, is refused with
+  `external_reference`, and one that cannot be read whole with
+  `model_unreadable`.
 
-Painter loads a new project only after its startup has finished; while a
-startup dialog is still open, the import waits and then fails, saying the
-mesh is still loading. Checked on Painter 12.2 for Windows; other Painter
-versions and macOS are unverified.
+While Painter shows a dialog (such as one at startup), the import creates
+nothing and asks for the dialog to be closed first. The import waits for
+Painter to load the new mesh for up to about 100 seconds. Checked on Painter
+12.2 for Windows; other Painter versions and macOS are unverified.
 
 ## Development
 

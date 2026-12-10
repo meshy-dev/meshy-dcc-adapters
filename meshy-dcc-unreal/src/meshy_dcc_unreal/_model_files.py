@@ -11,7 +11,10 @@ textures. None of these names is trusted:
 - a file in the model's folder must stay inside that folder once links are
   followed, and a listed texture elsewhere must not be a link;
 - a texture is an image file; no link in the ``.fbm`` folder, or the folder
-  itself when it is one, is followed.
+  itself when it is one, is followed;
+- an FBX that gives a path on another host (a network share, a device path or
+  a URL), or a local path through a link to a network share, is refused: the
+  importer would open it. Every path in the file is read, in pieces.
 
 A file that may not be copied is left out and reported; nothing replaces a
 file already planned.
@@ -24,7 +27,7 @@ import re
 import stat
 import struct
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, BinaryIO, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from meshy_dcc_core.asset_import import ImportWarning, ImportWarningCode
 
@@ -61,6 +64,41 @@ _FBX_ASCII_NAME = re.compile(r'^\s*(?:FileName|Filename|RelativeFilename)\s*:\s*
 _MAX_FBX_NODES = 2_000_000
 _MAX_FBX_DEPTH = 64
 _MAX_NAME_BYTES = 4096
+# A URL scheme; a drive letter (C:) is one character and is not one.
+_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+:")
+# The FBX is read in pieces, never memory mapped: a file cut short meanwhile
+# makes a mapping crash the process instead of raising.
+_CHUNK = 8 * 1024 * 1024
+_MAX_PATH_BYTES = 4096
+_MAX_FBX_PATHS = 100_000
+# Where an FBX keeps a path: the FileName, Filename and RelativeFilename of a
+# texture or video, a KString property flagged XRefUrl (FBX 7, such as a
+# video's Path) and the charptr Path or RelPath of FBX 6.
+_FBX_PATH_KEY = re.compile(rb"RelativeFilename|FileName|Filename|XRefUrl|charptr")
+_FBX_ASCII_PATH = re.compile(
+    rb'(?<![\w|])(?:RelativeFilename|FileName|Filename)\s*:\s*"([^"]*)"'
+    rb'|"[^"]*",\s*"KString",\s*"XRefUrl",\s*"[^"]*",\s*"([^"]*)"'
+    rb'|"(?:Rel)?Path",\s*"charptr",\s*"[^"]*",\s*"([^"]*)"'
+)
+# What comes before the key in a binary FBX property: the type before XRefUrl,
+# the name before charptr (each a string property: S, a 4-byte length, bytes).
+_FBX_BINARY_BEFORE = {b"XRefUrl": (b"KStringS\x07\x00\x00\x00",), b"charptr": (b"PathS\x07\x00\x00\x00",)}
+# The same paths read on from the key, across line ends: the ASCII FBX reader takes them as spaces.
+_FBX_ASCII_AFTER = re.compile(
+    rb'(?:RelativeFilename|FileName|Filename)\s*:\s*"([^"]*)"'
+    rb'|XRefUrl"\s*,\s*"[^"]*"\s*,\s*"([^"]*)"'
+    rb'|charptr"\s*,\s*"[^"]*"\s*,\s*"([^"]*)"'
+)
+_FBX_ASCII_KEY_ONLY = re.compile(rb"(?:RelativeFilename|FileName|Filename)\s*:\s*")
+_CONTROL = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+class ModelFileError(Exception):
+    """A refused model: ``code`` is ``external_reference`` or ``model_unreadable``."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def file_name(text: str, fallback: str) -> str:
@@ -87,16 +125,22 @@ def _remote_drive(path: str) -> bool:
 
 
 def network_path(path: str) -> bool:
-    """UNC (``\\\\server\\share``, ``//server/share``, ``\\\\?\\UNC\\``), device paths, or a mapped
-    network drive. Mapped drives are recognised on Windows only."""
+    """UNC (``\\\\server\\share``, ``//server/share``, ``\\\\?\\UNC\\``), device paths
+    (``\\\\.\\``), or a mapped network drive. Mapped drives are recognised on Windows only."""
     text = path.strip()
     # The extended form of a local drive path (\\?\C:\...) is still local.
-    extended = re.match(r"^[\\/]{2}[?.][\\/]([A-Za-z]:[\\/].*)$", text, re.DOTALL)
+    extended = re.match(r"^[\\/]{2}\?[\\/]([A-Za-z]:[\\/].*)$", text, re.DOTALL)
     if extended:
         text = extended.group(1)
     if text[:2] in ("\\\\", "//", "\\/", "/\\"):
         return True
     return _remote_drive(text)
+
+
+def other_host(name: str) -> bool:
+    """A path on a network share or a device, or a URL (``file:``, ``https:`` ...)."""
+    text = name.strip()
+    return network_path(text) or bool(_SCHEME.match(text))
 
 
 def link_reaches_network(path: str) -> bool:
@@ -137,17 +181,26 @@ def reference(text: str) -> Optional[PurePosixPath]:
     ``..`` part. A backslash counts as a separator, as Windows tools write one.
     """
     written = text.strip().replace("\\", "/")
-    if (
-        not written
-        or "\x00" in written
-        or written.startswith("/")
-        or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", written)
-    ):
+    if not written or "\x00" in written or written.startswith("/") or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", written):
         return None
     parts = [part for part in written.split("/") if part not in ("", ".")]
     if not parts or ".." in parts:
         return None
     return PurePosixPath(*parts)
+
+
+def reaches_network(name: str, folders: Sequence[Path]) -> bool:
+    """Whether a local path a model gives (absolute, or relative to one of *folders*) leads through a
+    link to a network path; only links are read, nothing is opened."""
+    text = name.strip().strip('"')
+    if not text or "\x00" in text:
+        return False
+    if os.name != "nt":
+        # Windows tools write a backslash between folders.
+        text = text.replace("\\", "/")
+    path = Path(text)
+    candidates = [path] if path.is_absolute() else [folder / path for folder in folders]
+    return any(link_reaches_network(str(candidate)) for candidate in candidates)
 
 
 def _within(path: Path, folder: Path) -> bool:
@@ -186,7 +239,7 @@ def placed(
         relative = lexical.relative_to(lexical_folder)
     elif _within(real, real_folder):
         relative = real.relative_to(real_folder)
-    elif anywhere and not os.path.islink(lexical):
+    elif anywhere and not is_link(lexical):
         relative = Path(lexical.name)
     else:
         return None
@@ -205,9 +258,7 @@ class CopyPlan:
     folder name of the source (an FBX's ``<stem>.fbm``) to its name in the copy.
     """
 
-    def __init__(
-        self, folder: Path, taken: Iterable[str], rename: Optional[Dict[str, str]] = None
-    ) -> None:
+    def __init__(self, folder: Path, taken: Iterable[str], rename: Optional[Dict[str, str]] = None) -> None:
         self.folder = folder
         self.files: Dict[str, Tuple[Path, PurePosixPath]] = {}
         self._sources: Dict[Path, PurePosixPath] = {}
@@ -251,9 +302,7 @@ class CopyPlan:
             # A role is a word added to a file name; it never adds a folder.
             label = re.sub(r"[^\w-]+", "_", tag).strip("_") or "texture"
             label = label if number == 1 else f"{label}_{number}"
-            candidate = candidate.with_name(
-                f"{PurePosixPath(parts[-1]).stem}_{label}{candidate.suffix}"
-            )
+            candidate = candidate.with_name(f"{PurePosixPath(parts[-1]).stem}_{label}{candidate.suffix}")
             number += 1
         self.files[str(candidate).lower()] = (real, candidate)
         self._sources[real] = candidate
@@ -487,3 +536,120 @@ def missing_warnings(
             )
         )
     return warnings
+
+
+# ── paths an FBX gives the importer ──────────────────────────────────────────
+
+
+def _read_at(stream: BinaryIO, at: int, size: int) -> bytes:
+    stream.seek(at)
+    return stream.read(size)
+
+
+def _binary_string(stream: BinaryIO, at: int) -> Optional[Tuple[bytes, int]]:
+    """The binary FBX string property at *at* (``S``, a 4-byte length, the bytes) and the offset after it."""
+    head = _read_at(stream, at, 5)
+    if len(head) < 5 or head[:1] != b"S":
+        return None
+    length = int.from_bytes(head[1:], "little")
+    return stream.read(min(length, _MAX_PATH_BYTES)), at + 5 + length
+
+
+def _uncommented(line: bytes) -> bytes:
+    """An ASCII FBX line up to its ``;`` comment, if it has one outside quotes."""
+    if b";" not in line:
+        return line
+    quoted = False
+    for index, byte in enumerate(line):
+        if byte == 0x22:
+            quoted = not quoted
+        elif byte == 0x3B and not quoted:
+            return line[:index]
+    return line
+
+
+def _fbx_paths_at(stream: BinaryIO, at: int, key: bytes) -> List[bytes]:
+    """The paths the FBX gives where *key* starts at *at*, read as binary and as ASCII.
+
+    In a binary FBX a node name follows its length byte and comes before its
+    string property, and a property is a run of string properties (name, type,
+    flag, label, value). In an ASCII FBX the line is read without its comment,
+    and a line of text longer than what is read is refused rather than left
+    unchecked.
+    """
+    begin = max(0, at - _MAX_PATH_BYTES)
+    before = _read_at(stream, begin, at - begin)
+    end = at + len(key)
+    if key in _FBX_BINARY_BEFORE:
+        binary = before.endswith(_FBX_BINARY_BEFORE[key])
+        label = _binary_string(stream, end) if binary else None
+        value = _binary_string(stream, label[1]) if label is not None else None
+    else:
+        value = _binary_string(stream, end) if before[-1:] == bytes([len(key)]) else None
+    paths = [] if value is None else [value[0]]
+    after = _read_at(stream, at, 2 * _MAX_PATH_BYTES)
+    if value is None:
+        spread = _FBX_ASCII_AFTER.match(after)
+        if spread is not None:
+            paths.append(next(group for group in spread.groups() if group is not None))
+        elif len(after) == 2 * _MAX_PATH_BYTES and _FBX_ASCII_KEY_ONLY.fullmatch(after):
+            raise ModelFileError("model_unreadable", "a texture path of the FBX is too far from its key to check")
+    window = before + after
+    line_start = window.rfind(b"\n", 0, len(before)) + 1
+    line_end = window.find(b"\n", len(before))
+    line = window[line_start : len(window) if line_end < 0 else line_end]
+    cut = (begin > 0 and not line_start) or (line_end < 0 and len(after) == 2 * _MAX_PATH_BYTES)
+    if value is None and cut and not _CONTROL.search(line):
+        raise ModelFileError("model_unreadable", "a line of the FBX is too long to check for texture paths")
+    for match in _FBX_ASCII_PATH.finditer(_uncommented(line)):
+        paths.append(next(group for group in match.groups() if group is not None))
+    return paths
+
+
+def _fbx_paths(stream: BinaryIO) -> Iterator[bytes]:
+    """Each path an FBX (binary or ASCII) gives, as written; read in pieces."""
+    offset, tail, keys = 0, b"", 0
+    while True:
+        stream.seek(offset + len(tail))
+        chunk = stream.read(_CHUNK)
+        if not chunk:
+            return
+        data = tail + chunk
+        for match in _FBX_PATH_KEY.finditer(data):
+            # A key that ends inside the tail was found with the previous piece.
+            if match.end() <= len(tail):
+                continue
+            keys += 1
+            if keys > _MAX_FBX_PATHS:
+                raise ModelFileError("model_unreadable", f"the FBX gives more than {_MAX_FBX_PATHS} paths to check")
+            yield from _fbx_paths_at(stream, offset + match.start(), match.group())
+        # A key cut by the end of this piece is found whole with the next one.
+        keep = min(len(data), len(b"RelativeFilename") - 1)
+        offset, tail = offset + len(data) - keep, data[len(data) - keep :]
+
+
+def check_fbx(model: Path) -> None:
+    """Refuse an FBX that gives a path on another host, or a local one through a link to a network
+    share; every path in the file is read.
+
+    Raises :class:`ModelFileError`; a file that cannot be read is ``model_unreadable``.
+    """
+    seen = set()
+    try:
+        with model.open("rb") as stream:
+            for raw in _fbx_paths(stream):
+                if raw in seen:
+                    continue
+                seen.add(raw)
+                # A path that is not UTF-8 still reaches the host.
+                name = raw.decode("utf-8", "replace")
+                if other_host(name) or reaches_network(name, [model.parent]):
+                    raise ModelFileError(
+                        "external_reference", f"{model.name} names a file on another host: {name[:200]!r}"
+                    )
+    except ModelFileError as exc:
+        if exc.code == "model_unreadable":
+            raise ModelFileError("model_unreadable", f"{model.name}: {exc}") from None
+        raise
+    except OSError as exc:
+        raise ModelFileError("model_unreadable", f"{model.name} could not be read: {exc}") from None

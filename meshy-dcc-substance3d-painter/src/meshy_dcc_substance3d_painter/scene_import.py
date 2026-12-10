@@ -16,10 +16,18 @@ mesh, and ``reload_mesh`` would replace the open project's mesh. So:
   first when it has no unsaved changes. ``import_resource`` (importing into the
   open project) is not offered.
 
+Before Painter opens the model, the files it names are checked (see
+:mod:`meshy_dcc_substance3d_painter._model_files`): a model that names a file
+on another host, or a GLB buffer or image or an OBJ material library outside
+its folder, is refused with ``external_reference``; one that cannot be read
+whole with ``model_unreadable``. While Painter shows a dialog, nothing is
+created: the dialog is waiting for the user.
+
 ``descriptor.extra.textures`` are imported into the project as resources and
 become one fill layer on every texture set (base colour, normal, metallic,
 roughness, emission, height). Only local image files are read, never a file on
-a network share or a link. A failure there is a warning: the project stays.
+a network share, nor a link that leaves the model's folder. A failure there is
+a warning: the project stays.
 
 The project is not saved. Its default save path is ``project_path`` when given,
 else ``<Painter profile>/projects/<name>.spp`` with a number added when that
@@ -30,9 +38,9 @@ from __future__ import annotations
 
 import os
 import re
-import struct
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from meshy_dcc_core.asset_import import (
@@ -46,7 +54,15 @@ from meshy_dcc_core.asset_import import (
 )
 from meshy_dcc_core.skill import skill_error, skill_success
 
-from meshy_dcc_substance3d_painter._model_files import TEXTURE_SUFFIXES, file_name, is_link, network_path, remote
+from meshy_dcc_substance3d_painter._model_files import (
+    ModelFileError,
+    check_model,
+    file_name,
+    is_link,
+    network_path,
+    remote,
+    texture_file,
+)
 
 STANDARD_KEYS = ("descriptor", "material_mode", "placement", "target_collection", "skip_existing", "extra")
 FORMATS = {".glb": "glb", ".fbx": "fbx", ".obj": "obj"}
@@ -63,12 +79,14 @@ CHANNELS = {
     "height": ("Height", "L16F"),
 }
 _MAX_NAME = 64
-# One import fits in this, inside the tool's 110 s and the caller's 120 s. project.create returns
-# before Painter has loaded the mesh: the import waits for it, keeping time for the listed textures.
+# One import fits in this, inside the tool's 110 s and the caller's 120 s: the listed textures
+# are applied until then, and what is left is a warning.
 CALL_SECONDS = 100
-TEXTURE_SECONDS = 20
+# project.create returns before Painter can edit the new project: the import waits for it until
+# CALL_SECONDS, and at least LOAD_GRACE_SECONDS after create returns, but never past LIMIT_SECONDS.
+LOAD_GRACE_SECONDS = 5
+LIMIT_SECONDS = 105
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-_GLB_MAGIC = b"glTF"
 
 
 class SceneImportError(Exception):
@@ -131,47 +149,24 @@ def model_file(variant: AssetFileVariant) -> Path:
     return given
 
 
-def listed_textures(textures: Any) -> Tuple[Dict[str, Path], List[str]]:
-    """(role -> image file, roles left out) for ``descriptor.extra.textures``.
+def listed_textures(textures: Any, folder: Path) -> Tuple[Dict[str, Path], List[str]]:
+    """(role -> the image file it leads to, roles left out) for ``descriptor.extra.textures``.
 
-    A texture is a local image file given by an absolute path; a link, a file
-    on a network share and anything else is left out.
+    A texture is a local image file given by an absolute path: one in the
+    model's *folder* must stay inside it once links are followed, one elsewhere
+    must not be a link, and nothing on a network share is read.
     """
     picked: Dict[str, Path] = {}
     refused: List[str] = []
     if not isinstance(textures, dict):
         return picked, refused
     for role, value in textures.items():
-        path = Path(value) if isinstance(value, str) and value and "\x00" not in value else None
-        usable = (
-            path is not None
-            and path.is_absolute()
-            and path.suffix.lower() in TEXTURE_SUFFIXES
-            and not remote(path)
-            and not is_link(path)
-            and path.is_file()
-        )
-        if usable:
-            picked[str(role)] = path  # type: ignore[assignment]
-        else:
+        path = texture_file(value, folder)
+        if path is None:
             refused.append(str(role))
+        else:
+            picked[str(role)] = path
     return picked, refused
-
-
-def glb_has_images(model: Path) -> bool:
-    """Whether a GLB's JSON chunk lists images (Painter does not apply them)."""
-    try:
-        with model.open("rb") as stream:
-            header = stream.read(20)
-            if len(header) < 20:
-                return False
-            magic, _version, _length, size, _kind = struct.unpack("<4sIIII", header)
-            if magic != _GLB_MAGIC:
-                return False
-            chunk = stream.read(min(size, 64 * 1024 * 1024))
-    except OSError:
-        return False
-    return b'"images"' in chunk
 
 
 def default_project_path(name: str, folder: Optional[Path] = None) -> Path:
@@ -224,7 +219,8 @@ def unapplied(arguments: Dict[str, Any], extra: Dict[str, Any]) -> List[ImportWa
 
 def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     """Create a project from the file an ImportToSceneRequest names and return an ImportToSceneResult."""
-    deadline = time.monotonic() + CALL_SECONDS
+    start = time.monotonic()
+    deadline = start + CALL_SECONDS
     if arguments.get("mesh_path"):
         return failed("Pass either descriptor or mesh_path, not both", "invalid_arguments")
     if arguments.get("descriptor") is None:
@@ -251,20 +247,30 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         return failed(f"Painter imports glb, fbx, obj, not {', '.join(formats)}", "unsupported_format")
     try:
         model = model_file(variant)
-    except SceneImportError as exc:
+        document = check_model(model)
+    except (SceneImportError, ModelFileError) as exc:
         return failed(str(exc), exc.code)
     model_format = FORMATS[model.suffix.lower()]
     warnings = unapplied(arguments, extra)
     descriptor_extra = desc.extra if isinstance(desc.extra, dict) else {}
     label = printable(descriptor_extra.get("display_name")) or printable(desc.asset_id) or model.stem
-    textures, refused = listed_textures(descriptor_extra.get("textures"))
+    textures, refused = listed_textures(descriptor_extra.get("textures"), model.parent)
     if refused:
         warnings.append(
             _warning(
                 ImportWarningCode.MISSING_TEXTURES,
                 f"descriptor.extra.textures {', '.join(refused)} not used: only a local image file "
-                "given by an absolute path is read, never a link or a file on a network share",
+                "given by an absolute path is read, never a file on a network share or a link "
+                "that leaves the model's folder",
             )
+        )
+
+    dialog = _modal_dialog()
+    if dialog is not None:
+        return failed(
+            f"Painter is showing a dialog ({dialog}); close it, then import {label} again. Nothing was changed.",
+            "import_failed",
+            warnings,
         )
 
     import substance_painter.project as project  # Lazy: Painter host only.
@@ -297,9 +303,20 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
 
     import substance_painter.textureset as textureset  # Lazy: Painter host only.
 
-    if not _wait_until_loaded(project, textureset, deadline - (TEXTURE_SECONDS if textures else 0)):
+    until = min(max(deadline, time.monotonic() + LOAD_GRACE_SECONDS), start + LIMIT_SECONDS)
+    problem = _wait_until_loaded(project, textureset, until)
+    if problem == "closed":
         return failed(
-            f"Painter is still loading {model.name}; the project opens when it finishes, but nothing was read back",
+            f"Painter closed the project while loading {model.name}: it could not load the mesh",
+            "import_failed",
+            warnings,
+        )
+    if problem is not None:
+        waiting = _modal_dialog()
+        shown = f" and is showing a dialog ({waiting}) that waits for an answer" if waiting else ""
+        return failed(
+            f"Painter is still loading {model.name}{shown}; the project opens when it finishes, "
+            "but nothing was read back",
             "import_failed",
             warnings,
         )
@@ -310,7 +327,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         return failed(f"{model.name} gave Painter no texture set; nothing was imported", "nothing_imported", warnings)
 
     layers = _texture_layers(texture_sets, textures, material_mode, label, warnings, deadline)
-    if not textures and model_format == "glb" and glb_has_images(model):
+    if not textures and document is not None and document.get("images"):
         warnings.append(
             _warning(
                 ImportWarningCode.MATERIAL_FALLBACK,
@@ -367,9 +384,7 @@ def _settings(arguments: Dict[str, Any], extra: Dict[str, Any]) -> Dict[str, Any
     raw_template = _option(arguments, extra, "template_path", None)
     template = None
     if raw_template is not None:
-        template = Path(str(raw_template)).expanduser()
-        if "\x00" in str(raw_template) or not template.is_absolute() or remote(template) or not template.is_file():
-            raise SceneImportError("invalid_arguments", "template_path must be an existing local Painter template")
+        template = _template(raw_template)
     return {
         "project_path": project_path,
         "resolution": resolution,
@@ -377,6 +392,21 @@ def _settings(arguments: Dict[str, Any], extra: Dict[str, Any]) -> Dict[str, Any
         "uv_workflow": uv_workflow,
         "template": template,
     }
+
+
+def _template(raw: Any) -> Path:
+    """The local Painter template (.spt) file *raw* names; refuses a link and anything on a network share."""
+    refusal = SceneImportError("invalid_arguments", "template_path must be an existing local Painter template (.spt)")
+    if not isinstance(raw, str) or "\x00" in raw:
+        raise refusal
+    template = Path(raw).expanduser()
+    # Before any file system access: opening a network path authenticates to the remote host.
+    if not template.is_absolute() or template.suffix.lower() != ".spt" or remote(template) or is_link(template):
+        raise refusal
+    real = Path(os.path.realpath(template))
+    if network_path(str(real)) or not real.is_file():
+        raise refusal
+    return template
 
 
 def _open_project(project: Any, policy: str, label: str, warnings: List[ImportWarning]) -> Optional[Dict[str, Any]]:
@@ -414,32 +444,72 @@ def _open_project(project: Any, policy: str, label: str, warnings: List[ImportWa
             "needs_action": {
                 "code": "project_already_open",
                 "message": message,
-                "details": {"dirty": dirty, "file_name": open_name or None, "allowed_policies": ["close_and_new"]},
+                "details": {
+                    "dirty": dirty,
+                    "file_name": open_name or None,
+                    # close_and_new never closes unsaved work.
+                    "allowed_policies": [] if dirty else ["close_and_new"],
+                },
             }
         },
     )
 
 
-def _event_pump() -> Any:
-    """One short turn of Painter's Qt event loop with user input left queued; a short sleep outside Painter."""
+def _qt() -> Any:
+    """Painter's Qt classes (QCoreApplication, QEventLoop, QApplication), or None outside Painter."""
     try:
-        from PySide6.QtCore import QCoreApplication, QEventLoop  # Lazy: provided by current Painter.
+        from PySide6 import QtCore, QtWidgets  # Lazy: provided by current Painter.
     except ImportError:
         try:
-            from PySide2.QtCore import QCoreApplication, QEventLoop  # Older Painter releases.
+            from PySide2 import QtCore, QtWidgets  # Older Painter releases.
         except ImportError:
-            return lambda: time.sleep(0.05)
-    flags = getattr(QEventLoop, "ProcessEventsFlag", QEventLoop).ExcludeUserInputEvents
+            return None
+    return SimpleNamespace(
+        QCoreApplication=QtCore.QCoreApplication, QEventLoop=QtCore.QEventLoop, QApplication=QtWidgets.QApplication
+    )
+
+
+def _modal_dialog() -> Optional[str]:
+    """The title of the dialog Painter waits on (one that blocks the rest of its window), else None."""
+    qt = _qt()
+    if qt is None:
+        return None
+    try:
+        widget = qt.QApplication.activeModalWidget()
+    except Exception:  # noqa: BLE001 - no application yet
+        return None
+    if widget is None:
+        return None
+    try:
+        title = printable(widget.windowTitle())
+    except Exception:  # noqa: BLE001
+        title = ""
+    return title or "untitled"
+
+
+def _event_pump() -> Any:
+    """One short turn of Painter's Qt event loop; a short sleep outside Painter.
+
+    User input waits in the queue, so that nothing the user does runs in the
+    middle of the import; while a dialog is open it gets the user's input, as
+    the rest of Painter does not take any then.
+    """
+    qt = _qt()
+    if qt is None:
+        return lambda: time.sleep(0.05)
+    flags = getattr(qt.QEventLoop, "ProcessEventsFlag", qt.QEventLoop)
 
     def pump() -> None:
-        QCoreApplication.processEvents(flags, 50)
+        dialog = _modal_dialog() is not None
+        qt.QCoreApplication.processEvents(flags.AllEvents if dialog else flags.ExcludeUserInputEvents, 50)
         time.sleep(0.01)
 
     return pump
 
 
-def _wait_until_loaded(project: Any, textureset: Any, until: float) -> bool:
-    """True once the new project can be edited and its texture sets read, waiting until *until*.
+def _wait_until_loaded(project: Any, textureset: Any, until: float) -> Optional[str]:
+    """None once the new project can be edited and its texture sets read; else ``closed`` when
+    Painter closed it, or ``timeout`` when it still loads at *until*.
 
     The tool runs inside the dispatcher's Qt timer slot. Qt does not re-enter a
     timer slot, so turning the event loop here runs no other queued tool.
@@ -447,13 +517,15 @@ def _wait_until_loaded(project: Any, textureset: Any, until: float) -> bool:
     pump = _event_pump()
     while True:
         try:
+            if not project.is_open():
+                return "closed"
             if project.is_in_edition_state():
                 textureset.all_texture_sets()
-                return True
+                return None
         except Exception:  # noqa: BLE001 - Painter raises plain errors while the mesh is still loading
             pass
         if time.monotonic() >= until:
-            return False
+            return "timeout"
         pump()
 
 

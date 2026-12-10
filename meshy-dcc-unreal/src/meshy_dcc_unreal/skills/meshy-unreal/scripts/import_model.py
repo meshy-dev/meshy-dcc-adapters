@@ -10,11 +10,13 @@ next to the standard ones.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from _meshy import MODEL_EXTENSIONS, MODEL_ROOT, actor_info, find_actor, mesh_info, unsaved_packages
 from meshy_dcc_core.skill import skill_entry, skill_error
 
+from meshy_dcc_unreal._model_files import remote
 from meshy_dcc_unreal.scene_import import FORMATS, import_to_scene
 
 TEXTURE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".tga")
@@ -22,11 +24,20 @@ TEXTURE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".tga")
 MESHY_SUFFIXES = {"base_color": "", "normal": "_normal", "metallic": "_metallic", "roughness": "_roughness"}
 
 
+def local_file(path: Any) -> bool:
+    """Whether *path* is an existing local file given by an absolute path.
+
+    Decided before anything opens it: on Windows, opening a network path (or a
+    link to one) already authenticates to the remote host.
+    """
+    if not isinstance(path, str) or not path or "\x00" in path or not os.path.isabs(path):
+        return False
+    return not remote(Path(path)) and os.path.isfile(path)
+
+
 def meshy_texture_set(source_path: str) -> Dict[str, str]:
     stem = os.path.splitext(source_path)[0]
-    return {
-        key: f"{stem}{suffix}.png" for key, suffix in MESHY_SUFFIXES.items() if os.path.isfile(f"{stem}{suffix}.png")
-    }
+    return {key: f"{stem}{suffix}.png" for key, suffix in MESHY_SUFFIXES.items() if local_file(f"{stem}{suffix}.png")}
 
 
 @skill_entry
@@ -38,8 +49,10 @@ def import_model(
     location: Optional[List[float]] = None,
     **kwargs,
 ) -> dict:
-    if not os.path.isabs(source_path) or not os.path.isfile(source_path):
-        return skill_error("source_path must be an existing absolute file", f"Not a file: {source_path!r}")
+    if not local_file(source_path):
+        return skill_error(
+            "source_path must be an existing local file given by an absolute path", f"Not a file: {source_path!r}"
+        )
     extension = os.path.splitext(source_path)[1].lower()
     if extension not in MODEL_EXTENSIONS:
         return skill_error(f"Unsupported model format {extension!r}", "Import a .glb, .gltf or .fbx file")
@@ -48,7 +61,7 @@ def import_model(
     if unknown:
         return skill_error(f"Unknown texture roles {unknown}", f"Use {', '.join(MESHY_SUFFIXES)}")
     for role, path in texture_files.items():
-        if not os.path.isabs(path) or not os.path.isfile(path) or not path.lower().endswith(TEXTURE_EXTENSIONS):
+        if not local_file(path) or not path.lower().endswith(TEXTURE_EXTENSIONS):
             return skill_error(f"textures.{role} must be an existing absolute image", f"Not usable: {path!r}")
     if not texture_files and extension == ".fbx":
         texture_files = meshy_texture_set(source_path)

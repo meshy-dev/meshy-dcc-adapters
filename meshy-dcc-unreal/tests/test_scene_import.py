@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import struct
 import sys
 from pathlib import Path
@@ -821,11 +822,19 @@ def _material_unreal(existing=(), texture_fails=None):
             self.props[key] = value
 
     class Node:
+        def __init__(self):
+            self.props = {}
+
         def set_editor_property(self, key, value):
-            pass
+            self.props[key] = value
 
     material = SimpleNamespace(get_path_name=lambda: created["material"])
-    created = {"material": None, "deleted": [], "names": []}
+    created = {"material": None, "deleted": [], "names": [], "nodes": [], "links": []}
+
+    def expression(*_args):
+        node = Node()
+        created["nodes"].append(node)
+        return node
 
     def create_asset(name, folder, _cls, _factory):
         created["material"] = f"{folder}/{name}.{name}"
@@ -842,8 +851,8 @@ def _material_unreal(existing=(), texture_fails=None):
             load_asset=lambda path: None if path.endswith("_broken") else Texture2D(path),
         ),
         MaterialEditingLibrary=SimpleNamespace(
-            create_material_expression=lambda *args: Node(),
-            connect_material_property=lambda *args: None,
+            create_material_expression=expression,
+            connect_material_property=lambda node, output, prop: created["links"].append((node, output, prop)),
             recompile_material=lambda _material: None,
         ),
         MaterialExpressionTextureSample="sample",
@@ -884,3 +893,300 @@ def test_a_failed_material_build_removes_what_it_made():
         "/Game/Imports/Golem/T_Golem_base_color",
         "/Game/Imports/Golem/T_Golem_normal_broken",
     ]
+
+
+# ── review follow-ups ─────────────────────────────────────────────────────────
+
+
+def _record_isfile(monkeypatch, module):
+    seen = []
+    real = os.path.isfile
+    monkeypatch.setattr(module.os.path, "isfile", lambda path: seen.append(str(path)) or real(path))
+    return seen
+
+
+@pytest.mark.parametrize("source", ["//server/share/orb.glb", "\\\\server\\share\\orb.fbx", "/models/orb\x00.glb", 7])
+def test_the_older_meshy_tool_never_opens_a_network_or_broken_model_path(scripts, monkeypatch, source):
+    monkeypatch.setattr(scripts.model, "import_to_scene", lambda request: pytest.fail("forwarded"))
+    seen = _record_isfile(monkeypatch, scripts.model)
+
+    result = scripts.model.import_model(source_path=source)
+
+    assert result["success"] is False
+    assert seen == []
+
+
+def test_the_older_meshy_tool_never_opens_a_network_texture_path(scripts, monkeypatch, downloads):
+    monkeypatch.setattr(scripts.model, "import_to_scene", lambda request: pytest.fail("forwarded"))
+    model = _glb(downloads / "orb.glb")
+    seen = _record_isfile(monkeypatch, scripts.model)
+
+    for path in ("//server/share/orb.png", "\\\\server\\share\\orb.png", str(downloads / "orb\x00.png")):
+        result = scripts.model.import_model(source_path=str(model), textures={"base_color": path})
+        assert result["success"] is False, path
+    assert all("server" not in path and "\x00" not in path for path in seen)
+
+
+def test_the_older_meshy_tool_does_not_follow_a_sibling_link_to_a_share(scripts, monkeypatch, downloads):
+    seen_requests = []
+    monkeypatch.setattr(scripts.model, "import_to_scene", lambda request: seen_requests.append(request) or {"ok": 1})
+    model = downloads / "orb.fbx"
+    model.write_bytes(b"fbx")
+    (downloads / "orb.png").write_bytes(b"png")
+    (downloads / "orb_normal.png").symlink_to("//server/share/normal.png")
+    seen = _record_isfile(monkeypatch, scripts.model)
+
+    scripts.model.import_model(source_path=str(model))
+
+    assert seen_requests[0]["descriptor"]["extra"]["textures"] == {"base_color": str(downloads / "orb.png")}
+    assert str(downloads / "orb_normal.png") not in seen
+
+
+def test_path_separators_leave_actor_labels(downloads):
+    editor = FakeEditor()
+    editor.mesh_names = ["SM_Body", "SM_Leg"]
+    model = _glb(downloads / "desk.glb")
+
+    result = scene_import.import_to_scene(_request(model, display_name="arch/city-bank\\desk"), editor)
+
+    assert result["context"]["imported_nodes"] == ["arch_city-bank_desk_SM_Body", "arch_city-bank_desk_SM_Leg"]
+    assert {item["folder"] for item in editor.spawned[0]["placements"]} == {"arch_city-bank_desk"}
+
+
+@pytest.mark.parametrize(
+    "fbx",
+    [
+        # A file URL to a share: the host is in the path, not in the URL's host part.
+        '\tFileName: "file:////server/share/t.png"\n',
+        '\tFileName: "smb://server/share/t.png"\n',
+        # FBX 7 keeps a video's path in a KString XRefUrl property too.
+        '\tP: "Path", "KString", "XRefUrl", "", "\\\\server\\share\\t.png"\n',
+    ],
+)
+def test_an_fbx_naming_another_host_in_any_form_is_refused(downloads, fbx):
+    editor = FakeEditor()
+    model = downloads / "golem.fbx"
+    model.write_text("; FBX 7.4.0 project file\nObjects:  {\n" + fbx + "}\n")
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "external_reference"
+    assert editor.imports == []
+
+
+def test_a_binary_fbx_that_does_not_parse_is_still_checked(downloads):
+    editor = FakeEditor()
+    name = b"\\\\server\\share\\t.png"
+    prop = b"S" + struct.pack("<I", len(name)) + name
+    # A node whose end offset points past the file: the node walk gives up on it.
+    node = struct.pack("<IIIB", 10**6, 1, len(prop), 8) + b"FileName" + prop
+    model = downloads / "golem.fbx"
+    model.write_bytes(b"Kaydara FBX Binary  \x00\x1a\x00" + struct.pack("<I", 7400) + node)
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "external_reference"
+    assert editor.imports == []
+
+
+def test_a_device_path_is_not_a_local_path():
+    from meshy_dcc_unreal import _model_files
+
+    assert _model_files.network_path("\\\\.\\C:\\models\\orb.fbx")
+    assert _model_files.network_path("//./C:/models/orb.fbx")
+    assert not _model_files.network_path("\\\\?\\C:\\models\\orb.fbx")
+
+
+def test_a_listed_texture_elsewhere_that_is_a_junction_is_left_out(monkeypatch, downloads, tmp_path):
+    from meshy_dcc_unreal import _model_files
+
+    image = tmp_path / "maps" / "golem.png"
+    image.parent.mkdir()
+    image.write_bytes(b"png")
+    # os.path.islink does not report a Windows junction; is_link does.
+    monkeypatch.setattr(_model_files, "is_link", lambda path: Path(path).name == "golem.png")
+
+    assert _model_files.placed(downloads, image, _model_files.TEXTURE_SUFFIXES, anywhere=True) is None
+
+
+def test_a_failing_folder_removal_does_not_hide_the_import_error():
+    def refuse(_folder):
+        raise RuntimeError("asset registry busy")
+
+    unreal = SimpleNamespace(
+        EditorAssetLibrary=SimpleNamespace(does_directory_exist=lambda _folder: True, delete_directory=refuse)
+    )
+
+    scene_import.UnrealEditor(unreal).delete_folder("/Game/Imports/Golem")
+
+
+def test_the_height_map_is_reported_as_not_used(downloads):
+    editor = FakeEditor()
+    model = _glb(downloads / "golem.glb")
+    textures = {}
+    for role in ("base_color", "height"):
+        image = downloads / f"golem_{role}.png"
+        image.write_bytes(b"png")
+        textures[role] = str(image)
+
+    result = scene_import.import_to_scene(_request(model, textures=textures), editor)
+
+    message = result["context"]["warnings"][0]["message"]
+    assert "height map was not used" in message
+
+
+def test_a_material_that_reaches_only_some_meshes_says_which_keep_their_own(downloads):
+    editor = FakeEditor()
+    editor.mesh_names = ["SM_Body", "SM_Leg"]
+
+    def assign(mesh, material):
+        if mesh.endswith("SM_Leg"):
+            raise RuntimeError("slot locked")
+        editor.assigned.append((mesh, material))
+
+    editor.assign_material = assign
+    model = _glb(downloads / "desk.glb")
+    image = downloads / "desk.png"
+    image.write_bytes(b"png")
+
+    result = scene_import.import_to_scene(_request(model, textures={"base_color": str(image)}), editor)
+
+    assert result["context"]["extra"]["material"] == "/Game/Imports/Stone_Golem/M_Stone_Golem.M_Stone_Golem"
+    assert [mesh for mesh, _material in editor.assigned] == ["/Game/Imports/Stone_Golem/SM_Body.SM_Body"]
+    warning = result["context"]["warnings"][0]
+    assert warning["code"] == "material_fallback"
+    assert "SM_Leg" in warning["message"] and "slot locked" in warning["message"]
+    assert "SM_Body" not in warning["message"]
+
+
+def test_the_material_reads_each_map_as_its_kind():
+    editor, created = _material_unreal()
+    textures = {
+        "base_color": "/w/a.png",
+        "normal": "/w/n.png",
+        "metallic_roughness": "/w/mr.png",
+        "emission": "/w/e.png",
+    }
+
+    editor.build_material("/Game/Imports/Golem", "Golem", textures)
+
+    by_role = {}
+    for node in created["nodes"]:
+        role = node.props["texture"].path.rsplit("T_Golem_", 1)[1]
+        by_role[role] = (node.props["texture"].props, node.props["sampler_type"])
+    # (sRGB, compression, sampler): 0/1/2 are TC_DEFAULT/TC_NORMALMAP/TC_MASKS and COLOR/NORMAL/MASKS.
+    assert {
+        role: (props["srgb"], props["compression_settings"], sampler) for role, (props, sampler) in by_role.items()
+    } == {
+        "base_color": (True, 0, 0),
+        "normal": (False, 1, 1),
+        "metallic_roughness": (False, 2, 2),
+        "emission": (True, 0, 0),
+    }
+    assert by_role["normal"][0]["flip_green_channel"] is True
+    assert all("flip_green_channel" not in props for role, (props, _s) in by_role.items() if role != "normal")
+    wired = {
+        (node.props["texture"].path.rsplit("T_Golem_", 1)[1], output, prop) for node, output, prop in created["links"]
+    }
+    assert wired == {
+        ("base_color", "RGB", 0),
+        ("normal", "RGB", 1),
+        ("metallic_roughness", "G", 3),
+        ("metallic_roughness", "B", 2),
+        ("emission", "RGB", 4),
+    }
+
+
+def test_the_material_goes_on_every_slot_of_a_static_or_skeletal_mesh():
+    class StaticMesh:
+        def __init__(self):
+            self.set = []
+
+        def get_editor_property(self, key):
+            assert key == "static_materials"
+            return ["slot0", "slot1"]
+
+        def set_material(self, index, material):
+            self.set.append((index, material))
+
+    class Slot:
+        def __init__(self):
+            self.material = None
+
+        def set_editor_property(self, key, value):
+            assert key == "material_interface"
+            self.material = value
+
+    class SkeletalMesh:
+        def __init__(self):
+            self.slots = [Slot(), Slot()]
+            self.stored = None
+
+        def get_editor_property(self, key):
+            assert key == "materials"
+            return self.slots
+
+        def set_editor_property(self, key, value):
+            assert key == "materials"
+            self.stored = value
+
+    static, skeletal = StaticMesh(), SkeletalMesh()
+    assets = {"/m/static": static, "/m/skeletal": skeletal, "/m/material": "M"}
+    unreal = SimpleNamespace(
+        StaticMesh=StaticMesh,
+        SkeletalMesh=SkeletalMesh,
+        EditorAssetLibrary=SimpleNamespace(load_asset=assets.get),
+    )
+    editor = scene_import.UnrealEditor(unreal)
+
+    editor.assign_material("/m/static", "/m/material")
+    editor.assign_material("/m/skeletal", "/m/material")
+
+    assert static.set == [(0, "M"), (1, "M")]
+    assert [slot.material for slot in skeletal.stored] == ["M", "M"]
+
+
+def test_an_ascii_fbx_path_on_the_line_after_its_key_is_refused(downloads):
+    editor = FakeEditor()
+    model = downloads / "golem.fbx"
+    model.write_text('Texture: 1 {\n  FileName:\n  "\\\\server\\share\\a.png"\n}\n')
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "external_reference"
+    assert editor.imports == []
+
+
+def test_an_fbx_path_through_a_link_to_a_share_is_refused(downloads):
+    editor = FakeEditor()
+    (downloads / "textures").symlink_to("//server/share")
+    # Unreal's FBX importer opens the absolute path the FBX gives before it looks beside the copy.
+    model = _ascii_fbx(downloads / "golem.fbx", str(downloads / "textures" / "a.png"))
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "external_reference"
+    assert editor.imports == []
+
+
+def test_the_static_fallback_needs_an_empty_folder(downloads):
+    editor = FakeEditor()
+    editor.skeletal_meshes = False
+    imported = editor.import_file
+
+    def import_file(filename, folder, name, fbx=None):
+        if fbx and fbx["skeletal"]:
+            editor.folders.setdefault(folder, []).append((f"{folder}/SK_Left.SK_Left", "Skeleton"))
+        return imported(filename, folder, name, fbx)
+
+    editor.import_file = import_file
+    removed = []
+    # The removal of the skeletal import's leftovers fails (and is only logged).
+    editor.delete_folder = removed.append
+    model = _ascii_fbx(downloads / "golem.fbx")
+    request = _request(model, animation=True)
+
+    result = scene_import.import_to_scene(request, editor)
+
+    assert result["error"] == "import_failed"
+    assert [item["fbx"] for item in editor.imports] == [{"skeletal": True}]

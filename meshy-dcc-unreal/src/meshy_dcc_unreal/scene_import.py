@@ -52,8 +52,9 @@ from meshy_dcc_core.skill import skill_error, skill_success
 from meshy_dcc_unreal._model_files import (
     TEXTURE_SUFFIXES,
     CopyPlan,
+    ModelFileError,
+    check_fbx,
     fbx_companions,
-    fbx_texture_names,
     file_name,
     listed_textures,
     missing_warnings,
@@ -104,7 +105,8 @@ def content_name(text: str, fallback: str = "Model") -> str:
 
 
 def actor_label(text: str) -> str:
-    return printable(text)[:_MAX_LABEL].strip() or "Model"
+    """An Outliner label: a slash would split the actor's Outliner folder."""
+    return re.sub(r"[/\\]", "_", printable(text))[:_MAX_LABEL].strip() or "Model"
 
 
 def unique(name: str, taken: Any, separator: str = "_") -> str:
@@ -232,25 +234,17 @@ def gltf_companions(model: Path, plan: CopyPlan) -> Tuple[List[str], bool]:
     return list(dict.fromkeys(missing)), bool(document.get("images"))
 
 
-def _other_host(name: str) -> bool:
-    """A path on a network share, or a URL that names a host."""
-    text = name.strip()
-    if network_path(text):
-        return True
-    match = re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://([^/\\]*)", text)
-    return bool(match and match.group(1))
-
-
 def check_fbx_paths(model: Path) -> None:
-    """Refuse an FBX that names a texture on a network share or another host: Unreal would open it."""
-    names, _embedded = fbx_texture_names(model)
-    remote_names = [name for name in names if _other_host(name)]
-    if remote_names:
-        raise SceneImportError(
-            "external_reference",
-            f"{model.name} names a texture on a network share or another host "
-            f"({remote_names[0]!r}); Unreal would open it, so nothing was imported",
+    """Refuse an FBX that gives a path on a network share or another host: Unreal would open it."""
+    try:
+        check_fbx(model)
+    except ModelFileError as exc:
+        reason = (
+            "Unreal would open it, so nothing was imported"
+            if exc.code == "external_reference"
+            else "nothing was imported"
         )
+        raise SceneImportError(exc.code, f"{exc}; {reason}") from None
 
 
 def unapplied(arguments: Dict[str, Any], material_mode: str, placement: Dict[str, Any]) -> List[ImportWarning]:
@@ -351,9 +345,13 @@ class UnrealEditor:
         return sorted(found)
 
     def delete_folder(self, folder: str) -> None:
+        """Remove *folder* after a failed import; a failure here is logged, as the import error is the one to report."""
         library = self.unreal.EditorAssetLibrary
-        if library.does_directory_exist(folder) and not library.delete_directory(folder):
-            _log.warning("Could not remove %s from the project", folder)
+        try:
+            if library.does_directory_exist(folder) and not library.delete_directory(folder):
+                _log.warning("Could not remove %s from the project", folder)
+        except Exception:  # noqa: BLE001
+            _log.warning("Could not remove %s from the project", folder, exc_info=True)
 
     def build_material(self, folder: str, name: str, textures: Dict[str, str]) -> str:
         """One Material wired from *textures* (role -> file); returns its object path."""
@@ -660,6 +658,8 @@ def _import(
         if fbx is not None and fbx["skeletal"] and not _meshes(assets):
             # An FBX without a skinned mesh: Unreal's skeletal import adds nothing; import it as a static mesh.
             editor.delete_folder(folder)
+            if editor.folder_has_assets(folder):
+                raise RuntimeError(f"{folder} still holds what the skeletal import left there")
             editor.import_file(str(work_model), folder, name, {"skeletal": False})
             assets = editor.assets(folder)
             if _meshes(assets):
@@ -744,7 +744,9 @@ def _material(
         return None
     if "height" in textures:
         warnings.append(
-            _warning(ImportWarningCode.UNSUPPORTED_FEATURE, "The height map was imported with no material input")
+            _warning(
+                ImportWarningCode.UNSUPPORTED_FEATURE, "The height map was not used: the material has no input for it"
+            )
         )
     usable = {role: path for role, path in textures.items() if role in MATERIAL_ROLES}
     if "base_color" not in usable:
@@ -763,11 +765,29 @@ def _material(
         )
     try:
         material = editor.build_material(folder, name, usable)
-        for mesh in _meshes(editor.assets(folder)):
-            editor.assign_material(mesh, material)
+        meshes = _meshes(editor.assets(folder))
     except Exception as exc:  # noqa: BLE001 - the model is imported; the material is reported
         warnings.append(_warning(ImportWarningCode.MATERIAL_FALLBACK, f"The model keeps its own materials: {exc}"))
         return None
+    kept = []
+    for mesh in meshes:
+        try:
+            editor.assign_material(mesh, material)
+        except Exception as exc:  # noqa: BLE001 - the other meshes take the material
+            kept.append(f"{mesh.rsplit('/', 1)[-1].split('.', 1)[0]} ({exc})")
+    if kept and len(kept) == len(meshes):
+        warnings.append(
+            _warning(ImportWarningCode.MATERIAL_FALLBACK, f"The model keeps its own materials: {'; '.join(kept)}")
+        )
+        return None
+    if kept:
+        warnings.append(
+            _warning(
+                ImportWarningCode.MATERIAL_FALLBACK,
+                f"The listed textures were applied to {len(meshes) - len(kept)} of {len(meshes)} meshes; "
+                f"these keep their own materials: {'; '.join(kept)}",
+            )
+        )
     if has_images:
         warnings.append(
             _warning(

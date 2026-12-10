@@ -41,11 +41,18 @@ import request instead: `descriptor` (with `asset_id` and absolute
   The project is not saved.
 - With a project open, nothing changes: the result is `success: false` with
   `extra.needs_action` (`code: project_already_open`, `details.dirty`,
-  `details.file_name`, `allowed_policies: ["close_and_new"]`). Call again with
+  `details.file_name`, `allowed_policies`: `["close_and_new"]`, or `[]` when
+  the project has unsaved changes). Call again with
   `extra.conflict_policy: close_and_new` to close a project without unsaved
   changes and create the new one; unsaved work is never closed.
+- A model that names a file on another host (a network share or a URL), or a
+  GLB buffer or image or an OBJ material library outside its folder, is
+  refused (`external_reference`) before Painter opens it; one that cannot be
+  read whole is refused too (`model_unreadable`). While Painter shows a
+  dialog, nothing is created: close it and import again.
 - With `material_mode: as_authored`, `descriptor.extra.textures` (local image
-  files; no links, nothing on a network share) are imported as project
+  files; nothing on a network share, no link that leaves the model's folder)
+  are imported as project
   resources and become one fill layer on every texture set: `base_color`,
   `normal`, `metallic`, `roughness`, `emission`, `height`. A packed
   `metallic_roughness` map is reported as unused. A texture problem is a

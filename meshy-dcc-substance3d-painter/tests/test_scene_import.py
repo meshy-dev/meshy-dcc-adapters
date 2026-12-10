@@ -7,6 +7,7 @@ import json
 import os
 import struct
 import sys
+import time
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
@@ -340,6 +341,7 @@ def test_a_mesh_still_loading_at_the_deadline_is_a_failure_and_the_project_is_le
     painter = Painter(monkeypatch)
     painter.load_polls = 10**6
     monkeypatch.setattr(scene_import, "CALL_SECONDS", 0.2)
+    monkeypatch.setattr(scene_import, "LOAD_GRACE_SECONDS", 0)
     model = _glb(downloads / "golem.glb")
 
     result = _load_script().main(**_request(model))
@@ -350,6 +352,21 @@ def test_a_mesh_still_loading_at_the_deadline_is_a_failure_and_the_project_is_le
     assert result["context"]["imported_nodes"] == []
     assert painter.open is True
     assert painter.closed == 0
+
+
+def test_the_wait_for_the_mesh_never_runs_past_the_limit(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    painter.load_polls = 10**6
+    monkeypatch.setattr(scene_import, "CALL_SECONDS", 0)
+    monkeypatch.setattr(scene_import, "LOAD_GRACE_SECONDS", 60)
+    monkeypatch.setattr(scene_import, "LIMIT_SECONDS", 0.3)
+    model = _glb(downloads / "golem.glb")
+    started = time.monotonic()
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "import_failed"
+    assert time.monotonic() - started < 5
 
 
 def test_no_texture_set_is_a_failure_and_the_new_project_is_closed(monkeypatch, profile, downloads):
@@ -644,3 +661,457 @@ def test_the_older_arguments_still_create_a_project(monkeypatch, tmp_path):
 def test_texture_set_names_read_the_property_or_the_older_method():
     assert scene_import.texture_set_name(FakeTextureSet("Body")) == "Body"
     assert scene_import.texture_set_name(FakeTextureSet("Body", property_name=False)) == "Body"
+
+
+# ── what the model names ──────────────────────────────────────────────────────
+
+_FBX_MAGIC = b"Kaydara FBX Binary  \x00\x1a\x00"
+
+
+def _binary_fbx(path: Path, *names: str) -> Path:
+    """A binary FBX 7.4 with one FileName node per name."""
+    data = bytearray(_FBX_MAGIC + struct.pack("<I", 7400))
+    for name in names:
+        value = name.encode("utf-8")
+        prop = b"S" + struct.pack("<I", len(value)) + value
+        key = b"FileName"
+        end = len(data) + 13 + len(key) + len(prop)
+        data += struct.pack("<IIIB", end, 1, len(prop), len(key)) + key + prop
+    data += b"\x00" * 13
+    path.write_bytes(bytes(data))
+    return path
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["\\\\server\\share\\tex.png", "//server/share/tex.png", "file:////server/share/tex.png", "https://host/tex.png"],
+)
+def test_an_fbx_naming_a_file_on_another_host_is_refused_before_painter_opens_it(monkeypatch, profile, downloads, name):
+    painter = Painter(monkeypatch)
+    model = _binary_fbx(downloads / "golem.fbx", "C:/work/local.png", name)
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is False
+    assert result["error"] == "external_reference"
+    assert result["context"]["imported_nodes"] == []
+    assert painter.created == []
+
+
+def test_an_ascii_fbx_naming_a_network_texture_is_refused(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.fbx"
+    model.write_text(
+        '; FBX 7.4.0 project file\nVideo: 1, "Video::tex", "Clip" {\n'
+        '\tFileName: "\\\\server\\share\\tex.png"\n\tRelativeFilename: "tex.png"\n}\n',
+        encoding="utf-8",
+    )
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
+
+
+def test_an_fbx_naming_local_files_is_imported(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = _binary_fbx(downloads / "golem.fbx", "C:\\Users\\artist\\golem.png", "golem.fbm/golem.png")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is True, result
+    assert painter.created[0][0] == str(model)
+
+
+@pytest.mark.parametrize(
+    ("section", "uri"),
+    [
+        ("images", "//server/share/tex.png"),
+        ("images", "\\\\server\\share\\tex.png"),
+        ("images", "https://host/tex.png"),
+        ("images", "../outside.png"),
+        ("images", "%2e%2e/outside.png"),
+        ("buffers", "file:///etc/passwd"),
+        ("buffers", "/etc/hosts"),
+    ],
+)
+def test_a_glb_referring_outside_its_folder_is_refused(monkeypatch, profile, downloads, section, uri):
+    painter = Painter(monkeypatch)
+    resolved = []
+    real = os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda path, *a, **k: resolved.append(str(path)) or real(path, *a, **k))
+    model = _glb(downloads / "golem.glb", {"asset": {"version": "2.0"}, section: [{"uri": uri}]})
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
+    # A network path is refused before anything follows it.
+    assert not any("server" in path for path in resolved)
+
+
+def test_a_glb_reference_through_a_link_out_of_its_folder_is_refused(monkeypatch, profile, downloads, tmp_path):
+    painter = Painter(monkeypatch)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "data.bin").write_bytes(b"bin")
+    (downloads / "sub").symlink_to(outside, target_is_directory=True)
+    model = _glb(downloads / "golem.glb", {"asset": {"version": "2.0"}, "buffers": [{"uri": "sub/data.bin"}]})
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
+
+
+def test_a_glb_with_a_buffer_beside_it_is_imported(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    (downloads / "golem.bin").write_bytes(b"bin")
+    model = _glb(downloads / "golem.glb", {"asset": {"version": "2.0"}, "buffers": [{"uri": "golem.bin"}]})
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is True, result
+    assert len(painter.created) == 1
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"not a glb at all",
+        struct.pack("<4sIIII", b"glTF", 2, 100, 400, 0x4E4F534A) + b"{}",
+        struct.pack("<4sIIII", b"glTF", 1, 30, 4, 0x4E4F534A) + b"{}  ",
+        struct.pack("<4sIIII", b"glTF", 2, 30, 4, 0x4E4F534A) + b"[1] ",
+        struct.pack("<4sIIII", b"glTF", 2, 30, 4, 0x4E4F534A) + b'{"a"',
+    ],
+)
+def test_a_glb_that_cannot_be_read_whole_is_refused(monkeypatch, profile, downloads, content):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.glb"
+    model.write_bytes(content)
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "model_unreadable"
+    assert painter.created == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "mtllib //server/share/golem.mtl",
+        "mtllib \\\\server\\share\\golem.mtl",
+        "mtllib golem.mtl \\\\server\\share\\other.mtl",
+        "mtllib ../golem.mtl",
+        "mtllib /etc/golem.mtl",
+        "mtllib file:///golem.mtl",
+        "  MTLLIB https://host/golem.mtl",
+    ],
+)
+def test_an_obj_naming_a_material_library_outside_its_folder_is_refused(monkeypatch, profile, downloads, line):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.obj"
+    model.write_text(f"# golem\n{line}\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
+
+
+def test_an_obj_whose_material_library_names_a_network_texture_is_refused(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.obj"
+    model.write_text("mtllib golem.mtl\nv 0 0 0\n", encoding="utf-8")
+    (downloads / "golem.mtl").write_text(
+        "newmtl Stone\nmap_Kd golem.png\nmap_Bump -bm 1 \\\\server\\share\\normal.png\n", encoding="utf-8"
+    )
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
+
+
+def test_an_obj_material_library_linked_out_of_its_folder_is_refused(monkeypatch, profile, downloads, tmp_path):
+    painter = Painter(monkeypatch)
+    outside = tmp_path / "elsewhere.mtl"
+    outside.write_text("newmtl Stone\n", encoding="utf-8")
+    (downloads / "golem.mtl").symlink_to(outside)
+    model = downloads / "golem.obj"
+    model.write_text("mtllib golem.mtl\nv 0 0 0\n", encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
+
+
+def test_an_obj_with_local_materials_is_imported(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.obj"
+    model.write_text("mtllib golem.mtl\r\nusemtl Stone\r\nv 0 0 0\r\n", encoding="utf-8")
+    (downloads / "golem.mtl").write_text("newmtl Stone\nmap_Kd C:\\textures\\golem.png\n", encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is True, result
+    assert len(painter.created) == 1
+
+
+def test_an_obj_line_too_long_to_check_is_refused(monkeypatch, profile, downloads):
+    from meshy_dcc_substance3d_painter import _model_files
+
+    painter = Painter(monkeypatch)
+    # The file is read in pieces; this line runs on past what is kept of a piece.
+    monkeypatch.setattr(_model_files, "_CHUNK", 64 * 1024, raising=False)
+    model = downloads / "golem.obj"
+    model.write_bytes(b"v 0 0 0\n" + b"f 1 2 3 " * 30000 + b"\nmtllib " + b"a" * (200 * 1024) + b".mtl\nv 1 1 1\n")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "model_unreadable"
+    assert painter.created == []
+
+
+def test_a_directory_link_out_of_the_model_folder_does_not_bring_a_texture_in(
+    monkeypatch, profile, downloads, tmp_path
+):
+    painter = Painter(monkeypatch)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private.png").write_bytes(b"png")
+    (downloads / "sub").symlink_to(outside, target_is_directory=True)
+    image = downloads / "golem.png"
+    image.write_bytes(b"png")
+    model = _glb(downloads / "golem.glb")
+    textures = {"base_color": str(image), "normal": str(downloads / "sub" / "private.png")}
+
+    result = _load_script().main(**_request(model, textures=textures))
+
+    assert result["success"] is True
+    assert [item["path"] for item in painter.resources] == [str(image)]
+    warning = result["context"]["warnings"][0]
+    assert warning["code"] == "missing_textures" and "normal" in warning["message"]
+
+
+def test_a_texture_link_inside_the_model_folder_is_read_from_its_target(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    (downloads / "maps").mkdir()
+    image = downloads / "maps" / "golem.png"
+    image.write_bytes(b"png")
+    (downloads / "alias.png").symlink_to(image)
+    model = _glb(downloads / "golem.glb")
+
+    result = _load_script().main(**_request(model, textures={"base_color": str(downloads / "alias.png")}))
+
+    assert result["success"] is True
+    assert [item["path"] for item in painter.resources] == [os.path.realpath(image)]
+
+
+@pytest.mark.parametrize("template", ["~\x00foo.spt", "relative.spt", 7])
+def test_a_bad_template_path_is_a_structured_refusal(monkeypatch, profile, downloads, template):
+    painter = Painter(monkeypatch)
+    model = _glb(downloads / "golem.glb")
+
+    result = _load_script().main(**_request(model, template_path=template))
+
+    assert result["success"] is False
+    assert result["error"] == "invalid_arguments"
+    assert painter.created == []
+
+
+def test_a_template_must_be_a_painter_template_file_and_not_a_link(monkeypatch, profile, downloads, tmp_path):
+    painter = Painter(monkeypatch)
+    model = _glb(downloads / "golem.glb")
+    template = tmp_path / "pbr.spt"
+    template.write_bytes(b"spt")
+    other = tmp_path / "pbr.txt"
+    other.write_bytes(b"spt")
+    link = tmp_path / "linked.spt"
+    link.symlink_to(template)
+
+    for refused in (other, link):
+        result = _load_script().main(**_request(model, template_path=str(refused)))
+        assert result["error"] == "invalid_arguments", refused
+    result = _load_script().main(**_request(model, template_path=str(template)))
+
+    assert result["success"] is True
+    assert painter.created[0][1]["template_file_path"] == str(template)
+
+
+def test_a_dirty_open_project_offers_no_policy(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    painter.open, painter.dirty, painter.file_path = True, True, "/work/orb.spp"
+    model = _glb(downloads / "golem.glb")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "project_already_open"
+    assert result["context"]["extra"]["needs_action"]["details"]["allowed_policies"] == []
+
+
+# ── waiting for Painter ───────────────────────────────────────────────────────
+
+
+def test_an_open_dialog_is_reported_before_any_project_is_created(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    monkeypatch.setattr(scene_import, "_modal_dialog", lambda: "Configuration Issues", raising=False)
+    model = _glb(downloads / "golem.glb")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is False
+    assert result["error"] == "import_failed"
+    assert "Configuration Issues" in result["message"]
+    assert painter.created == [] and painter.polls == 0
+
+
+def test_the_mesh_load_keeps_the_whole_budget_when_textures_are_listed(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    painter.load_polls = 3
+    # Less time left than the textures would take: the mesh still loads, the textures are a warning.
+    monkeypatch.setattr(scene_import, "CALL_SECONDS", 0)
+    model = _glb(downloads / "golem.glb")
+    image = downloads / "golem.png"
+    image.write_bytes(b"png")
+
+    result = _load_script().main(**_request(model, textures={"base_color": str(image)}))
+
+    assert result["success"] is True, result
+    assert result["context"]["imported_nodes"] == ["CubeMat", "MonkeyMat"]
+    assert [warning["code"] for warning in result["context"]["warnings"]] == ["material_fallback"]
+    assert painter.polls == 4
+
+
+def test_a_project_painter_closes_while_loading_ends_the_wait(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    painter.load_polls = 10**6
+    monkeypatch.setattr(scene_import, "CALL_SECONDS", 1)
+    edition = painter.project.is_in_edition_state
+
+    def closes_on_the_third_poll():
+        if painter.polls == 2:
+            painter._close()
+        return edition()
+
+    painter.project.is_in_edition_state = closes_on_the_third_poll
+    model = _glb(downloads / "golem.glb")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is False
+    assert result["error"] == "import_failed"
+    assert "closed" in result["message"]
+    assert painter.polls <= 4
+
+
+def test_a_dialog_keeps_taking_input_while_the_mesh_loads(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    painter.load_polls = 4
+    calls = []
+    dialog = {"open": False}
+
+    class QEventLoop:
+        class ProcessEventsFlag:
+            AllEvents = "all"
+            ExcludeUserInputEvents = "no-input"
+
+    class QCoreApplication:
+        @staticmethod
+        def processEvents(flags, _ms):
+            calls.append(flags)
+            # Painter shows a dialog while it loads; it closes again after two turns.
+            dialog["open"] = len(calls) in (1, 2)
+
+    class QApplication:
+        @staticmethod
+        def activeModalWidget():
+            return SimpleNamespace(windowTitle=lambda: "Mesh import") if dialog["open"] else None
+
+    monkeypatch.setattr(
+        scene_import,
+        "_qt",
+        lambda: SimpleNamespace(QCoreApplication=QCoreApplication, QEventLoop=QEventLoop, QApplication=QApplication),
+        raising=False,
+    )
+    model = _glb(downloads / "golem.glb")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is True, result
+    assert calls == ["no-input", "all", "all", "no-input"]
+
+
+# ── code review follow-ups ────────────────────────────────────────────────────
+
+
+def test_an_obj_material_library_of_any_name_is_checked(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.obj"
+    model.write_text("mtllib materials.lib\nv 0 0 0\n", encoding="utf-8")
+    (downloads / "materials.lib").write_text("newmtl Stone\nmap_Kd //server/share/a.png\n", encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
+
+
+def test_an_obj_with_old_mac_line_ends_is_checked(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.obj"
+    model.write_bytes(b"v 0 0 0\rmtllib //server/share/golem.mtl\rv 1 1 1\r")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
+
+
+def test_an_ascii_fbx_path_on_the_line_after_its_key_is_checked(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.fbx"
+    model.write_text('Texture: 1 {\n  FileName:\n  "\\\\server\\share\\a.png"\n}\n', encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
+
+
+@pytest.mark.parametrize("written", ["textures/a.png", "textures\\a.png", "{folder}/textures/a.png"])
+def test_an_fbx_path_through_a_link_to_a_share_is_refused(monkeypatch, profile, downloads, written):
+    painter = Painter(monkeypatch)
+    (downloads / "textures").symlink_to("//server/share")
+    model = _binary_fbx(downloads / "golem.fbx", written.format(folder=downloads))
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
+
+
+def test_an_mtl_image_through_a_link_to_a_share_is_refused(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    (downloads / "textures").symlink_to("//server/share")
+    model = downloads / "golem.obj"
+    model.write_text("mtllib golem.mtl\nv 0 0 0\n", encoding="utf-8")
+    (downloads / "golem.mtl").write_text("newmtl Stone\nmap_Kd textures/a.png\n", encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
+
+
+def test_an_fbm_folder_linked_to_a_share_is_refused(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    # Painter writes the media an FBX embeds into <name>.fbm beside it.
+    (downloads / "golem.fbm").symlink_to("//server/share")
+    model = _binary_fbx(downloads / "golem.fbx")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
