@@ -1081,16 +1081,21 @@ NETWORK_REFERENCES = [
     "\\\\attacker.invalid\\share\\a.png",
     "//attacker.invalid/share/a.png",
     "\\\\?\\UNC\\attacker.invalid\\share\\a.png",
-    "\\\\?\\C:\\attacker.invalid\\a.png",
     "\\\\.\\attacker.invalid\\a.png",
-    "//?/C:/attacker.invalid/a.png",
+    "\\\\?\\Volume{0b1c2d3e-0000-0000-0000-000000000000}\\attacker.invalid\\a.png",
     "smb://attacker.invalid/share/a.png",
     "file://attacker.invalid/a.png",
+]
+# The extended form of a drive path: Core sends a model's path like this, but an
+# OBJ or MTL has no reason to name a file so.
+EXTENDED_DRIVE_REFERENCES = [
+    "\\\\?\\C:\\attacker.invalid\\a.png",
+    "//?/C:/attacker.invalid/a.png",
 ]
 
 
 @pytest.mark.parametrize("windows", [False, True])
-@pytest.mark.parametrize("reference", NETWORK_REFERENCES)
+@pytest.mark.parametrize("reference", NETWORK_REFERENCES + EXTENDED_DRIVE_REFERENCES)
 def test_a_network_or_device_reference_never_reaches_the_file_system(
     download, monkeypatch, windows, reference
 ):
@@ -1171,6 +1176,50 @@ def test_a_model_on_a_network_share_is_refused_without_touching_it(
     assert spy.saw("attacker.invalid") == []
     assert result["error"] == "invalid_path"
     assert transport.imports == []
+
+
+@pytest.mark.parametrize(
+    ("given", "local"),
+    [
+        ("\\\\?\\C:\\Users\\artist\\chair.glb", "C:\\Users\\artist\\chair.glb"),
+        ("//?/C:/Users/artist/chair.glb", "C:/Users/artist/chair.glb"),
+        ("C:\\Users\\artist\\chair.glb", "C:\\Users\\artist\\chair.glb"),
+    ],
+)
+def test_the_extended_form_of_a_drive_path_is_read_as_that_drive_path(given, local):
+    assert scene_import._local_form(given) == local
+    assert not scene_import._unsafe(scene_import._local_form(given))
+
+
+@pytest.mark.parametrize(
+    "given",
+    NETWORK_REFERENCES
+    + [
+        "\\\\.\\C:\\Users\\artist\\chair.glb",
+        "\\??\\C:\\Users\\artist\\chair.glb",
+        "\\\\?\\C:\\Users\\artist\\chair\x00.glb",
+    ],
+)
+def test_other_device_forms_stay_refused(given):
+    assert scene_import._unsafe(scene_import._local_form(given))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the extended form is a Windows path")
+def test_a_model_and_texture_in_the_extended_form_core_sends_are_imported(download, tmp_path):
+    normal = tmp_path / "elsewhere" / "n.png"
+    normal.parent.mkdir()
+    normal.write_bytes(b"\x89PNG")
+    # Meshy DCC Core canonicalizes the download path, which on Windows reads \\?\C:\....
+    request = _request(Path("\\\\?\\" + str(download / "chair.glb")))
+    request["descriptor"]["extra"] = {"textures": {"normal": "\\\\?\\" + str(normal)}}
+    transport = FakeTransport(folder=str(tmp_path))
+
+    result = scene_import.import_model(transport, **request)
+
+    assert result["success"] is True
+    assert transport.seen_files == ["chair.glb", "textures/normal_n.png"]
+    (imported, _materials), = transport.imports
+    assert not imported.startswith("\\\\")
 
 
 def test_on_windows_a_reference_on_another_drive_is_never_resolved(download, monkeypatch):

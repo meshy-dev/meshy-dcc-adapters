@@ -185,7 +185,7 @@ def _parse_descriptor(descriptor: Any) -> AssetDescriptor:
 
 
 def _model_file(variant: AssetFileVariant) -> Path:
-    text = str(variant.local_path or "")
+    text = _local_form(str(variant.local_path or ""))
     if _unsafe(text):
         raise ImportRefused(
             "invalid_path",
@@ -281,6 +281,21 @@ def _remote_drive(text: str) -> bool:
         return kernel32.GetDriveTypeW(match.group(1) + "\\") == _DRIVE_REMOTE
     except (AttributeError, OSError):
         return False
+
+
+# The extended form of a local drive path, \\?\C:\..., in any mix of slashes.
+_EXTENDED_DRIVE = re.compile(r"^[\\/]{2}\?[\\/]([A-Za-z]:[\\/].*)$", re.DOTALL)
+
+
+def _local_form(text: str) -> str:
+    """*text* with the extended form of a drive path (``\\\\?\\C:\\x``) read as ``C:\\x``.
+
+    Meshy DCC Core canonicalizes a download path, which on Windows gives
+    that form. Any other device form (``\\\\?\\UNC\\``, ``\\\\.\\``, a volume
+    GUID) is left for `_unsafe` to refuse.
+    """
+    extended = _EXTENDED_DRIVE.match(text.strip())
+    return extended.group(1) if extended else text
 
 
 def _unsafe(text: str) -> bool:
@@ -622,6 +637,7 @@ def _listed_texture(value: str) -> Optional[Path]:
     Only a local picture file that is not itself a link or junction, judged by
     the file it is; nothing is opened before the path is known to be local.
     """
+    value = _local_form(value)
     if _unsafe(value):
         return None
     source = Path(value)
