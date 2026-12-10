@@ -27,6 +27,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote
@@ -285,6 +286,15 @@ def _is_link(entry: "os.DirEntry[str]") -> bool:
     return bool(tag & _NAME_SURROGATE)
 
 
+def _link_at(path: Path) -> bool:
+    """Whether *path* itself is a link or, on Windows, a junction or other name surrogate; nothing is followed."""
+    try:
+        status = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    return stat.S_ISLNK(status.st_mode) or bool(getattr(status, "st_reparse_tag", 0) & _NAME_SURROGATE)
+
+
 def _fbm_entries(fbm: Path) -> Tuple[List[Path], List[Path]]:
     """(the files in an FBX's .fbm folder and its subfolders, the links there), following no link.
 
@@ -340,7 +350,7 @@ def _companion_files(model: Path, textures: Any) -> Tuple[List[Tuple[Path, Path]
                     add(folder / unquote(uri), None)
     if suffix == ".fbx":
         fbm = folder / f"{model.stem}.fbm"
-        if not _remote(fbm) and not os.path.islink(fbm) and fbm.is_dir():
+        if not _remote(fbm) and not _link_at(fbm) and fbm.is_dir():
             files, fbm_links = _fbm_entries(fbm)
             for path in files:
                 add(path, TEXTURE_SUFFIXES)
@@ -408,21 +418,26 @@ def _built_geometry(readback: Dict[str, Any]) -> bool:
     return bool(readback.get("truncated"))
 
 
-def _copied_texture(folder: Path, name: str) -> bool:
-    """Whether the copy folder holds *name* (as the FBX names it, or its bare name)."""
+def _copied_texture(copy: Path, name: str) -> bool:
+    """Whether the folder of the model *copy* holds *name*: as the FBX names it, by its bare name, or
+    by its bare name in the copy's ``.fbm`` folder."""
     written = name.replace("\\", "/")
-    candidates = [written.rsplit("/", 1)[-1]]
+    bare = written.rsplit("/", 1)[-1]
+    candidates = [bare, f"{copy.stem}.fbm/{bare}"] if bare else []
     if not written.startswith("/") and not re.match(r"^[A-Za-z]:", written) and ".." not in written.split("/"):
         candidates.append(written)
-    return any(candidate and (folder / candidate).is_file() for candidate in candidates)
+    return any(candidate and (copy.parent / candidate).is_file() for candidate in candidates)
 
 
-def _textures_outside(comp: Any, folder: Path) -> List[str]:
-    """Textures an FBX COMP read from outside the copy folder and has no copy of, from its texture_info table.
+def _textures_outside(comp: Any, copy: Path) -> List[str]:
+    """Textures an FBX COMP read from outside the folder of the model *copy* and has no copy of, from
+    its texture_info table.
 
     TouchDesigner reads a texture at the absolute path an FBX gives while that file exists, and the
-    file of the same name next to the FBX once it is gone; a texture copied there is not missing.
+    file of the same name next to the FBX or in its ``.fbm`` folder once it is gone; a texture copied
+    there is not missing.
     """
+    folder = copy.parent
     try:
         info = comp.op("touchTextures/texture_info")
         rows = [[str(getattr(cell, "val", cell)).strip() for cell in row] for row in info.rows()]
@@ -449,7 +464,7 @@ def _textures_outside(comp: Any, folder: Path) -> List[str]:
         if _within(path, folder):
             continue
         if not path.is_absolute() or _remote(path) or not _within(Path(os.path.realpath(path)), real_folder):
-            if not _copied_texture(folder, row[name_at]):
+            if not _copied_texture(copy, row[name_at]):
                 outside.append(name)
     return outside
 
@@ -605,7 +620,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
                 message=f"{len(readback['unresolved'])} material map(s) did not resolve to a texture",
             )
         )
-    outside = _textures_outside(comp, folder) if op_type == "fbxCOMP" else []
+    outside = _textures_outside(comp, copy) if op_type == "fbxCOMP" else []
     if outside:
         warnings.append(
             ImportWarning(

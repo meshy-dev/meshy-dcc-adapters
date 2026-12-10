@@ -540,6 +540,33 @@ def test_a_windows_junction_inside_the_fbm_folder_is_never_entered(fake_td, proj
     assert warning["code"] == "missing_textures" and "Stone_Golem.fbm/junction" in warning["message"]
 
 
+def test_an_fbm_folder_that_is_itself_a_windows_junction_is_never_entered(fake_td, project, download, monkeypatch):
+    fbm = download / "Stone_Golem.fbm"
+    fbm.mkdir()
+    (fbm / "inner.png").write_bytes(b"png-inner")
+    real_lstat = os.lstat
+
+    class _Junction:
+        st_reparse_tag = 0xA0000003
+
+        def __init__(self, status):
+            self._status = status
+
+        def __getattr__(self, name):
+            return getattr(self._status, name)
+
+    def lstat(path, *args, **kwargs):
+        status = real_lstat(path, *args, **kwargs)
+        return _Junction(status) if os.fspath(path) == str(fbm) else status
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+    result = _tool(SCRIPTING)(**_request(_fbx(download), "fbx"))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbx"]
+
+
 def test_a_link_in_the_fbm_folder_that_the_fbx_names_is_copied_by_that_name(fake_td, project, download):
     (download / "texture_0.png").write_bytes(b"png-base")
     (download / "Stone_Golem.fbm").mkdir()
@@ -771,6 +798,23 @@ def test_an_fbx_texture_read_from_the_download_but_copied_too_has_no_warning(fak
     result = _tool(SCRIPTING)(**_request(fbx, "fbx"))
 
     assert result["success"] is True, result
+    assert result["context"]["warnings"] == []
+
+
+def test_an_fbx_texture_read_from_the_fbm_folder_of_the_download_and_copied_has_no_warning(
+    fake_td, project, download, monkeypatch
+):
+    # An FBX imported where it was exported names its .fbm texture by absolute path. TouchDesigner
+    # reads the original while it exists and the copy's .fbm folder once it is gone.
+    fbm = download / "Stone_Golem.fbm"
+    fbm.mkdir()
+    (fbm / "albedo.png").write_bytes(b"png")
+    _with_texture_info(monkeypatch, [("albedo.png", str(fbm / "albedo.png"), "1")])
+
+    result = _tool(SCRIPTING)(**_request(_fbx(download, str(fbm / "albedo.png")), "fbx"))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbm/albedo.png", "Stone_Golem.fbx"]
     assert result["context"]["warnings"] == []
 
 
