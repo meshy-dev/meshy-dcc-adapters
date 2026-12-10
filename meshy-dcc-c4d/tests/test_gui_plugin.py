@@ -825,6 +825,295 @@ def test_a_network_texture_name_is_matched_only_against_the_kept_files(plugin, c
     assert not [path for path in checked if "attacker" in path]
 
 
+REDSHIFT = "com.redshift3d.redshift4c4d.class.nodespace"
+SAMPLER = "com.redshift3d.redshift4c4d.nodes.core.texturesampler"
+
+
+@pytest.fixture
+def maxon(monkeypatch):
+    """The few ``maxon`` calls a node-material relink makes."""
+    module = types.ModuleType("maxon")
+
+    class Url:
+        def __init__(self, text):
+            text = str(text).replace("\\", "/")
+            if "://" not in text:
+                text = ("file:///" if Path(text).is_absolute() else "relative:///") + text
+            self.text = text
+
+        def __str__(self):
+            return self.text
+
+        __repr__ = __str__
+
+        def __eq__(self, other):
+            return isinstance(other, Url) and other.text == self.text
+
+    class DataDictionary(dict):
+        def Set(self, key, value):  # noqa: N802
+            self[key] = value
+
+    nodes = types.SimpleNamespace(
+        UndoMode="net.maxon.nodes.undomode",
+        UNDO_MODE=types.SimpleNamespace(NONE="none", ADD="add", START="start"),
+    )
+    module.Url = Url
+    module.DataDictionary = DataDictionary
+    module.NodePath = str
+    module.nodes = nodes
+    monkeypatch.setitem(sys.modules, "maxon", module)
+    return module
+
+
+class Port:
+    def __init__(self, name, value=None, children=()):
+        self.name = name
+        self.value = value
+        self.children = list(children)
+        self.graph = None
+
+    def GetChildren(self):  # noqa: N802
+        return list(self.children)
+
+    def GetPortValue(self):  # noqa: N802
+        return self.value
+
+    def SetPortValue(self, value):  # noqa: N802
+        assert self.graph.open, "a port is only set inside a transaction"
+        self.value = value
+
+
+class Graph:
+    """One node of a node material, with its input ports."""
+
+    def __init__(self, node_path, inputs):
+        self.node_path = node_path
+        self.inputs = Port("<", children=inputs)
+        self.open = False
+        self.transactions = []
+        for port in self._ports(self.inputs):
+            port.graph = self
+
+    def _ports(self, port):
+        for child in port.children:
+            yield child
+            yield from self._ports(child)
+
+    def GetNode(self, path):  # noqa: N802
+        return self if path == self.node_path else None
+
+    def GetInputs(self):  # noqa: N802
+        return self.inputs
+
+    def BeginTransaction(self, data=None):  # noqa: N802
+        graph = self
+
+        class Transaction:
+            committed = False
+
+            def __enter__(self):
+                graph.open = True
+                graph.transactions.append(self)
+                self.data = dict(data or {})
+                return self
+
+            def __exit__(self, *exc):
+                graph.open = False
+                return False
+
+            def Commit(self):  # noqa: N802
+                self.committed = True
+
+        return Transaction()
+
+
+class NodeMaterial(Node):
+    def __init__(self, name, graphs):
+        super().__init__(name, "Material", type_id=5703)
+        self.graphs = graphs
+
+    def GetNodeMaterialReference(self):  # noqa: N802
+        material = self
+        return types.SimpleNamespace(GetGraph=lambda space: material.graphs[space])
+
+
+def _node_assets(c4d, materials, resolve):
+    """List the texture samplers of *materials* as Cinema 4D's asset list does."""
+
+    def listing(doc, dialogs, last, flags, out):
+        for material in materials:
+            for space, graph in material.graphs.items():
+                for port in graph._ports(graph.inputs):
+                    if port.name != "path" or port.value is None:
+                        continue
+                    name = str(port.value).split(":///", 1)[1]
+                    found = resolve(name)
+                    out.append(
+                        {
+                            "owner": material,
+                            "assetname": name,
+                            "filename": found or name,
+                            "exists": found is not None,
+                            "paramId": -1,
+                            "nodePath": graph.node_path,
+                            "nodeSpace": space,
+                        }
+                    )
+
+    c4d.documents.GetAllAssetsNew = listing
+
+
+def _sampler(*pictures):
+    return Graph(
+        "texturesampler@Z1g32xJqDpogcWjwc-iVKv",
+        [
+            Port(
+                "%s.tex%d" % (SAMPLER, index),
+                children=[Port("path", picture), Port("colorspace", "auto")],
+            )
+            for index, picture in enumerate(pictures)
+        ]
+        + [Port("%s.scale" % SAMPLER, 1.0)],
+    )
+
+
+def test_a_node_material_texture_points_at_the_kept_copy(plugin, c4d, maxon, tmp_path):
+    kept = _kept_import(tmp_path, "albedo.png")
+    sampler = _sampler(maxon.Url("albedo.png"), maxon.Url("gone.png"))
+    made = []
+
+    def merge(doc, path):
+        # What Cinema 4D 2027's FBX importer makes in the GUI: a Redshift node material.
+        material = NodeMaterial("FbxCube_mat", {REDSHIFT: sampler})
+        doc.add("objects", Node("FbxCube", "Polygon"))
+        doc.add("materials", material)
+        made.append(material)
+        return True
+
+    c4d.documents.on_merge = merge
+    _node_assets(c4d, made, _unsaved_resolve)
+
+    result = plugin.import_file({"path": str(kept / "fbx_cube.fbx")})
+
+    paths = [port.value for port in sampler._ports(sampler.inputs) if port.name == "path"]
+    assert paths == [maxon.Url(str(kept / "albedo.png")), maxon.Url("gone.png")]
+    assert result["relinked_textures"] == 1
+    assert [item["file"] for item in result["missing_textures"]] == ["gone.png"]
+    # One transaction, committed, with no undo entry of its own: the import stays one step.
+    [transaction] = sampler.transactions
+    assert transaction.committed
+    assert transaction.data == {maxon.nodes.UndoMode: maxon.nodes.UNDO_MODE.NONE}
+
+
+def test_a_node_material_in_a_saved_document_gets_a_path_from_its_folder(
+    plugin, c4d, maxon, tmp_path
+):
+    project = tmp_path / "project"
+    kept = project / "tex" / "meshy_imports" / "a-1"
+    kept.mkdir(parents=True)
+    (kept / "cube.fbx").write_bytes(b"Kaydara FBX Binary")
+    (kept / "albedo.png").write_bytes(b"\x89PNG")
+    c4d.documents.active.folder = str(project)
+    sampler = _sampler(maxon.Url("albedo.png"))
+    made = []
+
+    def merge(doc, path):
+        material = NodeMaterial("Cube_mat", {REDSHIFT: sampler})
+        doc.add("objects", Node("Cube", "Polygon"))
+        doc.add("materials", material)
+        made.append(material)
+        return True
+
+    c4d.documents.on_merge = merge
+    _node_assets(c4d, made, lambda name: None)
+
+    result = plugin.import_file({"path": str(kept / "cube.fbx")})
+
+    paths = [port.value for port in sampler._ports(sampler.inputs) if port.name == "path"]
+    assert paths == [maxon.Url("tex/meshy_imports/a-1/albedo.png")]
+    assert result["relinked_textures"] == 1
+
+
+def test_node_ports_with_the_same_file_name_each_get_their_own_copy(
+    plugin, c4d, maxon, tmp_path
+):
+    kept = _kept_import(tmp_path, "a/albedo.png", "b/albedo.png")
+    sampler = _sampler(maxon.Url("a/albedo.png"), maxon.Url("b\\albedo.png"))
+    made = []
+
+    def merge(doc, path):
+        material = NodeMaterial("FbxCube_mat", {REDSHIFT: sampler})
+        doc.add("objects", Node("FbxCube", "Polygon"))
+        doc.add("materials", material)
+        made.append(material)
+        return True
+
+    c4d.documents.on_merge = merge
+    _node_assets(c4d, made, _unsaved_resolve)
+
+    result = plugin.import_file({"path": str(kept / "fbx_cube.fbx")})
+
+    paths = [port.value for port in sampler._ports(sampler.inputs) if port.name == "path"]
+    assert paths == [
+        maxon.Url(str(kept / "a" / "albedo.png")),
+        maxon.Url(str(kept / "b" / "albedo.png")),
+    ]
+    assert result["relinked_textures"] == 2
+
+
+def test_a_node_material_is_left_as_it_is_when_its_change_would_be_an_undo_step(
+    plugin, c4d, maxon, tmp_path
+):
+    kept = _kept_import(tmp_path, "albedo.png")
+    del maxon.nodes.UNDO_MODE
+    sampler = _sampler(maxon.Url("albedo.png"))
+    made = []
+
+    def merge(doc, path):
+        material = NodeMaterial("FbxCube_mat", {REDSHIFT: sampler})
+        doc.add("objects", Node("FbxCube", "Polygon"))
+        doc.add("materials", material)
+        made.append(material)
+        return True
+
+    c4d.documents.on_merge = merge
+    _node_assets(c4d, made, _unsaved_resolve)
+
+    result = plugin.import_file({"path": str(kept / "fbx_cube.fbx")})
+
+    # Relinked, the import would take two undo steps; it stays one, the texture is reported.
+    assert sampler.transactions == []
+    assert result["relinked_textures"] == 0
+    assert [item["file"] for item in result["missing_textures"]] == ["albedo.png"]
+    assert "without an undo entry" in (tmp_path / "plugin.log").read_text(encoding="utf-8")
+
+
+def test_a_node_material_is_left_as_it_is_without_the_maxon_module(
+    plugin, c4d, monkeypatch, tmp_path
+):
+    kept = _kept_import(tmp_path, "albedo.png")
+    monkeypatch.setitem(sys.modules, "maxon", None)
+    sampler = _sampler("relative:///albedo.png")
+    made = []
+
+    def merge(doc, path):
+        material = NodeMaterial("FbxCube_mat", {REDSHIFT: sampler})
+        doc.add("objects", Node("FbxCube", "Polygon"))
+        doc.add("materials", material)
+        made.append(material)
+        return True
+
+    c4d.documents.on_merge = merge
+    _node_assets(c4d, made, _unsaved_resolve)
+
+    result = plugin.import_file({"path": str(kept / "fbx_cube.fbx")})
+
+    assert result["undo_step"] is True
+    assert result["relinked_textures"] == 0
+    assert [item["file"] for item in result["missing_textures"]] == ["albedo.png"]
+    assert "could not point FbxCube_mat" in (tmp_path / "plugin.log").read_text(encoding="utf-8")
+
+
 def test_import_drops_the_empty_root_of_a_gltf_file_without_content(plugin, c4d, tmp_path):
     model = tmp_path / "empty.glb"
     model.write_bytes(b"glTF")

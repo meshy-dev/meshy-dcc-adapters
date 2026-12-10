@@ -8,12 +8,12 @@ intact.
 - Python package `meshy_dcc_c4d`, dcc type `c4d`, environment variables
   `MESHY_DCC_C4D_*`.
 - Two parts. The GUI part: `c4d_plugin/meshy_dcc_c4d.pyp` (standard library
-  and `c4d` only, R23+) runs inside Cinema 4D, listens on loopback, runs the
-  allowlisted bridge methods on the main thread, and starts the sidecar
-  `serve --mode gui-bridge` (`gui/`), which registers that Cinema 4D and serves
-  the `cinema4d-scene` skill through the `SceneTransport` interface
-  (`gui/transport.py`). `install --gui` puts the plugin into Cinema 4D's user
-  plugin folder. The headless part: `serve --project` runs in its own Python
+  and `c4d` only, plus `maxon` for node materials, R23+) runs inside Cinema
+  4D, listens on loopback, runs the allowlisted bridge methods on the main
+  thread, and starts the sidecar `serve --mode gui-bridge` (`gui/`), which
+  registers that Cinema 4D and serves the `cinema4d-scene` skill through the
+  `SceneTransport` interface (`gui/transport.py`). `install --gui` puts the
+  plugin into Cinema 4D's user plugin folder. The headless part: `serve --project` runs in its own Python
   and starts Maxon's licensed `c4dpy` once per operation with the packaged
   driver (`cinema4d_driver.py`), which only handles allowlisted methods; its
   tools work on `.c4d` files inside the allowed roots and it declares

@@ -1,8 +1,8 @@
 """Meshy DCC bridge for the Cinema 4D GUI.
 
 Cinema 4D loads this file from a plugin folder. It only uses the Python
-standard library and the ``c4d`` module, so one file serves every release from
-R23 on.
+standard library and the ``c4d`` module (and Cinema 4D's ``maxon`` module, when
+a merge brings a node material), so one file serves every release from R23 on.
 
 What it does, all inside the running Cinema 4D:
 
@@ -381,9 +381,11 @@ def _relink_kept_textures(doc, materials, folder, stem):
     files with the same name would share one picture. So a texture of these
     materials whose file is in *folder* is pointed at that file: by a path
     from the document's folder when *folder* is inside it (it moves with the
-    project), else by its absolute path. An absolute name Cinema 4D finds,
-    a texture held in memory and a node-material port are left as they are.
-    Returns how many were changed.
+    project), else by its absolute path. A node material (what the FBX
+    importer makes in the GUI, a Redshift one by default) is changed at the
+    port that holds the file (``_set_node_texture``). An absolute name Cinema
+    4D finds and a texture held in memory are left as they are. Returns how
+    many were changed.
     """
     assets = []
     try:
@@ -399,7 +401,7 @@ def _relink_kept_textures(doc, materials, folder, stem):
     for item in assets:
         owner = item.get("owner")
         param = item.get("paramId")
-        if owner is None or param is None or item.get("nodePath"):
+        if owner is None or (param is None and not item.get("nodePath")):
             continue
         if _material_of(owner, materials) is None:
             continue
@@ -417,11 +419,78 @@ def _relink_kept_textures(doc, materials, folder, stem):
         if kept == name:
             continue
         try:
-            owner[param] = kept
+            if item.get("nodePath"):
+                if not _set_node_texture(item, name, kept):
+                    continue
+            else:
+                owner[param] = kept
             changed += 1
         except Exception as error:  # noqa: BLE001 - leave that texture as it was
             _log("could not point %s at %s: %s" % (owner.GetName(), kept, error))
     return changed
+
+
+def _file_ports(port, depth=2):
+    """The ports under *port*, two levels down: Redshift keeps the file at ``tex0/path``."""
+    for child in port.GetChildren():
+        yield child
+        if depth > 1:
+            for grandchild in _file_ports(child, depth - 1):
+                yield grandchild
+
+
+def _url_text(value):
+    """A file URL as Cinema 4D lists it: ``relative:///a.png`` is ``a.png``."""
+    text = str(value).replace("\\", "/")
+    rest = text.partition(":///")[2]
+    return rest or text
+
+
+def _set_node_texture(item, name, kept):
+    """Point the node-material texture *item* lists as *name* at *kept*; True when it did.
+
+    The asset list names the node, not its port: the input port holding
+    *name* is set, or else the only one holding a file of that name. One
+    graph transaction with no undo entry of its own, so the import stays one
+    undo step: undoing it takes the material away, redoing it brings the
+    material back relinked. A Cinema 4D that cannot leave out that entry
+    keeps the texture as it was.
+    """
+    import maxon  # noqa: PLC0415 - node materials only; a missing module is logged by the caller
+
+    nodes = getattr(maxon, "nodes", None)
+    undo = getattr(getattr(nodes, "UNDO_MODE", None), "NONE", None)
+    if undo is None:
+        raise RuntimeError("this Cinema 4D cannot change a node material without an undo entry")
+    graph = item["owner"].GetNodeMaterialReference().GetGraph(item["nodeSpace"])
+    node = graph.GetNode(maxon.NodePath(item["nodePath"]))
+    written = name.replace("\\", "/").lower()
+    base = written.rsplit("/", 1)[-1]
+    exact, named = [], []
+    for port in _file_ports(node.GetInputs()):
+        try:
+            value = port.GetPortValue()
+        except AttributeError:
+            raise
+        except Exception:  # noqa: BLE001 - a port with no value of its own, as a bundle
+            continue
+        if not isinstance(value, maxon.Url):
+            continue
+        text = _url_text(value).lower()
+        if text == written:
+            exact.append(port)
+        elif text.rsplit("/", 1)[-1] == base:
+            named.append(port)
+    ports = exact or (named if len(named) == 1 else [])
+    if not ports:
+        return False
+    data = maxon.DataDictionary()
+    data.Set(nodes.UndoMode, undo)
+    with graph.BeginTransaction(data) as transaction:
+        for port in ports:
+            port.SetPortValue(maxon.Url(kept))
+        transaction.Commit()
+    return True
 
 
 def _texture_key(item):

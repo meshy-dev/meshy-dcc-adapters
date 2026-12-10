@@ -90,7 +90,9 @@ arrive within 5 seconds.
   was copied is pointed at the copy: by a path from the document's folder for
   a saved document, else by its absolute path. So the picture is found in an
   unsaved document too, and two imports of files with the same name do not
-  share one picture.
+  share one picture. In the GUI the importer makes node materials (Redshift
+  by default); their texture ports are pointed at the copy the same way,
+  inside the import's one undo step.
 - Cinema 4D merges the copy without importer dialogs. The document's frame
   rate and time range stay as they were; a change the importer made is put
   back and reported as a warning. The new objects, materials and layers are
