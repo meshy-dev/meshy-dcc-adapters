@@ -562,6 +562,243 @@ def test_import_reports_the_texture_files_the_merge_added(plugin, c4d, tmp_path)
     assert [item["file"] for item in scene["missing_textures"]] == ["old.png", "gone.png"]
 
 
+class Bitmap(Node):
+    """A bitmap shader in a material: its file name is parameter 1000."""
+
+    def __init__(self, material, filename):
+        super().__init__("Bitmap", "Bitmap")
+        self.material = material
+        self.params = {1000: filename}
+
+    def GetMain(self):  # noqa: N802
+        return self.material
+
+    def __getitem__(self, key):
+        return self.params[key]
+
+    def __setitem__(self, key, value):
+        self.params[key] = value
+
+
+def _bitmap_assets(c4d, shaders, resolve):
+    """List *shaders* as Cinema 4D's asset list does; *resolve* finds a name or returns None."""
+
+    def listing(doc, dialogs, last, flags, out):
+        for shader in shaders:
+            name = shader[1000]
+            found = resolve(name)
+            out.append(
+                {
+                    "owner": shader,
+                    "assetname": name,
+                    "filename": found or name,
+                    "exists": found is not None,
+                    "paramId": 1000,
+                    "nodePath": "",
+                    "nodeSpace": "",
+                }
+            )
+
+    c4d.documents.GetAllAssetsNew = listing
+
+
+def _unsaved_resolve(name):
+    """An unsaved document finds only an absolute path that exists."""
+    return name if Path(name).is_absolute() and Path(name).is_file() else None
+
+
+def _kept_import(tmp_path, *files):
+    kept = tmp_path / "imports" / "QA_FBX-1"
+    kept.mkdir(parents=True)
+    (kept / "fbx_cube.fbx").write_bytes(b"Kaydara FBX Binary")
+    for name in files:
+        (kept / name).parent.mkdir(parents=True, exist_ok=True)
+        (kept / name).write_bytes(b"\x89PNG")
+    return kept
+
+
+def test_a_bare_texture_name_points_at_the_kept_copy_in_an_unsaved_document(
+    plugin, c4d, tmp_path
+):
+    kept = _kept_import(tmp_path, "albedo.png", "textures/wood.png")
+    (tmp_path / "secret.png").write_bytes(b"outside the import folder")
+    shaders = []
+
+    def merge(doc, path):
+        material = Node("FbxCube_mat", "Material")
+        doc.add("objects", Node("FbxCube", "Polygon"))
+        doc.add("materials", material)
+        shaders.extend(
+            [
+                Bitmap(material, "albedo.png"),
+                Bitmap(material, "C:\\Users\\artist\\textures\\wood.png"),
+                Bitmap(material, "gone.png"),
+                Bitmap(material, "..\\..\\secret.png"),
+                Bitmap(material, "fbx_cube.fbx"),
+            ]
+        )
+        return True
+
+    c4d.documents.on_merge = merge
+    _bitmap_assets(c4d, shaders, _unsaved_resolve)
+
+    result = plugin.import_file({"path": str(kept / "fbx_cube.fbx")})
+
+    assert [shader[1000] for shader in shaders] == [
+        str(kept / "albedo.png"),
+        str(kept / "textures" / "wood.png"),
+        "gone.png",
+        "..\\..\\secret.png",
+        "fbx_cube.fbx",
+    ]
+    assert result["relinked_textures"] == 2
+    assert [item["file"] for item in result["missing_textures"]] == [
+        "gone.png",
+        "..\\..\\secret.png",
+        "fbx_cube.fbx",
+    ]
+    assert {item["resolved"] for item in result["textures"]} == {
+        str(kept / "albedo.png"),
+        str(kept / "textures" / "wood.png"),
+    }
+
+
+def test_a_relative_name_found_elsewhere_points_at_the_kept_copy(plugin, c4d, tmp_path):
+    kept = _kept_import(tmp_path, "albedo.png")
+    elsewhere = tmp_path / "project" / "tex" / "albedo.png"
+    elsewhere.parent.mkdir(parents=True)
+    elsewhere.write_bytes(b"another picture")
+    shaders = []
+
+    def merge(doc, path):
+        material = Node("FbxCube_mat", "Material")
+        doc.add("objects", Node("FbxCube", "Polygon"))
+        doc.add("materials", material)
+        shaders.extend([Bitmap(material, "albedo.png"), Bitmap(material, str(elsewhere))])
+        return True
+
+    def saved_resolve(name):
+        # A saved document looks in its own tex folder.
+        if not Path(name).is_absolute():
+            name = str(tmp_path / "project" / "tex" / name)
+        return name if Path(name).is_file() else None
+
+    c4d.documents.on_merge = merge
+    _bitmap_assets(c4d, shaders, saved_resolve)
+
+    result = plugin.import_file({"path": str(kept / "fbx_cube.fbx")})
+
+    # The model's own albedo.png, not the project's; an absolute name that works stays.
+    assert [shader[1000] for shader in shaders] == [str(kept / "albedo.png"), str(elsewhere)]
+    assert result["relinked_textures"] == 1
+
+
+def test_in_a_saved_document_each_import_keeps_its_own_picture(plugin, c4d, tmp_path):
+    project = tmp_path / "project"
+    imports = project / "tex" / "meshy_imports"
+    first, second = imports / "a-1", imports / "b-2"
+    for folder, picture in ((first, b"red"), (second, b"blue")):
+        folder.mkdir(parents=True)
+        (folder / "cube.fbx").write_bytes(b"Kaydara FBX Binary")
+        (folder / "albedo.png").write_bytes(picture)
+    c4d.documents.active.folder = str(project)
+    shaders = []
+
+    def merge(doc, path):
+        material = Node("Cube_mat", "Material")
+        doc.add("objects", Node("Cube", "Polygon"))
+        doc.add("materials", material)
+        shaders.append(Bitmap(material, "albedo.png"))
+        return True
+
+    def saved_resolve(name):
+        # Cinema 4D finds a bare name anywhere under the document's tex folder; the first wins.
+        path = project / name
+        if path.is_file():
+            return str(path)
+        found = sorted((project / "tex").rglob(Path(name).name))
+        return str(found[0]) if found else None
+
+    c4d.documents.on_merge = merge
+    _bitmap_assets(c4d, shaders, saved_resolve)
+
+    plugin.import_file({"path": str(second / "cube.fbx")})
+    plugin.import_file({"path": str(first / "cube.fbx")})
+
+    assert [shader[1000] for shader in shaders] == [
+        "tex/meshy_imports/b-2/albedo.png",
+        "tex/meshy_imports/a-1/albedo.png",
+    ]
+    assert [saved_resolve(shader[1000]) for shader in shaders] == [
+        str(second / "albedo.png"),
+        str(first / "albedo.png"),
+    ]
+
+
+def test_textures_of_materials_already_in_the_scene_are_left_alone(plugin, c4d, tmp_path):
+    kept = _kept_import(tmp_path, "albedo.png")
+    old = Node("OldMat", "Material")
+    c4d.documents.active.add("materials", old)
+    shaders = [Bitmap(old, "albedo.png")]
+
+    def merge(doc, path):
+        material = Node("FbxCube_mat", "Material")
+        doc.add("objects", Node("FbxCube", "Polygon"))
+        doc.add("materials", material)
+        shaders.append(Bitmap(material, "ramdisk://ABC/tex/albedo.png"))
+        return True
+
+    c4d.documents.on_merge = merge
+    _bitmap_assets(c4d, shaders, _unsaved_resolve)
+
+    result = plugin.import_file({"path": str(kept / "fbx_cube.fbx")})
+
+    assert [shader[1000] for shader in shaders] == ["albedo.png", "ramdisk://ABC/tex/albedo.png"]
+    assert result["relinked_textures"] == 0
+
+
+def test_a_network_texture_name_is_matched_only_against_the_kept_files(plugin, c4d, tmp_path):
+    kept = _kept_import(tmp_path, "albedo.png")
+    shaders = []
+    looked_up = []
+
+    def merge(doc, path):
+        material = Node("FbxCube_mat", "Material")
+        doc.add("objects", Node("FbxCube", "Polygon"))
+        doc.add("materials", material)
+        shaders.extend(
+            [
+                Bitmap(material, "\\\\attacker.invalid\\share\\albedo.png"),
+                Bitmap(material, "//attacker.invalid/share/missing.png"),
+            ]
+        )
+        return True
+
+    def resolve(name):
+        looked_up.append(name)
+        return _unsaved_resolve(name) if "attacker" not in name else None
+
+    c4d.documents.on_merge = merge
+    _bitmap_assets(c4d, shaders, resolve)
+    real_isfile = plugin.os.path.isfile
+    checked = []
+
+    def isfile(path):
+        checked.append(path)
+        return real_isfile(path)
+
+    plugin.os.path.isfile = isfile
+    try:
+        result = plugin.import_file({"path": str(kept / "fbx_cube.fbx")})
+    finally:
+        plugin.os.path.isfile = real_isfile
+
+    assert shaders[0][1000] == str(kept / "albedo.png")
+    assert shaders[1][1000] == "//attacker.invalid/share/missing.png"
+    assert result["relinked_textures"] == 1
+    assert not [path for path in checked if "attacker" in path]
+
+
 def test_import_drops_the_empty_root_of_a_gltf_file_without_content(plugin, c4d, tmp_path):
     model = tmp_path / "empty.glb"
     model.write_bytes(b"glTF")

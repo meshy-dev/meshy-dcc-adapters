@@ -21,16 +21,18 @@ What it does, all inside the running Cinema 4D:
    top-level objects, materials and layers by comparing the document before
    and after, and makes them one undo step. A merge that fails or adds no
    object is taken back out: whatever it left is removed and no undo step is
-   made.
+   made. A texture of a new material whose file was kept in the merged file's
+   folder is pointed at that file (see ``_relink_kept_textures``).
 
-The plugin never evaluates source text and never touches a file other than the
-one it was asked to merge.
+The plugin never evaluates source text and never touches a file outside the
+folder of the one it was asked to merge.
 """
 
 import collections
 import hmac
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -72,6 +74,13 @@ _NOT_GUI_TYPES = (
     "VERSIONTYPE_C4DPY",
 )
 _MAX_LISTED = 2000
+# The folders beside a model that the sidecar keeps pictures from, with ``<model>.fbm``.
+_TEXTURE_FOLDERS = ("textures", "texture", "tex", "images", "maps")
+# The pictures the sidecar keeps; a texture is only ever pointed at one of these.
+_PICTURES = (
+    ".bmp", ".dds", ".exr", ".gif", ".hdr", ".jpeg", ".jpg",
+    ".png", ".psd", ".tga", ".tif", ".tiff", ".webp",
+)
 
 
 class BridgeFailure(Exception):
@@ -301,6 +310,102 @@ def _texture_assets(doc):
     return textures
 
 
+def _material_of(owner, materials):
+    """The material among *materials* that *owner* (a material or one of its shaders) is in."""
+    if _contains(materials, owner):
+        return owner
+    main = getattr(owner, "GetMain", None)
+    try:
+        material = main() if main is not None else None
+    except Exception:  # noqa: BLE001 - not part of a material
+        return None
+    return material if material is not None and _contains(materials, material) else None
+
+
+def _within_folder(path, folder):
+    root = os.path.normcase(os.path.normpath(folder))
+    return os.path.normcase(os.path.normpath(path)).startswith(root + os.sep)
+
+
+def _kept_texture(folder, name, stem):
+    """The file in *folder* that the texture name *name* stands for, or None.
+
+    *folder* holds only what was copied for one import. Tried in order: the
+    name as written when it is relative, its file name, then its file name in
+    the texture folders and ``<stem>.fbm``. Only a picture in *folder* is a
+    match, so a network name is matched by its file name alone; a URL is not
+    looked up.
+    """
+    written = str(name or "").strip().replace("\\", "/")
+    if not written or "\x00" in written or "://" in written:
+        return None
+    if os.path.splitext(written)[1].lower() not in _PICTURES:
+        return None
+    base = written.rsplit("/", 1)[-1]
+    tries = []
+    if not written.startswith("/") and not re.match(r"^[A-Za-z]:", written):
+        tries.append(written)
+    if base:
+        tries.append(base)
+        tries.extend(sub + "/" + base for sub in _TEXTURE_FOLDERS + (stem + ".fbm",))
+    for relative in tries:
+        candidate = os.path.normpath(os.path.join(folder, relative))
+        if _within_folder(candidate, folder) and os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _relink_kept_textures(doc, materials, folder, stem):
+    """Point the textures of the new *materials* at the files kept in *folder*.
+
+    Cinema 4D's FBX importer keeps a texture name as the file wrote it, often
+    a bare ``albedo.png``. An unsaved document has no folder to find it in. A
+    saved one finds it anywhere under its ``tex`` folder, so two imports of
+    files with the same name would share one picture. So a texture of these
+    materials whose file is in *folder* is pointed at that file: by a path
+    from the document's folder when *folder* is inside it (it moves with the
+    project), else by its absolute path. An absolute name Cinema 4D finds,
+    a texture held in memory and a node-material port are left as they are.
+    Returns how many were changed.
+    """
+    assets = []
+    try:
+        documents.GetAllAssetsNew(
+            doc, False, "", getattr(c4d, "ASSETDATA_FLAG_TEXTURESONLY", 0), assets
+        )
+    except Exception as error:  # noqa: BLE001 - the import stands without it
+        _log("texture list unavailable for relinking: %s" % error)
+        return 0
+    home = str(doc.GetDocumentPath() or "")
+    changed = 0
+    for item in assets:
+        owner = item.get("owner")
+        param = item.get("paramId")
+        if owner is None or param is None or item.get("nodePath"):
+            continue
+        if _material_of(owner, materials) is None:
+            continue
+        name = str(item.get("assetname") or "")
+        if "://" in name or "://" in str(item.get("filename") or ""):
+            continue
+        absolute = name.replace("\\", "/").startswith("/") or re.match(r"^[A-Za-z]:[\\/]", name)
+        if absolute and item.get("exists"):
+            continue
+        kept = _kept_texture(folder, name, stem)
+        if kept is None:
+            continue
+        if home and _within_folder(kept, home):
+            kept = os.path.relpath(kept, home).replace(os.sep, "/")
+        if kept == name:
+            continue
+        try:
+            owner[param] = kept
+            changed += 1
+        except Exception as error:  # noqa: BLE001 - leave that texture as it was
+            _log("could not point %s at %s: %s" % (owner.GetName(), kept, error))
+    return changed
+
+
 def _texture_key(item):
     return item["owner"], item["file"], item.get("resolved")
 
@@ -426,6 +531,13 @@ def import_file(params):
             "Cinema 4D merged %s but it added no object" % os.path.basename(path),
             data,
         )
+    # Before the undo step, so redoing the import brings the relinked textures back.
+    relinked = _relink_kept_textures(
+        doc,
+        new_materials,
+        os.path.dirname(os.path.abspath(path)),
+        os.path.splitext(os.path.basename(path))[0],
+    )
     # The merge ran without undo; these entries make the whole import one undo step.
     doc.StartUndo()
     try:
@@ -444,6 +556,7 @@ def import_file(params):
         "restored_settings": restored,
         "textures": used,
         "missing_textures": missing,
+        "relinked_textures": relinked,
         "merge_secs": round(duration, 3),
         "document": _document_info(doc),
     }

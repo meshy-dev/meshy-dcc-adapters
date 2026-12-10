@@ -75,6 +75,19 @@ arrive within 5 seconds.
   reads them from there even when the MTL is in a subfolder. No file
   overwrites another in the copy; an extra texture whose name is taken gets a
   numbered one.
+- Nothing on a network share is opened. A UNC or device path, a URL, a drive
+  mapped to a share, a link that leads to one, and a path with a NUL byte are
+  refused before anything reads them, whether they are the model's path, an
+  extra texture, or a name in the OBJ or MTL. The copied OBJ and MTL comment
+  such names out, so Cinema 4D does not open them either, and the result
+  warns about them. The folders beside the model are listed without following
+  a link or junction, and an extra texture may not be a link.
+- Cinema 4D's FBX importer keeps a texture name as the file wrote it, often a
+  bare `albedo.png`. After the merge, a texture of a new material whose file
+  was copied is pointed at the copy: by a path from the document's folder for
+  a saved document, else by its absolute path. So the picture is found in an
+  unsaved document too, and two imports of files with the same name do not
+  share one picture.
 - Cinema 4D merges the copy without importer dialogs. The document's frame
   rate and time range stay as they were; a change the importer made is put
   back and reported as a warning. The new objects, materials and layers are

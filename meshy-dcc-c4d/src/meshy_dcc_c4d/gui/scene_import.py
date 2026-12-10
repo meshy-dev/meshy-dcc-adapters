@@ -1038,6 +1038,7 @@ def _import_model(
             "materials": list(result.get("materials") or []),
             "layers": list(result.get("layers") or []),
             "undo_step": bool(result.get("undo_step")),
+            "relinked_textures": result.get("relinked_textures", 0),
             "merge_secs": result.get("merge_secs"),
             "document": result.get("document"),
         }

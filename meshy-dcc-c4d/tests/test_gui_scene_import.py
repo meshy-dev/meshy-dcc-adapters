@@ -1311,7 +1311,7 @@ def test_a_junction_beside_the_model_is_not_followed(download, tmp_path, monkeyp
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="NTFS junctions exist on Windows only")
-def test_a_real_ntfs_junction_beside_the_model_is_not_followed(download, tmp_path):
+def test_a_real_ntfs_junction_beside_the_model_is_not_followed(download, tmp_path, monkeypatch):
     import _winapi
 
     outside = tmp_path / "outside"
@@ -1325,10 +1325,14 @@ def test_a_real_ntfs_junction_beside_the_model_is_not_followed(download, tmp_pat
     _winapi.CreateJunction(str(outside), str(download / "chair.fbm"))
     transport = FakeTransport(folder=str(tmp_path / "project"))
     (tmp_path / "project").mkdir()
+    spy = FileSystemSpy(monkeypatch)
 
     scene_import.import_model(transport, **_request(download / "chair.fbx"))
 
     assert transport.seen_files == ["chair.fbx", "textures/own.png"]
+    followed = [path.replace("\\", "/") for path in spy.followed]
+    junctions = ("textures/maps", "chair.fbm")
+    assert not [p for p in followed if "/outside" in p or any(j in p for j in junctions)]
 
 
 def test_a_listed_texture_that_is_a_link_is_skipped(download, tmp_path):
