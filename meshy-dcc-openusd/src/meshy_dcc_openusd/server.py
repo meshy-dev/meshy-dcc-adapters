@@ -13,6 +13,7 @@ from meshy_dcc_core import DccServerOptions
 from meshy_dcc_core.server_base import DccServerBase
 
 from meshy_dcc_openusd.__version__ import __version__
+from meshy_dcc_openusd._scene_import_capability import publish_scene_import
 
 logger = logging.getLogger(__name__)
 
@@ -185,7 +186,9 @@ class OpenUsdMcpServer(DccServerBase):
         from meshy_dcc_openusd.timeline import detect_otio
 
         detect_otio()
-        super().start(install_atexit_hook=install_atexit_hook)
+        handle = super().start(install_atexit_hook=install_atexit_hook)
+        # Declare that scene import is not supported as soon as the instance is registered.
+        self._gateway_capabilities = publish_scene_import(handle, getattr(self, "_gateway_capabilities", None))
         return self
 
     def list_skills(self, status: Optional[str] = None) -> List[Dict[str, Any]]:

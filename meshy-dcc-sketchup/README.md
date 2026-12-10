@@ -208,6 +208,13 @@ asset paths are not checked.
 `sketchup-session__import_model` applies the same check to GLB and USDZ; other
 formats it passes to SketchUp's importer as they are. Both imports keep the
 modal import summary off (`show_summary` is always false).
+`sketchup_session__import_model` also takes Meshy DCC Core's standard scene
+import request (`descriptor` instead of `path`): it imports the GLB as a
+placed component named after the asset (numbered when the name is taken) and
+returns `imported_nodes` and `warnings`. The adapter
+declares this tool in `capabilities.scene_import` with the format `glb`. The
+tool now runs synchronously for both kinds of call, so the caller gets the
+result instead of a job to poll.
 
 ## Host support (doctor)
 

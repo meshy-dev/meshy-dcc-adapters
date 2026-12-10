@@ -22,6 +22,10 @@ metadata:
 
 # Meshy model into Roblox Studio
 
+`import_model` here is kept for one release and runs
+`roblox_scene__import_model` with the same arguments; call that tool instead.
+`inspect_model` stays.
+
 1. `import_model` takes an absolute path to a self-contained `.glb` (textures
    embedded, as Meshy's GLB download is). It builds a Model named `name`
    (default: the file name) under `parent` (default `Workspace`), with the GLB

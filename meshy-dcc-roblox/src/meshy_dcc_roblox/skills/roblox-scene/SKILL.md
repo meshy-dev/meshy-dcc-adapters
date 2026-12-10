@@ -43,5 +43,23 @@ refused as ambiguous; rename one of them first. Positions are in studs
    Luau** in Studio's Meshy DCC toolbar; never ask for it as a workaround for
    a tool that exists. It is one undo step; an error rolls its changes back.
 
+5. `import_model` builds a GLB from an absolute `path` into the place as a
+   Model of MeshParts with a PBR SurfaceAppearance (the same arguments as
+   `meshy_roblox__import_model`, which is kept for one release and runs this
+   tool). It also takes a standard scene import request instead of `path`:
+   `descriptor` (with `asset_id` and `variants[].local_path` naming a `.glb`),
+   `material_mode`, `placement`, `target_collection`, `skip_existing` and
+   `extra`. Then the model goes under Workspace, named after
+   `descriptor.extra.display_name` or `asset_id` with a number added when the
+   name is taken; `placement.translate` is its origin in studs;
+   `material_mode` `default_gray` or `skip` leaves the textures out; nothing
+   is uploaded. The result has `success`, `imported_nodes` (the model's path)
+   and `warnings`, one of which says the model lives in this Studio session
+   only. The sidecar reads the whole file before Studio builds it, so the
+   file can be deleted afterwards. A failure with `outcome_unknown` means
+   Studio may have built the model anyway: read Workspace back before trying
+   again. With `path`, the result keeps its older shape (`warnings` are the
+   reader's notes as text) and adds `imported_nodes` and `import_warnings`.
+
 Saving: a plugin cannot save a place. When the work should be kept, ask the
 user to save in Studio (File > Save to File, or Publish to Roblox).

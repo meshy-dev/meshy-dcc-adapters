@@ -640,3 +640,64 @@ tools:
       idempotent_hint: true
       open_world_hint: false
     tags: [touchdesigner, timeline, project, edit]
+
+  - name: import_model
+    description: >-
+      Import one local model file (.glb/.gltf, .fbx, .usdz/.usd/.usda/.usdc) with TouchDesigner's
+      glTF In, FBX or USD COMP, pulse Import and read back geometry, PBR material maps and textures.
+      Takes path (with parent_path and name), or a standard scene import request (descriptor,
+      material_mode, placement, target_collection, skip_existing, extra): then the file and the
+      files it needs are copied into the project's imports folder first (glb, gltf, fbx and usdz
+      only; loose USD layers are refused there), the component goes in
+      /project1 with a numbered name when its name is taken, and the result lists it in
+      imported_nodes with warnings. Refuses URLs, other file types and glTF files that point
+      outside their folder.
+    source_file: scripts/import_model.py
+    execution: sync
+    job_strategy: monolithic
+    affinity: main
+    enforce_thread_affinity: true
+    timeout_hint_secs: 120
+    input_schema:
+      type: object
+      additionalProperties: false
+      properties:
+        path:
+          type: string
+          minLength: 1
+          maxLength: 32767
+          description: Absolute path of the model file. Use instead of descriptor.
+        parent_path:
+          type: string
+          default: /project1
+          maxLength: 1024
+          pattern: "^/"
+          description: Component to create the importer in.
+        name:
+          type: string
+          pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+          description: Name of the new importer component; defaults to the file name.
+        descriptor:
+          type: object
+          additionalProperties: true
+          description: AssetDescriptor with asset_id and variants[].local_path. Use instead of path.
+        material_mode: {type: string, enum: [as_authored, default_gray, skip]}
+        placement: {type: object, additionalProperties: true}
+        target_collection: {type: string}
+        skip_existing: {type: boolean}
+        extra: {type: object, additionalProperties: true}
+    output_schema:
+      type: object
+      required: [success, message, context]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        context:
+          type: object
+          additionalProperties: true
+    annotations:
+      read_only_hint: false
+      destructive_hint: false
+      idempotent_hint: false
+      open_world_hint: false
+    tags: [touchdesigner, import, model, glb, fbx, material]

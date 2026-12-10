@@ -21,6 +21,10 @@ metadata:
 
 # Meshy models in TouchDesigner
 
+`import_model` here is kept for one release and runs
+`touchdesigner_scripting__import_model` with the same arguments; call that
+tool instead. `inspect_model` stays.
+
 1. Download the model from Meshy as **GLB**. It embeds the mesh, its UVs and a
    PBR material with every texture. FBX and USDZ work too; a GLB keeps the
    material wiring most reliably.

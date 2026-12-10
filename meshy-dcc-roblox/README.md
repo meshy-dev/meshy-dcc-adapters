@@ -47,8 +47,14 @@ answer is kept in Studio's plugin management. `meshy-dcc-roblox uninstall
 
 | Skill | Tools |
 |---|---|
-| `roblox-scene` | `session`, `get_scene_tree`, `inspect_instance`, `create_instance`, `set_properties`, `move_instance`, `delete_instance`, `execute_luau` |
-| `meshy-roblox` | `import_model`, `inspect_model` |
+| `roblox-scene` | `session`, `get_scene_tree`, `inspect_instance`, `create_instance`, `set_properties`, `move_instance`, `delete_instance`, `execute_luau`, `import_model` |
+| `meshy-roblox` | `import_model` (kept for one release; runs `roblox_scene__import_model`), `inspect_model` |
+
+`roblox_scene__import_model` also takes Meshy DCC Core's standard scene import
+request (`descriptor` instead of `path`) and returns `imported_nodes` and
+`warnings` as `{code, message}`; a call with `path` keeps its older result and
+adds `imported_nodes` and `import_warnings`. The adapter declares it in
+`capabilities.scene_import` with the format `glb`.
 
 `execute_luau` is refused until the user clicks **Allow Luau** in Studio's
 Meshy DCC toolbar.

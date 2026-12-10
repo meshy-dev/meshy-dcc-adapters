@@ -4,6 +4,7 @@ tools:
       Import one local Meshy model (.glb/.gltf, .fbx, .usdz/.usd/.usda/.usdc) with TouchDesigner's
       glTF In, FBX or USD COMP under a component, pulse Import and read back geometry, PBR material
       maps and textures. Refuses URLs, other file types and glTF files that point outside their folder.
+      Kept for one release: it runs touchdesigner_scripting__import_model, use that tool instead.
     source_file: scripts/import_model.py
     execution: sync
     job_strategy: monolithic

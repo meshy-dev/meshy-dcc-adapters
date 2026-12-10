@@ -36,6 +36,7 @@ from meshy_dcc_touchdesigner import _env
 from meshy_dcc_touchdesigner.__version__ import __version__
 from meshy_dcc_touchdesigner._host_info import touchdesigner_release
 from meshy_dcc_touchdesigner._safe_stop import attach_safe_stop
+from meshy_dcc_touchdesigner._scene_import_capability import publish_scene_import
 from meshy_dcc_touchdesigner.host import TouchDesignerInlineCallableDispatcher
 
 logger = logging.getLogger(__name__)
@@ -286,7 +287,9 @@ class TouchDesignerMcpServer(DccServerBase):
 
         Returns *self* for chaining.
         """
-        super().start(install_atexit_hook=install_atexit_hook)
+        handle = super().start(install_atexit_hook=install_atexit_hook)
+        # Declare scene import as soon as the instance is registered, not on first use.
+        self._gateway_capabilities = publish_scene_import(handle, getattr(self, "_gateway_capabilities", None))
         try:
             if self._td_dispatcher is not None:
                 start_fn = getattr(self._td_dispatcher, "start", None)
