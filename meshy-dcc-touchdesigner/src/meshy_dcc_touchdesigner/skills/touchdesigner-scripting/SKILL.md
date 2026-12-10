@@ -42,7 +42,9 @@ glTF In COMP (FBX COMP for `.fbx`, USD COMP for `.usdz`/`.usd`/`.usda`/`.usdc`)
 under `parent_path` (default `/project1`), points its File parameter at the
 file, pulses Import and returns a `readback` of the geometry, materials and
 textures; `meshy_touchdesigner__inspect_model` reads it again later. A `name`
-already taken is refused with `operator_exists`.
+already taken is refused with `operator_exists`. An FBX that names a texture
+on a network share or another host is refused with `external_reference`
+before TouchDesigner opens it, with either kind of request.
 
 It also takes a standard scene import request: `descriptor` (with `asset_id`
 and `variants[].local_path`), `material_mode`, `placement`,

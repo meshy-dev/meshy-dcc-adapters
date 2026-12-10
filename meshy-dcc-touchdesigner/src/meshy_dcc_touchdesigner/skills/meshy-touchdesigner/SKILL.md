@@ -57,7 +57,8 @@ tool instead. `inspect_model` stays.
   and scripts are refused. Nothing in the model is run.
 - A glTF/GLB whose buffers or images point outside the model's folder
   (absolute paths, `..`, URLs, links that lead elsewhere) is refused with
-  `external_reference`; a USDZ with entries outside the package likewise.
+  `external_reference`; a USDZ with entries outside the package likewise, and
+  an FBX that names a texture on a network share or another host. Otherwise
   FBX and loose USD files are passed to TouchDesigner as they are; prefer GLB
   or USDZ from Meshy.
 - A refused or failed import leaves the project as it was.

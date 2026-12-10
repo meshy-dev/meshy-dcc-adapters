@@ -680,6 +680,38 @@ def test_an_fbx_brings_the_textures_it_names_without_a_texture_list(fake_td, pro
     ]
 
 
+def test_an_fbx_texture_with_an_apostrophe_in_its_name_is_copied(fake_td, project, download):
+    # A binary FBX string is length-prefixed and an ASCII one double-quoted: an apostrophe is part of the name.
+    (download / "artist's texture.png").write_bytes(b"png")
+
+    result = _tool(SCRIPTING)(**_request(_fbx(download, "artist's texture.png"), "fbx"))
+    shutil.rmtree(download)
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbx", "artist's texture.png"]
+
+
+@pytest.mark.parametrize(
+    "texture",
+    [
+        r"\\server\share\base.png",
+        "//server/share/base.png",
+        r"\\?\UNC\server\share\base.png",
+        "file://server/share/base.png",
+        "https://example.invalid/base.png",
+    ],
+)
+def test_an_fbx_naming_a_texture_on_another_host_is_refused(fake_td, project, download, texture):
+    # TouchDesigner would open that texture itself, and opening a network path can authenticate to the host.
+    (download / "texture_0.png").write_bytes(b"png")
+
+    result = _tool(SCRIPTING)(**_request(_fbx(download, "texture_0.png", texture), "fbx"))
+
+    assert (result["success"], result["error"]) == (False, "external_reference")
+    assert fake_td.op("/project1/Stone_Golem") is None
+    assert not (project / "imports").exists()
+
+
 def _with_texture_info(monkeypatch, rows):
     """The FBX COMP's texture_info table: which file each texture was read from."""
     original = _Td._import

@@ -313,6 +313,50 @@ def test_fbx_and_usd_use_their_own_importers(fake_td, tmp_path, suffix, op_type)
     assert fake_td.op("/project1/model").par.imp.pulses == 1
 
 
+def _binary_fbx(path: Path, *names: bytes) -> Path:
+    """A stand-in binary FBX whose texture names are length-prefixed strings."""
+    body = b"Kaydara FBX Binary  \x00\x1a\x00"
+    for name in names:
+        body += b"RelativeFilenameS" + len(name).to_bytes(4, "little") + name
+    path.write_bytes(body)
+    return path
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        [b"\\\\server\\share\\base.png"],
+        [b"//server/share/base.png"],
+        [b"file://server/share/base.png"],
+        # A name that is not UTF-8 still reaches the host.
+        [b"\\\\server\\share\\\xe9t\xe9.png"],
+        # However many local names come first.
+        [f"texture_{number}.png".encode() for number in range(1500)] + [b"//server/share/base.png"],
+    ],
+    ids=["unc", "forward-slash-unc", "file-url", "not-utf-8", "after-many-names"],
+)
+def test_an_fbx_naming_a_texture_on_a_network_share_is_refused(fake_td, tmp_path, names):
+    from meshy_dcc_touchdesigner.meshy_ops import MeshyModelError, import_meshy_model
+
+    model = _binary_fbx(tmp_path / "model.fbx", *names)
+
+    with pytest.raises(MeshyModelError) as raised:
+        import_meshy_model(str(model))
+
+    assert raised.value.code == "external_reference"
+    assert fake_td.op("/project1/model") is None
+
+
+def test_an_fbx_naming_local_textures_is_accepted(fake_td, tmp_path):
+    from meshy_dcc_touchdesigner.meshy_ops import import_meshy_model
+
+    model = _binary_fbx(
+        tmp_path / "model.fbx", b"texture_0.png", b"C:\\render\\texture_1.png", b"/var/tmp/texture_2.png", b"maps/a.png"
+    )
+
+    assert import_meshy_model(str(model))["format"] == "fbx"
+
+
 def test_a_gltf_with_textures_beside_it_is_accepted(fake_td, tmp_path):
     from meshy_dcc_touchdesigner.meshy_ops import import_meshy_model
 

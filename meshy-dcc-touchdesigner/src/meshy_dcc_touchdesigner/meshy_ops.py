@@ -10,8 +10,10 @@ resolutions.
 Before TouchDesigner sees a glTF/GLB, the file's own JSON is checked: every
 buffer or image it names must be embedded or sit in the model's folder, so a
 model cannot make TouchDesigner read files from elsewhere. A USDZ must not
-carry entries outside the package. FBX and loose USD files are passed as they
-are; TouchDesigner resolves their texture paths itself.
+carry entries outside the package. An FBX must not name an image on a network
+share or another host, which TouchDesigner would open; otherwise FBX and loose
+USD files are passed as they are, and TouchDesigner resolves their texture
+paths itself.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ import struct
 import urllib.parse
 import zipfile
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from meshy_dcc_touchdesigner.operations import (
     _bounded_text,
@@ -51,6 +53,13 @@ MAX_WALK = 5_000
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 _GLB_MAGIC = b"glTF"
 _GLB_JSON = 0x4E4F534A
+_FBX_CHUNK = 8 * 1024 * 1024
+_MAX_NAME_BYTES = 1024
+_FBX_IMAGE = re.compile(rb"\.(?:png|jpe?g|webp|tiff?|bmp|tga|exr|hdr|dds|ktx2)", re.IGNORECASE)
+# What ends a file name stored in an FBX: control bytes (the length before a
+# binary FBX string) and the double quotes around an ASCII FBX string. An
+# apostrophe is part of a name.
+_NAME_STOPS = frozenset(range(32)) | {ord('"')}
 
 
 class MeshyModelError(RuntimeError):
@@ -239,12 +248,61 @@ def _check_usdz(model: Path) -> None:
             raise MeshyModelError("external_reference", f"{model.name} has an entry outside the package: {name!r}")
 
 
+def _fbx_image_names(model: Path) -> Iterator[bytes]:
+    """Each image file name an FBX stores (binary or ASCII), as written; a name may come more than once."""
+    tail = b""
+    with model.open("rb") as stream:
+        while True:
+            chunk = stream.read(_FBX_CHUNK)
+            if not chunk:
+                return
+            data = tail + chunk
+            for match in _FBX_IMAGE.finditer(data):
+                begin, floor = match.start(), max(0, match.start() - _MAX_NAME_BYTES)
+                while begin > floor and data[begin - 1] not in _NAME_STOPS:
+                    begin -= 1
+                yield data[begin : match.end()]
+            tail = data[-(_MAX_NAME_BYTES + 16) :]
+
+
+def _other_host(name: str) -> bool:
+    """Whether a texture name is on a network share or names a host (a URL such as file://server/...)."""
+    if _network_path(name):
+        return True
+    try:
+        return bool(urllib.parse.urlsplit(name).netloc)
+    except ValueError:
+        return True
+
+
+def _check_fbx(model: Path) -> None:
+    """Refuse an FBX that names an image on another host: TouchDesigner would open it, and opening a
+    network path can authenticate to the remote host. Every name is read, not only the first ones."""
+    try:
+        for raw in _fbx_image_names(model):
+            # A name that is not UTF-8 still reaches the host.
+            name = raw.decode("utf-8", "replace")
+            if _other_host(name):
+                raise MeshyModelError(
+                    "external_reference",
+                    f"{model.name} names a texture on another host: {name[:200]!r}",
+                    [
+                        "Import the GLB Meshy produced, which embeds its textures, or copy the textures next "
+                        "to the FBX and name them there."
+                    ],
+                )
+    except OSError as exc:
+        raise MeshyModelError("model_unreadable", f"{model.name} could not be read: {exc}") from None
+
+
 def _check_model(model: Path) -> None:
     suffix = model.suffix.lower()
     if suffix in (".glb", ".gltf"):
         _check_uris(_gltf_document(model), model)
     elif suffix == ".usdz":
         _check_usdz(model)
+    elif suffix == ".fbx":
+        _check_fbx(model)
 
 
 def _default_name(model: Path) -> str:
