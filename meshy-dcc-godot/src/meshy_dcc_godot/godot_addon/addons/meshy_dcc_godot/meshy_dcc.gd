@@ -136,9 +136,10 @@ func import_model(params: Dictionary) -> Dictionary:
 	var requested_name := str(params.get("name", "")).strip_edges()
 	if requested_name.is_empty():
 		requested_name = checked.path.get_file().get_basename()
-	if requested_name.length() > 128 or "/" in requested_name or "\\" in requested_name or requested_name in [".", ".."]:
+	if requested_name.length() > 128 or "/" in requested_name or "\\" in requested_name or requested_name in [".", ".."] \
+			or _has_control_character(requested_name):
 		instance.free()
-		return _error("Model name must be a single node name")
+		return _error("Model name must be a single node name without control characters")
 	if _mesh_instance_count(instance) < 1:
 		instance.free()
 		return _error("Imported model scene contains no MeshInstance3D nodes")
@@ -224,6 +225,13 @@ func _asset_path(raw: String) -> Dictionary:
 	if not FileAccess.file_exists(raw):
 		return _error("GLB file does not exist in this project")
 	return {"path": raw}
+
+
+func _has_control_character(text: String) -> bool:
+	for index in range(text.length()):
+		if text.unicode_at(index) < 32:
+			return true
+	return false
 
 
 func _mesh_instance_count(root: Node) -> int:

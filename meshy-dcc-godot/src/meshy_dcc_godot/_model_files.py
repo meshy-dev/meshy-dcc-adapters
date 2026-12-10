@@ -10,7 +10,8 @@ textures. None of these names is trusted:
 - a path a model writes must be relative, without ``..``, a drive or a URL;
 - a file in the model's folder must stay inside that folder once links are
   followed, and a listed texture elsewhere must not be a link;
-- a texture is an image file; no link in the ``.fbm`` folder is followed.
+- a texture is an image file; no link in the ``.fbm`` folder, or the folder
+  itself when it is one, is followed.
 
 A file that may not be copied is left out and reported; nothing replaces a
 file already planned.
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import struct
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
@@ -294,15 +296,19 @@ def listed_textures(textures: Any, plan: CopyPlan) -> Tuple[Dict[str, PurePosixP
 # ── FBX ───────────────────────────────────────────────────────────────────────
 
 
-def _is_link(entry: "os.DirEntry[str]") -> bool:
-    """A symbolic link, or on Windows a junction or other name surrogate, read from the entry."""
-    if entry.is_symlink():
-        return True
+def is_link(path: Path) -> bool:
+    """A symbolic link, or on Windows a junction or other name surrogate; follows nothing.
+
+    ``os.path.islink`` and ``Path.is_symlink`` do not report a junction.
+    A path that is not there is not a link; one that cannot be read counts as one.
+    """
     try:
-        tag = getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0)
-    except OSError:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
         return True
-    return bool(tag & _NAME_SURROGATE)
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & _NAME_SURROGATE)
 
 
 def fbm_entries(fbm: Path) -> Tuple[List[Path], List[Path]]:
@@ -319,7 +325,7 @@ def fbm_entries(fbm: Path) -> Tuple[List[Path], List[Path]]:
             continue
         for entry in entries:
             path = folder / entry.name
-            if _is_link(entry):
+            if is_link(path):
                 links.append(path)
             elif entry.is_dir(follow_symlinks=False):
                 pending.append(path)
@@ -419,7 +425,7 @@ def fbx_companions(model: Path, plan: CopyPlan) -> Tuple[List[str], List[str]]:
     folder = model.parent
     fbm = folder / f"{model.stem}.fbm"
     links: List[Path] = []
-    if not remote(fbm) and not os.path.islink(fbm) and fbm.is_dir():
+    if not remote(fbm) and not is_link(fbm) and fbm.is_dir():
         files, links = fbm_entries(fbm)
         for path in files:
             plan.add(path, TEXTURE_SUFFIXES)

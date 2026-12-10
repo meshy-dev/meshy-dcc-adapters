@@ -51,6 +51,7 @@ from meshy_dcc_godot._model_files import (
     CopyPlan,
     fbx_companions,
     file_name,
+    is_link,
     listed_textures,
     missing_warnings,
     network_path,
@@ -79,6 +80,8 @@ _IDLE_SECONDS = 3.0
 _RESCANS = 2
 _MAX_NAME = 64
 _MAX_NODE_NAME = 128
+# The editor refuses these in a node name.
+_CONTROL = re.compile(r"[\x00-\x1f]")
 # Characters Windows or Godot cannot use in a file, folder or node name.
 _UNSAFE = re.compile(r'[\x00-\x1f<>:"/\\|?*%@.]+')
 # What the editor says when the model has no mesh geometry to instance.
@@ -194,9 +197,13 @@ def safe_name(text: str, fallback: str = "model") -> str:
     return file_name(name[:_MAX_NAME].strip(" _"), fallback)
 
 
+def _printable(value: Any) -> str:
+    return _CONTROL.sub("", str(value or "")).strip()
+
+
 def _node_name(text: str) -> str:
-    """A Godot node name: no path separators or the characters node names reject."""
-    name = re.sub(r'[/\\:@%."]+', "_", text).strip()
+    """A Godot node name: no path separators, control characters or characters node names reject."""
+    name = re.sub(r'[/\\:@%."]+', "_", _CONTROL.sub("", text)).strip()
     return name[:_MAX_NODE_NAME].strip() or "model"
 
 
@@ -299,7 +306,7 @@ def _import_root(workspace: str) -> Path:
     current = project
     for part in IMPORT_ROOT:
         current = current / part
-        if current.is_symlink():
+        if is_link(current):
             raise _ImportError(
                 "copy_failed",
                 f"res://{current.relative_to(project).as_posix()} is a link; "
@@ -405,9 +412,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
 
     descriptor_extra = desc.extra if isinstance(desc.extra, dict) else {}
     label = (
-        str(descriptor_extra.get("display_name") or "").strip()
-        or str(desc.asset_id or "").strip()
-        or model.stem
+        _printable(descriptor_extra.get("display_name")) or _printable(desc.asset_id) or model.stem
     )
     copy_stem = file_name(model.stem, "model")
     copy_name = f"{copy_stem}{model.suffix.lower()}"

@@ -629,8 +629,9 @@ namespace MeshyDcc.Unity
             var token = p["name"];
             if (token == null || token.Type == JTokenType.Null) return null;
             var name = token.Type == JTokenType.String ? ((string)token).Trim() : null;
-            if (string.IsNullOrEmpty(name) || name.Length > 120 || name.Contains("/"))
-                throw new InvalidOperationException("name must be 1 to 120 characters without '/'.");
+            // Unity cuts a name at a NUL, so control characters are refused rather than kept.
+            if (string.IsNullOrEmpty(name) || name.Length > 120 || name.Contains("/") || name.Any(c => c < ' '))
+                throw new InvalidOperationException("name must be 1 to 120 characters without '/' or control characters.");
             return name;
         }
 

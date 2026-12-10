@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import shutil
 import time
 from pathlib import Path, PurePosixPath
@@ -47,6 +48,7 @@ from meshy_dcc_unity._model_files import (
     CopyPlan,
     fbx_companions,
     file_name,
+    is_link,
     listed_textures,
     missing_warnings,
     network_path,
@@ -71,6 +73,8 @@ FORMATS = {".fbx": "fbx", ".obj": "obj"}
 WIRED_ROLES = ("base_color", "normal", "metallic", "roughness")
 _MAX_NAME = 64
 _MAX_OBJECT_NAME = 120
+# The Editor refuses these in an object name; Unity would cut the name at a NUL.
+_CONTROL = re.compile(r"[\x00-\x1f]")
 _READY_WAIT_SECONDS = 10.0
 # What the Editor says when the model has no vertices to instantiate.
 EMPTY_GEOMETRY = "Imported asset contains no geometry"
@@ -184,8 +188,12 @@ def safe_name(text: str, fallback: str = "model") -> str:
     return file_name(file_name(text, fallback)[:_MAX_NAME], fallback)
 
 
+def _printable(value: Any) -> str:
+    return _CONTROL.sub("", str(value or "")).strip()
+
+
 def _object_name(text: str) -> str:
-    name = text.replace("/", "_").strip()
+    name = _CONTROL.sub("", text).replace("/", "_").strip()
     return name[:_MAX_OBJECT_NAME].strip() or "model"
 
 
@@ -272,7 +280,7 @@ def _import_root(workspace: str) -> Path:
     current = project
     for part in IMPORT_ROOT:
         current = current / part
-        if current.is_symlink():
+        if is_link(current):
             raise _ImportError(
                 "copy_failed",
                 f"{_asset_path(current.relative_to(project))} is a link; refusing to copy into it",
@@ -441,9 +449,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
 
     descriptor_extra = desc.extra if isinstance(desc.extra, dict) else {}
     label = (
-        str(descriptor_extra.get("display_name") or "").strip()
-        or str(desc.asset_id or "").strip()
-        or model.stem
+        _printable(descriptor_extra.get("display_name")) or _printable(desc.asset_id) or model.stem
     )
     copy_stem = safe_name(model.stem)
     copy_name = f"{copy_stem}{model.suffix.lower()}"

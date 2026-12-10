@@ -59,6 +59,11 @@ class FakeUnity:
         assert method == "meshy.model.instantiate"
         if self.fail is not None:
             raise self.fail
+        if any(ord(c) < 32 for c in params.get("name") or ""):
+            # MeshyDccHandoff.RequestedName refuses it before importing anything.
+            raise BridgeRpcError(
+                -32000, "name must be 1 to 120 characters without '/' or control characters."
+            )
         model = self.project / params["path"]
         assert model.is_file(), f"{params['path']} is not in the project"
         for path in params.get("companion_paths", []):
@@ -120,6 +125,32 @@ def download(tmp_path):
     folder = tmp_path / "downloads"
     folder.mkdir()
     return folder
+
+
+@pytest.fixture
+def junction(monkeypatch):
+    """Folders that read as Windows junctions: a name-surrogate reparse tag on a directory.
+
+    Python 3.11 on Windows reports a junction as neither ``islink`` nor ``is_symlink``.
+    """
+    folders = set()
+    real_lstat = os.lstat
+
+    class Junction:
+        st_reparse_tag = 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT
+
+        def __init__(self, info):
+            self._info = info
+
+        def __getattr__(self, name):
+            return getattr(self._info, name)
+
+    def lstat(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        return Junction(info) if os.fspath(path) in folders else info
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    return folders
 
 
 def _tool(skill: Path, name: str):
@@ -484,6 +515,20 @@ def test_a_link_in_the_import_folder_is_refused(unity, project, download, tmp_pa
     assert list(outside.iterdir()) == []
 
 
+def test_a_junction_in_the_import_folder_is_refused(unity, project, download, junction):
+    fbx, _textures = _fbx_with_textures(download)
+    imports = project / "Assets" / "Imports"
+    imports.mkdir()
+    junction.add(str(imports))
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["error"] == "copy_failed"
+    assert "is a link" in result["message"]
+    assert list(imports.iterdir()) == []
+    assert unity.calls == [("meshy.session", {})]
+
+
 def test_textures_unity_cannot_wire_are_reported(unity, project, download):
     fbx, textures = _fbx_with_textures(download)
     del textures["roughness"]
@@ -656,6 +701,19 @@ def test_an_fbm_folder_that_is_a_link_is_not_followed(unity, project, download, 
     (outside / "key.png").write_bytes(b"private")
     fbx = _fbx(download / "Stone_Golem.fbx")
     (download / "Stone_Golem.fbm").symlink_to(outside, target_is_directory=True)
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbx"]
+
+
+def test_an_fbm_folder_that_is_a_junction_is_not_followed(unity, project, download, junction):
+    fbx = _fbx(download / "Stone_Golem.fbx")
+    fbm = download / "Stone_Golem.fbm"
+    fbm.mkdir()
+    (fbm / "key.png").write_bytes(b"private")
+    junction.add(str(fbm))
 
     result = _tool(SCENE, "import_model")(**_request(fbx))
 
@@ -989,6 +1047,45 @@ def test_a_name_windows_keeps_for_a_device_is_not_used(unity, project, download)
     result = _tool(SCENE, "import_model")(**request)
 
     assert result["context"]["extra"]["folder"] == "Assets/Imports/CON_"
+
+
+@pytest.mark.parametrize(
+    ("display_name", "expected"),
+    [("\x00", "Stone Golem"), ("Evil\x00Hidden", "EvilHidden"), ("Two\r\nLines\x1f", "TwoLines")],
+)
+def test_control_characters_never_reach_the_name(unity, project, download, display_name, expected):
+    fbx, _textures = _fbx_with_textures(download)
+    request = _request(fbx)
+    request["descriptor"]["extra"]["display_name"] = display_name
+
+    result = _tool(SCENE, "import_model")(**request)
+
+    assert result["success"] is True, result
+    assert result["context"]["imported_nodes"] == [expected]
+    assert result["context"]["warnings"] == []
+    assert result["context"]["extra"]["folder"] == f"Assets/Imports/{expected}"
+    assert [path.name for path in (project / "Assets" / "Imports").iterdir()] == [expected]
+
+
+def test_an_asset_id_of_control_characters_falls_back_to_the_file_name(unity, download):
+    fbx, _textures = _fbx_with_textures(download)
+    request = _request(fbx)
+    request["descriptor"]["asset_id"] = "\x01\x02"
+    request["descriptor"]["extra"]["display_name"] = "\x00"
+
+    result = _tool(SCENE, "import_model")(**request)
+
+    assert result["success"] is True, result
+    assert result["context"]["imported_nodes"] == ["Stone_Golem"]
+
+
+def test_the_editor_refuses_control_characters_in_the_name():
+    handoff = (
+        Path(__file__).parents[1] / "src/meshy_dcc_unity/unity_package/Editor/MeshyDccHandoff.cs"
+    ).read_text(encoding="utf-8")
+    requested = handoff[handoff.index("private static string RequestedName(") :]
+    requested = requested[: requested.index("return name;")]
+    assert "name.Any(c => c < ' ')" in requested
 
 
 def test_a_dangling_meta_link_takes_the_folder_name(unity, project, download, tmp_path):

@@ -69,6 +69,11 @@ class FakeGodot:
         assert method == "meshy.import_model"
         if self.fail_import is not None:
             raise self.fail_import
+        if any(ord(c) < 32 for c in params.get("name") or ""):
+            # meshy_dcc.gd refuses it before adding anything to the scene.
+            raise BridgeRpcError(
+                -32000, "Model name must be a single node name without control characters"
+            )
         assert params["path"] in self.imported
         assert self._file(params["path"]).is_file()
         name = params.get("name") or Path(params["path"]).stem
@@ -118,6 +123,32 @@ def download(tmp_path):
     folder = tmp_path / "downloads"
     folder.mkdir()
     return folder
+
+
+@pytest.fixture
+def junction(monkeypatch):
+    """Folders that read as Windows junctions: a name-surrogate reparse tag on a directory.
+
+    Python 3.11 on Windows reports a junction as neither ``islink`` nor ``is_symlink``.
+    """
+    folders = set()
+    real_lstat = os.lstat
+
+    class Junction:
+        st_reparse_tag = 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT
+
+        def __init__(self, info):
+            self._info = info
+
+        def __getattr__(self, name):
+            return getattr(self._info, name)
+
+    def lstat(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        return Junction(info) if os.fspath(path) in folders else info
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    return folders
 
 
 def _tool(skill: Path):
@@ -546,6 +577,39 @@ def test_an_fbm_folder_that_is_a_link_is_not_followed(godot, project, download, 
     assert _copied(project) == ["Stone_Golem.fbx"]
 
 
+def test_an_fbm_folder_that_is_a_junction_is_not_followed(godot, project, download, junction):
+    request = _fbx_request(download)
+    fbm = download / "Stone_Golem.fbm"
+    fbm.mkdir()
+    (fbm / "key.png").write_bytes(b"private")
+    junction.add(str(fbm))
+
+    result = _tool(SCENE)(**request)
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbx"]
+
+
+@pytest.mark.parametrize("kind", ["symlink", "junction"])
+def test_a_link_in_the_import_folder_is_refused(godot, project, download, junction, tmp_path, kind):
+    imports = project / "assets" / "imports"
+    imports.parent.mkdir()
+    if kind == "symlink":
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        imports.symlink_to(outside, target_is_directory=True)
+    else:
+        imports.mkdir()
+        junction.add(str(imports))
+
+    result = _tool(SCENE)(**_request(_glb(download)))
+
+    assert result["error"] == "copy_failed"
+    assert "is a link" in result["message"]
+    assert list(imports.iterdir()) == []
+    assert [method for method, _params in godot.calls] == ["meshy.session"]
+
+
 def test_links_in_the_fbm_folder_are_not_followed(godot, project, download, tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -941,6 +1005,45 @@ def test_a_name_windows_keeps_for_a_device_is_not_used(godot, download):
     result = _tool(SCENE)(**request)
 
     assert result["context"]["extra"]["asset_path"].startswith("res://assets/imports/aux_/")
+
+
+@pytest.mark.parametrize(
+    ("display_name", "expected"),
+    [("\x00", "Stone Golem"), ("Evil\x00Hidden", "EvilHidden"), ("Two\r\nLines\x1f", "TwoLines")],
+)
+def test_control_characters_never_reach_the_name(godot, project, download, display_name, expected):
+    request = _request(_glb(download))
+    request["descriptor"]["extra"]["display_name"] = display_name
+
+    result = _tool(SCENE)(**request)
+
+    assert result["success"] is True, result
+    assert result["context"]["imported_nodes"] == [expected]
+    assert result["context"]["warnings"] == []
+    assert result["context"]["extra"]["asset_path"].startswith(f"res://assets/imports/{expected}/")
+    assert [path.name for path in (project / "assets" / "imports").iterdir()] == [expected]
+
+
+def test_an_asset_id_of_control_characters_falls_back_to_the_file_name(godot, download):
+    request = _request(_glb(download))
+    request["descriptor"]["asset_id"] = "\x01\x02"
+    request["descriptor"]["extra"]["display_name"] = "\x00"
+
+    result = _tool(SCENE)(**request)
+
+    assert result["success"] is True, result
+    assert result["context"]["imported_nodes"] == ["Stone_Golem"]
+
+
+def test_the_editor_refuses_control_characters_in_the_name():
+    script = (
+        Path(__file__).parents[1]
+        / "src/meshy_dcc_godot/godot_addon/addons/meshy_dcc_godot/meshy_dcc.gd"
+    ).read_text(encoding="utf-8")
+    check = script.index("_has_control_character(requested_name)")
+    assert check < script.index("undo.commit_action()")
+    helper = script[script.index("func _has_control_character(") :]
+    assert "unicode_at(index) < 32" in helper[:300]
 
 
 def test_the_model_can_be_read_back_by_its_import_path():
