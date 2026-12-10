@@ -65,8 +65,16 @@ class HostVersionError(BridgeError):
 # its cleanup is reported as unverified. A successful operation gets no grace:
 # its cleanup must finish inside its own deadline.
 CLEANUP_GRACE_SECS = 15.0
-DEFAULT_STATUS_TIMEOUT_SECS = 300.0
-DEFAULT_TIMEOUT_SECS = 600.0
+
+
+class _DefaultTimeout(float):
+    """A timeout the caller did not give. A lower configured maximum shortens it
+    instead of refusing it; a timeout the caller gives is still held to the maximum."""
+
+
+DEFAULT_STATUS_TIMEOUT_SECS = _DefaultTimeout(300.0)
+DEFAULT_TIMEOUT_SECS = _DefaultTimeout(600.0)
+DEFAULT_RENDER_TIMEOUT_SECS = _DefaultTimeout(1_200.0)
 # c4dpy builds (by file hash) this process already refused, with the reason: later
 # calls refuse at once instead of starting Cinema 4D again.
 _REFUSED_HOSTS: dict[str, str] = {}
@@ -283,6 +291,8 @@ class Cinema4dBridge:
         return None
 
     def _timeout(self, value: float) -> float:
+        if isinstance(value, _DefaultTimeout):
+            return min(float(value), self.max_timeout_secs)
         try:
             return validate_timeout(value, maximum=self.max_timeout_secs)
         except ValueError as exc:
@@ -1144,7 +1154,7 @@ class Cinema4dBridge:
         width: int = 640,
         height: int = 480,
         overwrite: bool = False,
-        timeout_secs: float = 1_200,
+        timeout_secs: float = DEFAULT_RENDER_TIMEOUT_SECS,
     ) -> dict[str, Any]:
         document = self._document_path(document_path)
         output = self._output_path(output_path, _RENDER_SUFFIXES)

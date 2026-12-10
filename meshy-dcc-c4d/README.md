@@ -51,7 +51,11 @@ The plugin restarts a sidecar that exits and stops it when Cinema 4D quits;
 the sidecar unregisters then. If the plugin stops answering while Cinema 4D
 keeps running, the instance counts as booting until it answers again. The
 plugin accepts one request line of at most 1 MiB per connection, which has to
-arrive within 5 seconds.
+arrive within 5 seconds. Up to 16 connections may be sending their request at
+once, the oldest dropped for a new one, and only a request with the sidecar's
+token takes one of the 8 places for requests being answered, so connections
+that never send a request cannot hold those places. A dropped connection is
+not answered even when its request had arrived.
 
 `import_model` takes the standard import request:
 
@@ -72,11 +76,20 @@ arrive within 5 seconds.
   read or copied, and one the copy cannot keep is reported as
   `missing_textures`. Map paths in the copied MTL are rewritten relative to
   the OBJ's folder with forward slashes, because Cinema 4D's OBJ importer
-  reads them from there even when the MTL is in a subfolder. No file
+  reads them from there even when the MTL is in a subfolder. The copied OBJ
+  names only `.mtl` files in the copy, the first 16 it gives (an absolute
+  path to one in the model's folder becomes relative), since Cinema 4D reads
+  every MTL it is given and only the copied ones are checked; any other
+  `mtllib` name is left out. A
+  map name that climbs out of the folder (`..`) is commented out, because
+  from the copy it would name another place; a picture elsewhere on the
+  computer by absolute path stays, unless a link on its way leads to a
+  network share. No file
   overwrites another in the copy; an extra texture whose name is taken gets a
   numbered one.
 - Nothing on a network share is opened. A UNC or device path, a URL, a drive
-  mapped to a share, a link that leads to one, and a path with a NUL byte are
+  mapped to a share, a path under the automounted `/net` or `/Network` on
+  macOS and Linux, a link that leads to one, and a path with a NUL byte are
   refused before anything reads them, whether they are the model's path, an
   extra texture, or a name in the OBJ or MTL. The one exception is the
   extended form of a local drive path (`\\?\C:\...`) for the model and an
@@ -121,8 +134,11 @@ arrive within 5 seconds.
   `target_collection` and `skip_existing` are not applied and say so in a
   warning.
 - The whole call answers within Meshy DCC Core's 120 seconds for an import.
-  A merge that Cinema 4D's main thread cannot start in time (a modal dialog, a
-  render) is dropped and fails with `timeout`; it never runs later.
+  Copying and checking the model stop with `timeout` when too little time is
+  left for the merge (before each file and each piece of an FBX), and the
+  copy is removed. A merge that Cinema 4D's main thread cannot start in time
+  (a modal dialog, a render) is dropped and fails with `timeout`; it never
+  runs later.
 - Animated glTF and FBX files keep their tracks (`accepts_animation: true`).
 
 When `meshy-dcc start-instance` started Cinema 4D, `meshy-dcc stop-instance`
@@ -173,7 +189,8 @@ Windows profile variables (`APPDATA`, `USERNAME`, ...). `MESHY_DCC_C4D_PREFS_PAT
 and `MESHY_DCC_C4D_TEMP_PATH` set `g_prefsPath` and `g_tempPath` for it. A
 `c4dpy` start takes up to a minute, so `get_status` waits 300 seconds by
 default, document and modeling tools 600 and renders 1200; pass `timeout_secs`
-to change it. A call that runs out of time fails with a message that starts
+to change it. A lower `MESHY_DCC_C4D_MAX_TIMEOUT_SECS` shortens these defaults;
+a `timeout_secs` above it is refused. A call that runs out of time fails with a message that starts
 with `Timed out`.
 
 ### Uninstall the headless service

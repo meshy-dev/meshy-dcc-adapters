@@ -1144,7 +1144,10 @@ def _verify_runtime(context: InstallContext, deadline: float) -> dict[str, Any]:
             "failure_stage": "runtime",
             "failure_reason": "Cinema 4D runtime verification failed.",
         }
-    if runtime.get("ready") is not True:
+    # A build the matrix refuses comes back not ready but with its verdict; it is
+    # reported as a host version below, after the identity checks.
+    refused_build = isinstance(runtime.get("host_matrix"), dict)
+    if runtime.get("ready") is not True and not refused_build:
         return {
             "directly_usable": False,
             "failure_stage": "runtime",
@@ -1171,6 +1174,12 @@ def _verify_runtime(context: InstallContext, deadline: float) -> dict[str, Any]:
             "failure_reason": unsupported_reason(verdict),
             "host_matrix": verdict,
             "next_steps": remediation_steps(verdict),
+        }
+    if runtime.get("ready") is not True:
+        return {
+            "directly_usable": False,
+            "failure_stage": "runtime",
+            "failure_reason": "Cinema 4D runtime is not ready.",
         }
     _recapture_host(context)
     receipt_identity = _recapture_receipt(context)

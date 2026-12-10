@@ -59,8 +59,11 @@ adapter this one was forked from.
   `MESHY_DCC_C4D_PREFS_PATH` / `MESHY_DCC_C4D_TEMP_PATH` set `g_prefsPath` /
   `g_tempPath`.
 - Fixed: default timeouts were shorter than a `c4dpy` start. `get_status` now
-  waits 300 seconds and document tools 600, and a timeout says `Timed out`
-  instead of reporting an unverified process-tree cleanup.
+  waits 300 seconds and document tools 600 (less when
+  `MESHY_DCC_C4D_MAX_TIMEOUT_SECS` is lower), and a timeout says `Timed out`
+  instead of reporting an unverified process-tree cleanup. `doctor` and
+  `verify` report a refused Cinema 4D build as `host_version` with the
+  compatibility verdict and next steps.
 - Fixed: on macOS, reading `c4dpy.app`'s bundle metadata raised
   `AttributeError`, so `doctor`, `verify` and `install` failed for every
   Cinema 4D there.

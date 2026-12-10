@@ -1447,7 +1447,7 @@ def _serve_one(instance, envelope):
     """Run one ``_serve`` over a socket pair and return the answer."""
     server_side, client_side = socket.socketpair()
     client_side.sendall(json.dumps(envelope).encode("utf-8") + b"\n")
-    instance.slots.acquire()
+    instance._admit(server_side)
     worker = threading.Thread(target=instance._serve, args=(server_side,), daemon=True)
     worker.start()
     client_side.settimeout(10)
@@ -1672,3 +1672,35 @@ def test_a_quit_leaves_the_bridge_to_cinema4ds_own_shutdown(plugin, c4d, tmp_pat
     assert c4d.commands == [12104]
     # Stopped by C4DPL_ENDACTIVITY once Cinema 4D really ends; a cancelled quit keeps it.
     assert stopped == []
+
+
+def test_connections_that_never_send_a_request_do_not_lock_the_sidecar_out(bridge, plugin):
+    idle = []
+    try:
+        for _ in range(plugin.MAX_CONNECTIONS * 3):
+            idle.append(socket.create_connection(("127.0.0.1", bridge.port)))
+        time.sleep(0.3)
+
+        health = _transport(bridge).health()
+    finally:
+        for connection in idle:
+            connection.close()
+
+    assert health["cinema4d_version"] == 2027100
+
+
+def test_a_connection_dropped_for_a_newer_one_is_not_answered(plugin, c4d, monkeypatch, tmp_path):
+    monkeypatch.setattr(plugin, "MAX_UNVERIFIED", 1)
+    instance = plugin.Bridge(str(tmp_path))
+    first, first_peer = socket.socketpair()
+    second, second_peer = socket.socketpair()
+    try:
+        instance._admit(first)
+        instance._admit(second)
+
+        # Its request line may already be read: it still does not run.
+        assert instance._verified(first) is False
+        assert instance._verified(second) is True
+    finally:
+        for connection in (first, first_peer, second, second_peer):
+            connection.close()

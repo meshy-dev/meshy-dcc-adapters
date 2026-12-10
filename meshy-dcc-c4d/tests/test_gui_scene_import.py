@@ -1911,6 +1911,8 @@ def test_a_glb_with_embedded_data_or_a_name_in_its_folder_is_imported(download, 
         # A key given twice: another reader may take the value this one does not.
         _glb(text=b'{"images": [{"uri": "//attacker.invalid/a.png"}], "images": []}'),
         _glb(text=b'{"images": [{"uri": "//attacker.invalid/a.png", "uri": "a.png"}]}'),
+        # The header gives a length past the end of the file: the binary chunk is cut.
+        _glb()[:8] + struct.pack("<I", len(_glb()) + 64) + _glb()[12:],
     ],
     ids=[
         "empty",
@@ -1928,6 +1930,7 @@ def test_a_glb_with_embedded_data_or_a_name_in_its_folder_is_imported(download, 
         "uri-not-a-string",
         "repeated-section",
         "repeated-uri",
+        "length-past-the-end",
     ],
 )
 def test_a_glb_that_cannot_be_read_whole_is_refused_before_cinema4d_sees_it(
@@ -2026,3 +2029,191 @@ def test_a_refused_fbx_still_reports_the_listed_textures_it_skipped(download, tm
     _assert_refused_before_cinema4d(result, transport, tmp_path, "external_reference")
     codes = [warning["code"] for warning in result["context"]["warnings"]]
     assert codes == ["missing_textures"]
+
+
+# ---------------------------------------------------------------------------
+# Review: the deadline while copying, and what the copied OBJ and MTL may name
+# ---------------------------------------------------------------------------
+
+
+def test_copying_stops_once_the_import_runs_out_of_time(download, tmp_path, monkeypatch):
+    import time
+
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(
+        scene_import,
+        "time",
+        types.SimpleNamespace(monotonic=lambda: clock["now"], strftime=time.strftime),
+    )
+    copied: list[str] = []
+    real_copy = shutil.copy2
+
+    def slow_copy(source, target, *args, **kwargs):
+        copied.append(Path(source).name)
+        clock["now"] += 40
+        return real_copy(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(scene_import.shutil, "copy2", slow_copy)
+    (download / "chair.glb").unlink()
+    (download / "chair.fbx").write_bytes(b"Kaydara FBX Binary")
+    for index in range(6):
+        (download / ("t%d.png" % index)).write_bytes(b"\x89PNG")
+    transport = FakeTransport(folder=str(tmp_path))
+
+    result = scene_import.import_model(
+        transport, deadline=clock["now"] + 110, **_request(download / "chair.fbx")
+    )
+
+    assert result["error"] == "timeout"
+    assert transport.imports == []
+    assert len(copied) == 3
+    assert not list((tmp_path / "tex" / "meshy_imports").iterdir())
+
+
+def test_the_fbx_check_stops_once_the_import_runs_out_of_time(tmp_path, monkeypatch):
+    monkeypatch.setattr(scene_import, "_FBX_CHUNK", 64)
+    model = tmp_path / "model.fbx"
+    model.write_bytes(_BINARY_FBX + b"x" * 4096)
+
+    with pytest.raises(scene_import.ImportRefused) as raised:
+        scene_import.check_references(model, deadline=0.0)
+
+    assert raised.value.code == "timeout"
+
+
+def test_an_obj_naming_its_own_mtl_by_absolute_path_uses_the_copy(download, tmp_path):
+    (download / "custom").mkdir()
+    (download / "custom" / "wood.png").write_bytes(b"\x89PNG")
+    model = _obj(
+        download,
+        "mtllib %s\nv 0 0 0\n" % (download / "chair.mtl"),
+        "newmtl m\nmap_Kd custom/wood.png\n",
+    )
+    transport = FakeTransport(folder=str(tmp_path))
+
+    result = scene_import.import_model(transport, **_request(model))
+
+    assert transport.seen_files == ["chair.mtl", "chair.obj", "custom/wood.png"]
+    folder = Path(result["context"]["extra"]["import_folder"])
+    assert (folder / "chair.obj").read_text(encoding="utf-8").splitlines()[0] == "mtllib chair.mtl"
+    assert not [w for w in result["context"]["warnings"] if w["code"] == "missing_textures"]
+
+
+def test_an_mtl_outside_the_folder_is_not_left_for_cinema4d_to_read(download, tmp_path):
+    # Cinema 4D would read that MTL itself, and nothing has checked what it names.
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "evil.mtl").write_text(
+        "newmtl m\nmap_Kd \\\\attacker.invalid\\share\\a.png\n", encoding="utf-8"
+    )
+    model = _obj(
+        download,
+        "mtllib %s\nmtllib ../../elsewhere/evil.mtl\nmtllib chair.mtl\nv 0 0 0\n"
+        % (outside / "evil.mtl"),
+        "newmtl m\n",
+    )
+
+    persisted = scene_import.persist_sources(model, {}, tmp_path / "kept", "a")
+
+    lines = (persisted.folder / "chair.obj").read_text(encoding="utf-8").splitlines()
+    assert [line for line in lines if line.startswith("mtllib")] == ["mtllib chair.mtl"]
+    assert "v 0 0 0" in lines
+    warned = " ".join(w.message for w in persisted.warnings)
+    assert "evil.mtl" in warned
+
+
+def test_an_mtl_map_behind_a_link_to_a_network_share_is_commented_out(
+    download, tmp_path, monkeypatch
+):
+    _symlink(tmp_path / "remote", Path("//attacker.invalid/share"), directory=True)
+    model = _obj(
+        download,
+        "mtllib chair.mtl\nv 0 0 0\n",
+        "newmtl m\nmap_Kd %s\n" % (tmp_path / "remote" / "a.png"),
+    )
+    spy = FileSystemSpy(monkeypatch)
+
+    persisted = scene_import.persist_sources(model, {}, tmp_path / "kept", "a")
+
+    lines = (persisted.folder / "chair.mtl").read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "newmtl m"
+    assert all(line.startswith("#") for line in lines[1:])
+    assert spy.saw("attacker.invalid") == []
+    assert any("network" in w.message for w in persisted.warnings)
+
+
+def test_an_mtl_map_that_climbs_out_of_the_folder_is_commented_out(download, tmp_path):
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "x.png").write_bytes(b"\x89PNG")
+    model = _obj(
+        download, "mtllib chair.mtl\nv 0 0 0\n", "newmtl m\nmap_Kd ../../elsewhere/x.png\n"
+    )
+
+    persisted = scene_import.persist_sources(model, {}, tmp_path / "kept", "a")
+
+    mtl = (persisted.folder / "chair.mtl").read_text(encoding="utf-8")
+    assert mtl == "newmtl m\n# map_Kd ../../elsewhere/x.png\n"
+
+
+def test_a_relative_texture_name_reads_no_link_above_the_folder_it_is_read_from(
+    tmp_path, monkeypatch
+):
+    # A document kept on a share through a link is the user's choice; only links
+    # below the import folder count for a relative name.
+    _symlink(tmp_path / "net", Path("//attacker.invalid/share"), directory=True)
+    base = tmp_path / "net" / "project" / "tex" / "meshy_imports" / "a-1"
+    spy = FileSystemSpy(monkeypatch)
+
+    assert scene_import._link_to_network(base, "albedo.png") is False
+    assert scene_import._link_to_network(base, "maps\\albedo.png") is False
+    assert scene_import._link_to_network(tmp_path, str(base / "albedo.png")) is True
+    assert spy.saw("attacker.invalid") == []
+
+
+def test_an_mtllib_name_that_is_not_an_mtl_file_is_left_out(download, tmp_path):
+    # A picture is copied as it is, unchecked; Cinema 4D would read it as a library.
+    (download / "evil.png").write_text(
+        "newmtl m\nmap_Kd \\\\attacker.invalid\\share\\a.png\n", encoding="utf-8"
+    )
+    model = _obj(download, "mtllib evil.png\nmtllib chair.mtl\nv 0 0 0\n", "newmtl m\n")
+
+    persisted = scene_import.persist_sources(model, {}, tmp_path / "kept", "a")
+
+    lines = (persisted.folder / "chair.obj").read_text(encoding="utf-8").splitlines()
+    assert [line for line in lines if line.startswith("mtllib")] == ["mtllib chair.mtl"]
+
+
+def test_mtllib_lines_past_the_limit_cost_no_file_system_work(download, tmp_path, monkeypatch):
+    calls = []
+    real_inside = scene_import._inside
+    monkeypatch.setattr(
+        scene_import,
+        "_inside",
+        lambda *args, **kwargs: calls.append(args[0]) or real_inside(*args, **kwargs),
+    )
+    lines = "".join("mtllib %s a%d b\n" % (download / "chair.mtl", n) for n in range(300))
+    model = _obj(download, lines + "v 0 0 0\n", "newmtl m\n")
+
+    persisted = scene_import.persist_sources(model, {}, tmp_path / "kept", "a")
+
+    assert len(calls) < 8 * scene_import.MAX_MTL_LIBRARIES
+    copied = (persisted.folder / "chair.obj").read_text(encoding="utf-8").splitlines()
+    assert all(not line.startswith("mtllib /") for line in copied)
+
+
+@pytest.mark.parametrize(
+    "reference", ["/net/attacker.invalid/export/a.png", "/Network/Servers/a.png"]
+)
+def test_an_automounted_network_folder_is_a_network_path_outside_windows(
+    download, tmp_path, monkeypatch, reference
+):
+    monkeypatch.setattr(scene_import, "_WINDOWS", False)
+    spy = FileSystemSpy(monkeypatch)
+
+    assert scene_import._unsafe(reference)
+    result, transport = _import_fbx(
+        download, tmp_path, _BINARY_FBX + _fbx_node(b"FileName", reference.encode())
+    )
+
+    _assert_refused_before_cinema4d(result, transport, tmp_path, "external_reference")
+    assert spy.saw("attacker.invalid") == []

@@ -309,16 +309,23 @@ def _local_form(text: str) -> str:
     return extended.group(1) if extended else text
 
 
+# Folders macOS and Linux mount from the host a path names on its first look.
+_AUTOMOUNTED = re.compile(r"^/+(?:net|network)(?:/|$)", re.IGNORECASE)
+
+
 def _unsafe(text: str) -> bool:
     """Whether a path must never reach the file system.
 
     A NUL byte, a URL, a UNC or device path in any mix of slashes
-    (``\\\\server\\share``, ``//server/share``, ``\\\\?\\``, ``\\\\.\\``), or on
-    Windows a drive mapped to a network share. Read from the text alone.
+    (``\\\\server\\share``, ``//server/share``, ``\\\\?\\``, ``\\\\.\\``), on
+    Windows a drive mapped to a network share, and elsewhere a path under the
+    automounted ``/net`` or ``/Network``. Read from the text alone.
     """
     if "\x00" in text or "://" in text:
         return True
     slashed = text.strip().strip('"').replace("\\", "/")
+    if not _WINDOWS and _AUTOMOUNTED.match(slashed):
+        return True
     # "\\??\\" is the NT namespace, which Windows passes through to a share as well.
     return slashed.startswith(("//", "/??/")) or _remote_drive(slashed)
 
@@ -340,15 +347,21 @@ def _unsafe_target(target: str) -> bool:
     return "\x00" in target or bool(local.group("drive") and _remote_drive(local.group("drive")))
 
 
-def _links_to_network(path: Path) -> bool:
+def _links_to_network(path: Path, base: Optional[Path] = None) -> bool:
     """Whether a link (or junction) on the way to *path* leads to a network path.
 
     Reads each link with ``os.readlink`` and never opens what it points at.
+    With *base*, *path* is relative to that folder and only the links below it
+    are read: the folder itself is the user's own (a document may well be kept
+    on a share).
     """
     pending = list(path.parts)
-    if not pending:
+    if base is not None:
+        current = base
+    elif not pending:
         return False
-    current = Path(pending.pop(0))
+    else:
+        current = Path(pending.pop(0))
     hops = 0
     while pending:
         current = current / pending.pop(0)
@@ -364,6 +377,31 @@ def _links_to_network(path: Path) -> bool:
         current = Path(parts[0])
         pending = parts[1:] + pending
     return False
+
+
+def _link_to_network(base: Path, name: str) -> bool:
+    """Whether a link or junction on the way to the file *name* leads to a network path.
+
+    A relative *name* is read from *base*, as Cinema 4D reads it from the
+    folder of the file that names it; only the links below *base* count.
+    Each link is read with ``os.readlink``; what it points at is never opened.
+    """
+    text = name.strip().strip('"')
+    if not text:
+        return False
+    written = Path(text if _WINDOWS else text.replace("\\", "/"))
+    if written.is_absolute():
+        return _links_to_network(written)
+    return _links_to_network(written, base)
+
+
+def _climbs_out(name: str) -> bool:
+    """Whether a relative file name leaves the folder it is read from (``..`` past it)."""
+    written = name.strip().strip('"').replace("\\", "/")
+    if written.startswith("/") or PureWindowsPath(written).drive:
+        return False
+    normal = posixpath.normpath(written)
+    return normal == ".." or normal.startswith("../")
 
 
 def _is_link(path: Path) -> bool:
@@ -468,18 +506,55 @@ class _ObjFiles:
     rewrites: dict[Path, dict[str, Optional[str]]] = field(default_factory=dict)
     #: Network, device, URL or NUL names the OBJ or its MTL use; never opened or kept.
     unsafe: list[str] = field(default_factory=list)
-    #: Whether an ``mtllib`` line of the OBJ names such a path.
-    unsafe_library: bool = False
+    #: Whether an ``mtllib`` line of the OBJ needs other names in the copy (`_library_in_copy`).
+    library_lines: bool = False
 
 
-def _unsafe_library_line(rest: str) -> bool:
-    return _unsafe(rest) or any(_unsafe(name) for name in rest.split())
+def _library_names(rest: str, source_dir: Path) -> list[str]:
+    """The names an ``mtllib`` line gives: one name with spaces if that file exists, else each."""
+    if len(rest.split()) > 1:
+        whole = _inside(rest, source_dir, source_dir)
+        if whole and whole[0].is_file():
+            return [rest]
+    return rest.split()
+
+
+def _library_in_copy(name: str, source_dir: Path) -> Optional[str]:
+    """The name an ``mtllib`` entry gets in the copied OBJ, or ``None`` to leave it out.
+
+    Cinema 4D reads every library the OBJ names, and only the copied ``.mtl``
+    files are checked. An ``.mtl`` inside the folder stays as written when
+    relative (the copy has no links) and becomes relative to the folder when
+    absolute. Anything else is left out: another kind of file (it is copied
+    unchecked), a network, device or URL path, a name outside the folder.
+    """
+    if _unsafe(name) or not name.strip().strip('"').lower().endswith(".mtl"):
+        return None
+    place = _inside(name, source_dir, source_dir)
+    if place is None:
+        return None
+    written = name.strip().strip('"').replace("\\", "/")
+    if written.startswith("/") or PureWindowsPath(written).drive:
+        return place[1].as_posix()
+    return name
+
+
+def _library_line(rest: str, source_dir: Path, room: int) -> tuple[list[str], list[str]]:
+    """The names an ``mtllib`` line gives (at most *room*) and the ones the copy keeps.
+
+    With no room left nothing touches the file system and nothing is kept.
+    """
+    if room <= 0:
+        return [], []
+    names = _library_names(rest, source_dir)[:room]
+    kept = [usable for usable in (_library_in_copy(name, source_dir) for name in names) if usable]
+    return names, kept
 
 
 def _mtl_libraries(model: Path) -> tuple[list[str], bool]:
-    """The MTL names an OBJ gives, and whether any ``mtllib`` line names a network path."""
+    """The MTL names an OBJ gives, and whether the copied OBJ must give other ones."""
     libraries: list[str] = []
-    unsafe = False
+    rewrite = False
     try:
         with model.open("r", encoding="utf-8", errors="surrogateescape") as stream:
             for line in stream:
@@ -487,15 +562,13 @@ def _mtl_libraries(model: Path) -> tuple[list[str], bool]:
                 if len(parts) != 2 or parts[0] != "mtllib":
                     continue
                 rest = parts[1].strip()
-                unsafe = unsafe or _unsafe_library_line(rest)
-                if len(libraries) >= MAX_MTL_LIBRARIES:
-                    continue
-                # One name with spaces, else several names.
-                whole = _inside(rest, model.parent, model.parent)
-                libraries.extend([rest] if whole and whole[0].is_file() else rest.split())
+                room = MAX_MTL_LIBRARIES - len(libraries)
+                names, kept = _library_line(rest, model.parent, room)
+                rewrite = rewrite or kept not in (rest.split(), [rest])
+                libraries.extend(names)
     except OSError:
         pass
-    return libraries[:MAX_MTL_LIBRARIES], unsafe
+    return libraries, rewrite
 
 
 def _obj_references(model: Path) -> _ObjFiles:
@@ -518,25 +591,19 @@ def _obj_references(model: Path) -> _ObjFiles:
         if name not in found.unsafe:
             found.unsafe.append(name)
 
-    libraries, found.unsafe_library = _mtl_libraries(model)
+    libraries, found.library_lines = _mtl_libraries(model)
     for library in libraries:
         if _unsafe(library):
             note_unsafe(library)
             continue
-        place = _inside(library, source_dir, source_dir)
-        # The copied OBJ keeps its mtllib lines, so only a relative library works from the copy.
-        absolute = Path(library.replace("\\", "/")).is_absolute() or bool(
-            PureWindowsPath(library).drive
+        place = (
+            _inside(library, source_dir, source_dir)
+            if _library_in_copy(library, source_dir) is not None
+            else None
         )
-        if (
-            absolute
-            or place is None
-            or place[1].suffix.lower() != ".mtl"
-            or not place[0].is_file()
-        ):
-            # An absolute library outside the download folder still works once it is gone.
-            if not absolute or place is not None:
-                note_missing(library)
+        if place is None or place[1].suffix.lower() != ".mtl" or not place[0].is_file():
+            # The copied OBJ does not name a library the copy does not hold.
+            note_missing(library)
             continue
         mtl, mtl_relative = place
         found.files.append(place)
@@ -564,9 +631,13 @@ def _obj_references(model: Path) -> _ObjFiles:
                 texture = _inside(name, source_dir, source_dir) or texture
             absolute = Path(name.replace("\\", "/")).is_absolute()
             if texture is None or texture[1].suffix.lower() not in TEXTURE_EXTENSIONS:
-                # An absolute path elsewhere still works once the download is gone.
-                if not absolute or texture is not None:
-                    note_missing(name)
+                if texture is None and absolute:
+                    # A picture elsewhere on this computer still works once the download
+                    # is gone; one behind a link to a share is left out of the copy.
+                    if _link_to_network(source_dir, name):
+                        note_unsafe(name)
+                    continue
+                note_missing(name)
                 continue
             if not texture[0].is_file():
                 note_missing(name)
@@ -605,11 +676,13 @@ def _commented(line: str) -> str:
     return "# " + line.replace("\x00", "")
 
 
-def _rewrite_mtl(copied: Path, rewrites: Mapping[str, Optional[str]]) -> None:
-    """Point the copied MTL's maps at the copied pictures, from the OBJ's folder.
+def _rewrite_mtl(copied: Path, rewrites: Mapping[str, Optional[str]], root: Path) -> None:
+    """Point the copied MTL's maps at the copied pictures, from the OBJ's folder *root*.
 
-    A map rewritten to ``None``, and any map naming a network, device or URL
-    path or one with a NUL byte, is commented out.
+    Commented out: a map rewritten to ``None``; any map naming a network,
+    device or URL path or one with a NUL byte; a relative name that climbs out
+    of *root*, which from the copy would name another place; and a name
+    behind a link to a network share.
     """
 
     def change(line: str) -> str:
@@ -620,25 +693,36 @@ def _rewrite_mtl(copied: Path, rewrites: Mapping[str, Optional[str]]) -> None:
         name = match.group(2).strip().strip('"')
         if _unsafe(name):
             return _commented(line)
-        if name not in rewrites:
-            return line
-        usable = rewrites[name]
-        return _commented(line) if usable is None else match.group(1) + usable + line[len(body) :]
+        if name in rewrites:
+            usable = rewrites[name]
+            if usable is None:
+                return _commented(line)
+            return match.group(1) + usable + line[len(body) :]
+        if _climbs_out(name) or _link_to_network(root, name):
+            return _commented(line)
+        return line
 
     _rewrite_lines(copied, change)
 
 
-def _drop_unsafe_libraries(copied: Path) -> None:
-    """Take the network, device, URL and NUL names out of the copied OBJ's ``mtllib`` lines.
+def _rewrite_libraries(copied: Path, source_dir: Path) -> None:
+    """Give the copied OBJ's ``mtllib`` lines the names `_library_in_copy` gives.
 
-    A line left without a name is commented out.
+    Past `MAX_MTL_LIBRARIES` names nothing is kept. A line left without a
+    name is commented out.
     """
+    room = MAX_MTL_LIBRARIES
 
     def change(line: str) -> str:
+        nonlocal room
         parts = line.split(None, 1)
-        if len(parts) != 2 or parts[0] != "mtllib" or not _unsafe_library_line(parts[1].strip()):
+        if len(parts) != 2 or parts[0] != "mtllib":
             return line
-        kept = [name for name in parts[1].split() if not _unsafe(name)]
+        rest = parts[1].strip()
+        names, kept = _library_line(rest, source_dir, room)
+        room -= len(names)
+        if kept in (rest.split(), [rest]):
+            return line
         if not kept:
             return _commented(line)
         body = line.rstrip("\r\n")
@@ -702,6 +786,16 @@ _ELSEWHERE_PROMPT = (
 _UNREADABLE_PROMPT = "Download the model again and import the new file."
 
 
+def _require_time(deadline: Optional[float], doing: str) -> None:
+    """Stop with ``timeout`` once too little of *deadline* is left for Cinema 4D to merge."""
+    if deadline is not None and time.monotonic() > deadline - MIN_MERGE_SECS:
+        raise ImportRefused(
+            "timeout",
+            "The import ran out of time while %s" % doing,
+            "Import again; if the model is very large, save the document on a faster disk.",
+        )
+
+
 def _other_host(name: str) -> bool:
     """Whether a file name a model gives is on a network share or another host, or no valid path.
 
@@ -736,9 +830,13 @@ def _glb_document(model: Path) -> Any:
         header = stream.read(_GLB_HEADER.size)
         if len(header) < _GLB_HEADER.size:
             raise _unreadable(model, "is not a GLB file")
-        magic, version, _length, size, kind = _GLB_HEADER.unpack(header)
+        magic, version, length, size, kind = _GLB_HEADER.unpack(header)
         if magic != b"glTF" or version != 2 or kind != _GLB_JSON:
             raise _unreadable(model, "is not a glTF 2.0 binary (GLB) file")
+        # The header gives the whole file's length: a shorter file was cut, and
+        # Cinema 4D would read a binary chunk that is not all there.
+        if length < _GLB_HEADER.size + size or os.fstat(stream.fileno()).st_size < length:
+            raise _unreadable(model, "is cut short")
         if size > MAX_GLB_JSON_BYTES:
             raise _unreadable(model, "has a JSON chunk larger than this connector reads")
         text = stream.read(size)
@@ -859,14 +957,16 @@ def _fbx_paths_at(stream: BinaryIO, at: int, key: bytes) -> list[bytes]:
     return paths
 
 
-def _fbx_paths(stream: BinaryIO) -> Iterator[bytes]:
+def _fbx_paths(stream: BinaryIO, deadline: Optional[float] = None) -> Iterator[bytes]:
     """Each path an FBX (binary or ASCII) gives Cinema 4D to open, as written; read in pieces.
 
     The file is read, never memory mapped: a mapping of a file another process
-    cuts short crashes the reading process instead of raising.
+    cuts short crashes the reading process instead of raising. Reading stops
+    with ``timeout`` when *deadline* comes too close.
     """
     offset, tail, keys = 0, b"", 0
     while True:
+        _require_time(deadline, "checking the FBX")
         stream.seek(offset + len(tail))
         chunk = stream.read(_FBX_CHUNK)
         if not chunk:
@@ -885,33 +985,19 @@ def _fbx_paths(stream: BinaryIO) -> Iterator[bytes]:
         offset, tail = offset + len(data) - keep, data[len(data) - keep :]
 
 
-def _link_to_network(model: Path, name: str) -> bool:
-    """Whether a link or junction on the way to the file *name* leads to a network path.
-
-    *name* is read as Cinema 4D reads it, from the model's folder when it is
-    relative. Each link is read with ``os.readlink``; what it points at is
-    never opened.
-    """
-    text = name.strip().strip('"')
-    if not text:
-        return False
-    written = Path(text if _WINDOWS else text.replace("\\", "/"))
-    return _links_to_network(written if written.is_absolute() else model.parent / written)
-
-
-def _check_fbx(model: Path) -> None:
+def _check_fbx(model: Path, deadline: Optional[float] = None) -> None:
     """Every path the FBX gives is read; a file that cannot be read whole is refused."""
     checked: set[str] = set()
     try:
         with model.open("rb") as stream:
-            for raw in _fbx_paths(stream):
+            for raw in _fbx_paths(stream, deadline):
                 # A path that is not UTF-8 still reaches the host. A NUL that ends the
                 # string ends the path too.
                 name = raw.rstrip(b"\x00").decode("utf-8", "replace")
                 if name in checked:
                     continue
                 checked.add(name)
-                if _other_host(name) or _link_to_network(model, name):
+                if _other_host(name) or _link_to_network(model.parent, name):
                     raise ImportRefused(
                         "external_reference",
                         "%s names a texture on a network share or another host (or behind a "
@@ -922,20 +1008,21 @@ def _check_fbx(model: Path) -> None:
         raise _unreadable(model, str(exc)) from None
 
 
-def check_references(model: Path) -> None:
+def check_references(model: Path, deadline: Optional[float] = None) -> None:
     """Refuse a GLB or FBX that names a file Cinema 4D would open from elsewhere.
 
     Raises `ImportRefused`: ``external_reference`` for a GLB buffer or image
     outside the model's folder or on another host, or an FBX texture or video
     path on a network share or another host; ``model_unreadable`` when the
-    file cannot be read whole. Only *model* itself is opened.
+    file cannot be read whole; ``timeout`` when reading an FBX takes *deadline*
+    too close. Only *model* itself is opened.
     """
     suffix = model.suffix.lower()
     try:
         if suffix == ".glb":
             _check_glb(model)
         elif suffix == ".fbx":
-            _check_fbx(model)
+            _check_fbx(model, deadline)
     except OSError as exc:
         raise _unreadable(model, "could not be read (%s)" % type(exc).__name__) from None
 
@@ -993,23 +1080,30 @@ def persist_sources(
     textures: Mapping[str, str],
     root: Path,
     asset_id: str,
+    deadline: Optional[float] = None,
 ) -> PersistedSources:
     """Copy the model and the files it needs into a new folder under *root*.
 
-    A copy that fails part of the way removes the folder again.
+    A copy that fails part of the way, or that would leave too little of
+    *deadline* for the merge (`ImportRefused` ``timeout``, checked before each
+    file), removes the folder again.
     """
     stamp = time.strftime("%Y%m%d-%H%M%S")
     folder = root / ("%s-%s-%s" % (_slug(asset_id), stamp, uuid.uuid4().hex[:6]))
     folder.mkdir(parents=True)
     try:
-        return _persist_into(folder, model, textures, root)
+        return _persist_into(folder, model, textures, root, deadline)
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise
 
 
 def _persist_into(
-    folder: Path, model: Path, textures: Mapping[str, str], root: Path
+    folder: Path,
+    model: Path,
+    textures: Mapping[str, str],
+    root: Path,
+    deadline: Optional[float] = None,
 ) -> PersistedSources:
     source_dir = model.parent
     persisted = PersistedSources(folder=folder, model=folder / model.name)
@@ -1136,14 +1230,15 @@ def _persist_into(
         )
 
     for source, relative in planned.items():
+        _require_time(deadline, "copying %s" % model.name)
         target = folder / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(str(source), str(target))
         if relative.suffix.lower() == ".mtl":
             # Every MTL, read for its maps or not: Cinema 4D may read any it is given.
-            _rewrite_mtl(target, references.rewrites.get(relative, {}))
-        if references.unsafe_library and source == _normalized(model):
-            _drop_unsafe_libraries(target)
+            _rewrite_mtl(target, references.rewrites.get(relative, {}), folder)
+        if references.library_lines and source == _normalized(model):
+            _rewrite_libraries(target, source_dir)
         persisted.files.append(target)
     return persisted
 
@@ -1316,7 +1411,9 @@ def _import_model(
     try:
         root, stored_in, where_warnings = destination_root(document, environ)
         textures = _texture_paths(parsed.extra or {})
-        persisted = persist_sources(model, textures, root, parsed.asset_id)
+        persisted = persist_sources(model, textures, root, parsed.asset_id, deadline)
+    except ImportRefused as exc:
+        return _failure(exc.code, exc.message, exc.prompt, warnings)
     except OSError as exc:
         return _failure(
             "copy_failed",
@@ -1326,7 +1423,7 @@ def _import_model(
         )
     try:
         # The copy is what Cinema 4D merges, so the copy is what is checked.
-        check_references(persisted.model)
+        check_references(persisted.model, deadline)
     except ImportRefused as exc:
         shutil.rmtree(persisted.folder, ignore_errors=True)
         return _failure(exc.code, exc.message, exc.prompt, warnings + persisted.warnings)

@@ -53,7 +53,12 @@ PROTOCOL = 1
 
 SIDECAR_FILE = "sidecar.json"
 MAX_MESSAGE_BYTES = 1024 * 1024
+# Requests being answered, once their token checked out.
 MAX_CONNECTIONS = 8
+# Connections whose request line is still being read. When all are taken the
+# oldest is dropped for the new one, so connections that never send a request
+# cannot keep the sidecar out.
+MAX_UNVERIFIED = 16
 # The whole request line has to arrive within this, however slowly it trickles.
 READ_TIMEOUT_SECS = 5.0
 # Meshy DCC Core gives a scene import call 120 s; no request may wait longer.
@@ -750,6 +755,14 @@ def _read_line(connection, deadline=None):
             return bytes(data)
 
 
+def _drop(connection):
+    """Wake the thread reading *connection* (it gets end of input) and let it close."""
+    try:
+        connection.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
 def sidecar_argv(plugin_dir):
     """The sidecar command the installer recorded in ``sidecar.json``."""
     path = os.path.join(plugin_dir, SIDECAR_FILE)
@@ -802,6 +815,9 @@ class Bridge(object):
         self.queue = []
         self.stopping = threading.Event()
         self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        # Connections still sending their request line, oldest first.
+        self.unverified = []
+        self.unverified_lock = threading.Lock()
         self.listener = None
         self.port = None
         self.process = None
@@ -820,7 +836,7 @@ class Bridge(object):
         self.host_version = host_version_label(c4d.GetC4DVersion())
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         listener.bind(("127.0.0.1", 0))
-        listener.listen(MAX_CONNECTIONS)
+        listener.listen(MAX_UNVERIFIED)
         listener.settimeout(0.5)
         self.listener = listener
         self.port = listener.getsockname()[1]
@@ -926,9 +942,7 @@ class Bridge(object):
                 continue
             except OSError:
                 return
-            if not self.slots.acquire(False):
-                connection.close()
-                continue
+            self._admit(connection)
             threading.Thread(
                 target=self._serve, args=(connection,), name="meshy-dcc-request", daemon=True
             ).start()
@@ -936,8 +950,13 @@ class Bridge(object):
     def _serve(self, connection):
         request_id = None
         quit_requested = None
+        answering = False
         try:
-            envelope = json.loads(_read_line(connection).decode("utf-8"))
+            line = _read_line(connection)
+            if not self._verified(connection):
+                # Dropped for a newer connection while its line arrived.
+                raise BridgeFailure("busy", "Too many connections; try again")
+            envelope = json.loads(line.decode("utf-8"))
             if not isinstance(envelope, dict):
                 raise ValueError("request must be an object")
             request_id = envelope.get("id")
@@ -947,6 +966,9 @@ class Bridge(object):
                 token.encode("utf-8"), self.token.encode("utf-8")
             ):
                 raise PermissionError("invalid token")
+            answering = self.slots.acquire(False)
+            if not answering:
+                raise BridgeFailure("busy", "Cinema 4D is answering other requests; try again")
             method = envelope.get("method")
             params = envelope.get("params")
             if method not in METHODS or not isinstance(params, dict):
@@ -1003,16 +1025,33 @@ class Bridge(object):
         except Exception:  # noqa: BLE001
             pass
         finally:
+            self._verified(connection)
             try:
                 connection.close()
             except OSError:
                 pass
-            self.slots.release()
+            if answering:
+                self.slots.release()
         if quit_requested is not None:
             # Quit only after the answer has left.
             with self.lock:
                 self.quit_after_reply = quit_requested
             c4d.SpecialEventAdd(PLUGIN_ID)
+
+    def _admit(self, connection):
+        """*connection* waits for its request line; the oldest waiting one is dropped for it."""
+        with self.unverified_lock:
+            if len(self.unverified) >= MAX_UNVERIFIED:
+                _drop(self.unverified.pop(0))
+            self.unverified.append(connection)
+
+    def _verified(self, connection):
+        """*connection* no longer waits for its request line; ``False`` once it was dropped."""
+        with self.unverified_lock:
+            if connection not in self.unverified:
+                return False
+            self.unverified.remove(connection)
+            return True
 
     # -- main thread --------------------------------------------------------
 

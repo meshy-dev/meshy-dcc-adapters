@@ -512,3 +512,21 @@ def test_bridge_rejects_non_finite_timeout(timeout, tmp_path):
 
     with pytest.raises(BridgeError, match="finite"):
         bridge._timeout(timeout)
+
+
+def test_default_timeouts_fit_a_lower_configured_maximum(tmp_path):
+    c4dpy = tmp_path / ("c4dpy.exe" if os.name == "nt" else "c4dpy")
+    c4dpy.write_bytes(b"synthetic")
+    bridge = Cinema4dBridge(executable=str(c4dpy), allowed_roots=[tmp_path], max_timeout_secs=120)
+    assert bridge.executable
+    # Past the timeout check, the next step stops here instead of starting c4dpy.
+    bridge.driver_path = tmp_path / "missing_driver.py"
+    document = tmp_path / "scene.c4d"
+    document.write_bytes(b"c4d")
+
+    inspect = lambda: bridge.inspect_document(str(document))  # noqa: E731
+    for call in (bridge.status, bridge.capabilities, inspect):
+        with pytest.raises(BridgeError, match="driver is missing"):
+            call()
+    with pytest.raises(BridgeError, match="configured maximum"):
+        bridge.status(timeout_secs=300)
