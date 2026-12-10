@@ -1730,3 +1730,359 @@ def test_textures_that_reach_only_some_texture_sets_say_how_many(monkeypatch, pr
     assert len(result["context"]["extra"]["layers"]) == 1
     message = result["context"]["warnings"][0]["message"]
     assert "reached only 1 texture set stack" in message and "the stack is locked" in message
+
+
+# ── more preflight cases ──────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "library",
+    [
+        # A comment or a colour ending in a backslash: a reader that takes each line as it is reads the map.
+        "newmtl Stone\n# \\\nmap_Kd \\\\server\\share\\a.png\n",
+        "newmtl Stone\nKd 1 1 1 \\\nmap_Kd \\\\server\\share\\a.png\n",
+        "newmtl Stone\r\n# note \\\r\nmap_Kd \\\\server\\share\\a.png\r\n",
+        # A reader that joins the lines with nothing between reads //server/share/a.png.
+        "newmtl Stone\nmap_Kd /\\\n/server/share/a.png\n",
+        # One that takes the comment as it is but carries the map on to the next line.
+        "newmtl Stone\n# \\\nmap_Kd \\\n\\\\server\\share\\a.png\n",
+        "newmtl Stone\nKd 1 1 1 \\\nmap_Kd -s 1 1 1 \\\n\\\\server\\share\\a.png\n",
+        # The statement name itself split across lines.
+        "newmtl Stone\nmap_\\\nKd \\\\server\\share\\a.png\n",
+    ],
+    ids=[
+        "comment",
+        "colour",
+        "comment-crlf",
+        "joined-without-space",
+        "comment-then-map",
+        "colour-then-map",
+        "split-name",
+    ],
+)
+def test_an_mtl_map_is_checked_however_its_line_ends_are_read(monkeypatch, profile, downloads, library):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.obj"
+    model.write_text("mtllib golem.mtl\nv 0 0 0\n", encoding="utf-8")
+    (downloads / "golem.mtl").write_bytes(library.encode())
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference", result
+    assert painter.created == []
+
+
+def test_an_mtl_with_continued_lines_and_local_maps_is_imported(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.obj"
+    model.write_text("mtllib golem.mtl\nv 0 0 0\n", encoding="utf-8")
+    (downloads / "golem.mtl").write_text(
+        "newmtl Stone\n# a note \\\nmap_Kd golem.png\nKd 1 1 1 \\\n  0.5\nmap_Bump -bm 1 \\\n golem_n.png\n",
+        encoding="utf-8",
+    )
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is True, result
+    assert len(painter.created) == 1
+
+
+def test_a_statement_carried_over_too_many_lines_is_refused(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.obj"
+    model.write_text("mtllib golem.mtl\nv 0 0 0\n", encoding="utf-8")
+    (downloads / "golem.mtl").write_text("newmtl Stone\nmap_Kd \\\n" + " \\\n" * 100 + "golem.png\n", encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "model_unreadable", result
+    assert painter.created == []
+
+
+@pytest.mark.parametrize(
+    "obj",
+    [
+        # A reader that joins with a space reads two libraries: golem.mtl and evil.mtl.
+        b"mtllib golem.mtl\\\nevil.mtl\nv 0 0 0\n",
+        # One that joins with nothing reads evil.mtl.
+        b"mtllib ev\\\nil.mtl\nv 0 0 0\n",
+        b"mtl\\\nlib evil.mtl\nv 0 0 0\n",
+        # One that takes the vertex as it is but carries mtllib on.
+        b"v 0 0 0 \\\nmtllib ev\\\nil.mtl\nv 1 1 1\n",
+        b"# \\\r\nmtllib\\\r\n evil.mtl\r\n",
+    ],
+    ids=["space", "nothing", "split-keyword", "vertex-then-mtllib", "comment-crlf"],
+)
+def test_an_mtllib_continued_on_the_next_line_is_checked(monkeypatch, profile, downloads, obj):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.obj"
+    model.write_bytes(obj)
+    (downloads / "golem.mtl").write_text("newmtl Stone\nmap_Kd golem.png\n", encoding="utf-8")
+    (downloads / "evil.mtl").write_text("newmtl Stone\nmap_Kd //server/share/a.png\n", encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference", result
+    assert painter.created == []
+
+
+def test_an_mtllib_continued_across_pieces_is_checked(monkeypatch, profile, downloads):
+    from meshy_dcc_substance3d_painter import _model_files
+
+    painter = Painter(monkeypatch)
+    monkeypatch.setattr(_model_files, "_CHUNK", 64, raising=False)
+    model = downloads / "golem.obj"
+    model.write_bytes(b"v 0 0 0\n" * 7 + b"mtllib ev\\\nil.mtl\nv 1 1 1\n" + b"v 2 2 2\n" * 20)
+    (downloads / "evil.mtl").write_text("newmtl Stone\nmap_Kd //server/share/a.png\n", encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference", result
+    assert painter.created == []
+
+
+@pytest.mark.parametrize("split", [1, 2, 3, 4, 5])
+def test_an_mtllib_parted_right_at_the_end_of_a_piece_is_checked(monkeypatch, profile, downloads, split):
+    from meshy_dcc_substance3d_painter import _model_files
+
+    painter = Painter(monkeypatch)
+    monkeypatch.setattr(_model_files, "_CHUNK", 64, raising=False)
+    head = b"mtllib"[:split] + b"\\\n"
+    padding = b"v 0 0 0\n" * 6
+    padding += b"v" + b" " * (64 - len(padding) - len(head) - 3) + b"0\n"
+    model = downloads / "golem.obj"
+    # The first piece ends right after the backslash that parts mtllib.
+    model.write_bytes(padding + head + b"mtllib"[split:] + b" evil.mtl\nv 1 1 1\n")
+    assert len(padding + head) == 64
+    (downloads / "evil.mtl").write_text("newmtl Stone\nmap_Kd //server/share/a.png\n", encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference", result
+    assert painter.created == []
+
+
+def test_an_obj_with_a_few_hundred_carried_mtllib_lines_is_imported(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.obj"
+    model.write_bytes(b"".join(b"mtllib a%d.mtl\\\n b%d.mtl\n" % (n, n) for n in range(300)) + b"v 0 0 0\n")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is True, result
+    assert len(painter.created) == 1
+
+
+def test_an_obj_with_continued_faces_is_imported(monkeypatch, profile, downloads):
+    from meshy_dcc_substance3d_painter import _model_files
+
+    painter = Painter(monkeypatch)
+    monkeypatch.setattr(_model_files, "_CHUNK", 64, raising=False)
+    model = downloads / "golem.obj"
+    model.write_bytes(b"mtllib golem.mtl\n" + b"v 0 0 0\n" * 3 + b"f 1 2 \\\n 3\n" * 40)
+    (downloads / "golem.mtl").write_text("newmtl Stone\nmap_Kd golem.png\n", encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is True, result
+    assert len(painter.created) == 1
+
+
+_FAR = "\n" * 9000
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'\tP: "Path", "KString", "XRefUrl", "",{_FAR}"\\\\server\\share\\a.png"',
+        f'\tP: "Path", "KString", "XRefUrl",{_FAR}"", "\\\\server\\share\\a.png"',
+        f'\tP: "Path", "KString", "XRefUrl"{_FAR}, "", "\\\\server\\share\\a.png"',
+        f'\tP: "RelPath", "charptr", "",{_FAR}"\\\\server\\share\\a.png"',
+        f'\tP: "RelPath", "charptr"{_FAR}, "", "\\\\server\\share\\a.png"',
+        f'\tFileName{_FAR}: "\\\\server\\share\\a.png"',
+        f'\tRelativeFilename{_FAR}: "\\\\server\\share\\a.png"',
+        f'\tFilename:{_FAR}"\\\\server\\share\\a.png"',
+        "\tFileName:" + "\n; padding" * 1200 + '\n"\\\\server\\share\\a.png"',
+    ],
+    ids=[
+        "xrefurl-value",
+        "xrefurl-flag",
+        "xrefurl-comma",
+        "charptr-value",
+        "charptr-comma",
+        "filename-colon",
+        "relativefilename-colon",
+        "filename-value",
+        "filename-comments",
+    ],
+)
+def test_an_fbx_path_too_far_from_its_key_to_read_is_refused(monkeypatch, profile, downloads, line):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.fbx"
+    model.write_text(f"; FBX 7.4.0 project file\nObjects:  {{\n{line}\n}}\n", encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "model_unreadable", result
+    assert painter.created == []
+
+
+@pytest.mark.parametrize("trailing", [1, 4, 7])
+def test_a_glb_with_a_few_bytes_after_its_last_chunk_is_refused(monkeypatch, profile, downloads, trailing):
+    # The header's length takes them in, so they are a chunk cut short, not padding after the file.
+    painter = Painter(monkeypatch)
+    whole = _glb_bytes({"asset": {"version": "2.0"}})
+    model = downloads / "golem.glb"
+    model.write_bytes(whole[:8] + struct.pack("<I", len(whole) + trailing) + whole[12:] + b"\0" * trailing)
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "model_unreadable", result
+    assert painter.created == []
+
+
+def _simulated_root(monkeypatch, links, aliases=()):
+    """through_link on paths of the given flavour, with *links* the only links, and *aliases* the root folders
+    the system keeps as links."""
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    from meshy_dcc_substance3d_painter import _model_files
+
+    flavour = PureWindowsPath if any(":" in link for link in links) else PurePosixPath
+    monkeypatch.setattr(_model_files, "Path", flavour)
+    monkeypatch.setattr(_model_files, "local_form", lambda text: text)
+    monkeypatch.setattr(_model_files, "is_link", lambda path: str(path) in links)
+    monkeypatch.setattr(_model_files, "_ROOT_ALIASES", frozenset(aliases), raising=False)
+    return lambda text: _model_files.through_link(flavour(text))
+
+
+@pytest.mark.parametrize(
+    ("path", "links"),
+    [
+        # A junction right below a drive: a user may make one there.
+        ("C:\\junc\\a.png", {"C:\\junc"}),
+        ("D:\\junc\\maps\\a.spt", {"D:\\junc"}),
+        # A link that is itself the file, right below the root.
+        ("C:\\evil.png", {"C:\\evil.png"}),
+        ("/evil.spt", {"/evil.spt"}),
+        # A folder right below the root that the system does not keep as a link.
+        ("/junc/a.png", {"/junc"}),
+    ],
+)
+def test_a_link_right_below_the_root_counts(monkeypatch, path, links):
+    through_link = _simulated_root(monkeypatch, links, aliases=("tmp", "var", "etc"))
+
+    assert through_link(path) is True
+
+
+@pytest.mark.parametrize("path", ["/tmp/a.png", "/var/folders/x/a.png", "/private/var/a.png", "/TMP/a.png"])
+def test_the_system_folders_macos_keeps_as_links_do_not_count(monkeypatch, path):
+    through_link = _simulated_root(monkeypatch, {"/tmp", "/var", "/etc", "/TMP"}, aliases=("tmp", "var", "etc"))
+
+    assert through_link(path) is False
+
+
+def test_a_system_folder_link_counts_where_the_system_keeps_none(monkeypatch):
+    through_link = _simulated_root(monkeypatch, {"/tmp"}, aliases=())
+
+    assert through_link("/tmp/a.png") is True
+
+
+def test_the_system_folder_itself_still_counts_as_the_file(monkeypatch):
+    through_link = _simulated_root(monkeypatch, {"/tmp"}, aliases=("tmp", "var", "etc"))
+
+    assert through_link("/tmp") is True
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the root folders macOS keeps as links into /private")
+def test_macos_temporary_folders_are_not_links_on_the_way():
+    from meshy_dcc_substance3d_painter import _model_files
+
+    assert _model_files.through_link(Path("/tmp/meshy-dcc-no-such-file.png")) is False
+    assert _model_files.through_link(Path("/var/folders/meshy-dcc-no-such-file.png")) is False
+
+
+def test_a_painter_error_naming_a_texture_copy_names_only_the_file(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = _glb(downloads / "golem.glb")
+    image = downloads / "golem.png"
+    image.write_bytes(b"png")
+
+    def refuse(path, *_args, **_kwargs):
+        raise RuntimeError(f"Could not import {path} (from {Path(path).parent})")
+
+    sys.modules["substance_painter.resource"].import_project_resource = refuse
+
+    result = _load_script().main(**_request(model, textures={"base_color": str(image)}))
+
+    assert result["success"] is True, result
+    assert painter.layers == []
+    message = result["context"]["warnings"][0]["message"]
+    assert "base_color.png" in message
+    assert "meshy-dcc-painter-textures" not in message and os.sep + "base_color" not in message
+
+
+def test_control_characters_in_a_model_name_are_not_echoed(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem\x1b[31m\x07.glb"
+    model.write_bytes(b"glTF")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "model_unreadable", result
+    for text in (result["message"], result["context"]["error_message"]):
+        assert "golem" in text
+        assert not any(ord(character) < 0x20 or character == "\x7f" for character in text), text
+    assert painter.created == []
+
+
+def test_control_characters_in_a_model_name_leave_the_warnings_and_the_layer_name(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = _glb(downloads / "golem\x1b[31m.glb")
+    image = downloads / "golem.png"
+    image.write_bytes(b"png")
+    request = _request(model, display_name="", textures={"base_color": str(image), "sheen": str(image)})
+    request["descriptor"]["asset_id"] = "\x1b"
+
+    result = _load_script().main(**request, placement={"translate": [1, 0, 0]})
+
+    assert result["success"] is True, result
+    context = result["context"]
+    shown = [warning["message"] for warning in context["warnings"]] + [layer.name for layer in painter.layers]
+    shown += [layer["layer"] for layer in context["extra"]["layers"]] + [Path(context["extra"]["project_path"]).name]
+    assert any("golem" in text for text in shown), shown
+    assert not any("\x1b" in text for text in shown), shown
+
+
+def test_a_long_line_of_mtllib_words_is_read_once(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.obj"
+    # Read once per line, not once per word: this took seconds when each word was looked at to the line's end.
+    model.write_bytes(b"mtllib" * 40_000 + b"\n\\\nv 0 0 0\n")
+
+    started = time.monotonic()
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is True, result
+    assert time.monotonic() - started < 2
+    assert len(painter.created) == 1
+
+
+def test_a_texture_copy_error_quoting_the_copy_names_only_the_file(monkeypatch, profile, downloads, kept_textures):
+    Painter(monkeypatch)
+    model = _glb(downloads / "golem.glb")
+    image = downloads / "golem.png"
+    image.write_bytes(b"png")
+
+    def same(source, destination, *_args, **_kwargs):
+        raise shutil.SameFileError(f"{source!r} and {destination!r} are the same file")
+
+    monkeypatch.setattr(scene_import.shutil, "copyfile", same, raising=False)
+
+    result = _load_script().main(**_request(model, textures={"base_color": str(image)}))
+
+    message = result["context"]["warnings"][0]["message"]
+    assert "base_color.png" in message
+    assert "meshy-dcc-painter-textures" not in message and str(downloads) not in message
+    # Nothing is left of the copy that failed.
+    assert [path for path in kept_textures.rglob("*") if path.is_file()] == []

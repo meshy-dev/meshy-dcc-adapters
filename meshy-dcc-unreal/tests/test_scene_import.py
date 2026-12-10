@@ -1648,3 +1648,181 @@ def test_the_fbm_folder_keeps_the_name_the_fbx_reads_it_by(downloads):
 
     assert result["success"] is True, result
     assert f"{stem}.fbm" in editor.imports[0]["siblings"]
+
+
+# ── more preflight cases ──────────────────────────────────────────────────────
+
+
+_FAR = "\n" * 9000
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'\tP: "Path", "KString", "XRefUrl", "",{_FAR}"\\\\server\\share\\a.png"',
+        f'\tP: "Path", "KString", "XRefUrl",{_FAR}"", "\\\\server\\share\\a.png"',
+        f'\tP: "Path", "KString", "XRefUrl"{_FAR}, "", "\\\\server\\share\\a.png"',
+        f'\tP: "RelPath", "charptr", "",{_FAR}"\\\\server\\share\\a.png"',
+        f'\tP: "RelPath", "charptr"{_FAR}, "", "\\\\server\\share\\a.png"',
+        f'\tFileName{_FAR}: "\\\\server\\share\\a.png"',
+        f'\tRelativeFilename{_FAR}: "\\\\server\\share\\a.png"',
+        f'\tFilename:{_FAR}"\\\\server\\share\\a.png"',
+        "\tFileName:" + "\n; padding" * 1200 + '\n"\\\\server\\share\\a.png"',
+    ],
+    ids=[
+        "xrefurl-value",
+        "xrefurl-flag",
+        "xrefurl-comma",
+        "charptr-value",
+        "charptr-comma",
+        "filename-colon",
+        "relativefilename-colon",
+        "filename-value",
+        "filename-comments",
+    ],
+)
+def test_an_fbx_path_too_far_from_its_key_to_read_is_refused(downloads, line):
+    editor = FakeEditor()
+    model = downloads / "golem.fbx"
+    model.write_text(f"; FBX 7.4.0 project file\nObjects:  {{\n{line}\n}}\n", encoding="utf-8")
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "model_unreadable", result
+    assert editor.imports == []
+
+
+@pytest.mark.parametrize("trailing", [1, 4, 7])
+def test_a_glb_with_a_few_bytes_after_its_last_chunk_is_refused(downloads, trailing):
+    # The header's length takes them in, so they are a chunk cut short, not padding after the file.
+    editor = FakeEditor()
+    whole = _glb_bytes({"asset": {"version": "2.0"}})
+    model = downloads / "golem.glb"
+    model.write_bytes(whole[:8] + struct.pack("<I", len(whole) + trailing) + whole[12:] + b"\0" * trailing)
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "model_unreadable", result
+    assert editor.imports == []
+
+
+def _simulated_root(monkeypatch, links, aliases=()):
+    """through_link on paths of the given flavour, with *links* the only links, and *aliases* the root folders
+    the system keeps as links."""
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    from meshy_dcc_unreal import _model_files
+
+    flavour = PureWindowsPath if any(":" in link for link in links) else PurePosixPath
+    monkeypatch.setattr(_model_files, "Path", flavour)
+    monkeypatch.setattr(_model_files, "local_form", lambda text: text)
+    monkeypatch.setattr(_model_files, "is_link", lambda path: str(path) in links)
+    monkeypatch.setattr(_model_files, "_ROOT_ALIASES", frozenset(aliases), raising=False)
+    return lambda text: _model_files.through_link(flavour(text))
+
+
+@pytest.mark.parametrize(
+    ("path", "links"),
+    [
+        # A junction right below a drive: a user may make one there.
+        ("C:\\junc\\a.png", {"C:\\junc"}),
+        ("D:\\junc\\maps\\a.png", {"D:\\junc"}),
+        # A link that is itself the file, right below the root.
+        ("C:\\evil.png", {"C:\\evil.png"}),
+        ("/evil.png", {"/evil.png"}),
+        # A folder right below the root that the system does not keep as a link.
+        ("/junc/a.png", {"/junc"}),
+    ],
+)
+def test_a_link_right_below_the_root_counts(monkeypatch, path, links):
+    through_link = _simulated_root(monkeypatch, links, aliases=("tmp", "var", "etc"))
+
+    assert through_link(path) is True
+
+
+@pytest.mark.parametrize("path", ["/tmp/a.png", "/var/folders/x/a.png", "/private/var/a.png", "/TMP/a.png"])
+def test_the_system_folders_macos_keeps_as_links_do_not_count(monkeypatch, path):
+    through_link = _simulated_root(monkeypatch, {"/tmp", "/var", "/etc", "/TMP"}, aliases=("tmp", "var", "etc"))
+
+    assert through_link(path) is False
+
+
+def test_a_system_folder_link_counts_where_the_system_keeps_none(monkeypatch):
+    through_link = _simulated_root(monkeypatch, {"/tmp"}, aliases=())
+
+    assert through_link("/tmp/a.png") is True
+
+
+def test_the_system_folder_itself_still_counts_as_the_file(monkeypatch):
+    through_link = _simulated_root(monkeypatch, {"/tmp"}, aliases=("tmp", "var", "etc"))
+
+    assert through_link("/tmp") is True
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the root folders macOS keeps as links into /private")
+def test_macos_temporary_folders_are_not_links_on_the_way():
+    from meshy_dcc_unreal import _model_files
+
+    assert _model_files.through_link(Path("/tmp/meshy-dcc-no-such-file.png")) is False
+    assert _model_files.through_link(Path("/var/folders/meshy-dcc-no-such-file.png")) is False
+
+
+def _no_control_characters(text: str) -> bool:
+    return not any(ord(character) < 0x20 or character == "\x7f" for character in text)
+
+
+def test_control_characters_in_a_model_name_are_not_echoed(downloads):
+    editor = FakeEditor()
+    model = downloads / "golem\x1b[31m\x07.glb"
+    model.write_bytes(b"glTF")
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "model_unreadable", result
+    for text in (result["message"], result["context"]["error_message"]):
+        assert "golem" in text and _no_control_characters(text), text
+    assert editor.imports == []
+
+
+def test_control_characters_in_a_missing_image_name_are_not_echoed(downloads):
+    editor = FakeEditor()
+    model = downloads / "golem\x1b.gltf"
+    model.write_text(json.dumps({"asset": {"version": "2.0"}, "images": [{"uri": "bad%07%1b.png"}]}))
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["success"] is True, result
+    messages = [warning["message"] for warning in result["context"]["warnings"]]
+    assert any("bad" in message for message in messages), messages
+    assert all(_no_control_characters(message) for message in messages), messages
+
+
+def test_control_characters_in_an_editor_error_are_not_echoed(downloads):
+    editor = FakeEditor()
+    model = _glb(downloads / "golem\x1b[31m.glb")
+
+    def refuse(*_args, **_kwargs):
+        raise RuntimeError("the importer stopped")
+
+    editor.import_file = refuse
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "import_failed", result
+    assert "golem" in result["message"] and _no_control_characters(result["message"]), result["message"]
+
+
+def test_a_line_end_in_an_editor_error_reads_as_a_space(downloads):
+    editor = FakeEditor()
+    model = _glb(downloads / "golem.glb")
+
+    def refuse(_folder):
+        raise RuntimeError("Failed to save\nPackage /Game/Imports/Stone_Golem")
+
+    editor.save_folder = refuse
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["success"] is True, result
+    messages = [warning["message"] for warning in result["context"]["warnings"]]
+    assert any("Failed to save Package" in message for message in messages), messages

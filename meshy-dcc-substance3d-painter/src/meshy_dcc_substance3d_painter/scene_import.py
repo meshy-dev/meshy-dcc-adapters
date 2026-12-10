@@ -39,6 +39,7 @@ file exists.
 from __future__ import annotations
 
 import atexit
+import dataclasses
 import functools
 import os
 import re
@@ -96,6 +97,7 @@ CALL_SECONDS = 100
 LOAD_GRACE_SECONDS = 5
 LIMIT_SECONDS = 105
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_CONTROL_RUN = re.compile(r"[\x00-\x1f\x7f]+")
 # This Painter session's copies of the listed textures (see _keep).
 _kept: Optional[Path] = None
 
@@ -111,8 +113,18 @@ def printable(value: Any) -> str:
     return _CONTROL.sub("", str(value or "")).strip()
 
 
+def readable(text: str) -> str:
+    """A message with each run of control characters as one space: a file name it quotes may hold any."""
+    return _CONTROL_RUN.sub(" ", text).strip()
+
+
 def _warning(code: str, message: str) -> ImportWarning:
     return ImportWarning(code=code, message=message)
+
+
+def readable_warnings(warnings: Sequence[ImportWarning]) -> List[ImportWarning]:
+    """*warnings* without control characters (see :func:`readable`)."""
+    return [dataclasses.replace(warning, message=readable(warning.message)) for warning in warnings]
 
 
 def failed(
@@ -122,8 +134,9 @@ def failed(
     extra: Optional[Dict[str, Any]] = None,
     **context: Any,
 ) -> Dict[str, Any]:
+    message = readable(message)
     result = ImportToSceneResult(
-        success=False, warnings=list(warnings or []), error_message=message, extra=dict(extra or {})
+        success=False, warnings=readable_warnings(warnings or []), error_message=message, extra=dict(extra or {})
     )
     return skill_error(message, code, **context, **result.to_dict())
 
@@ -267,7 +280,9 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     model_format = FORMATS[model.suffix.lower()]
     warnings = unapplied(arguments, extra)
     descriptor_extra = desc.extra if isinstance(desc.extra, dict) else {}
-    label = printable(descriptor_extra.get("display_name")) or printable(desc.asset_id) or model.stem
+    label = (
+        printable(descriptor_extra.get("display_name")) or printable(desc.asset_id) or printable(model.stem) or "model"
+    )
     textures, refused = listed_textures(descriptor_extra.get("textures"), model.parent)
     if refused:
         warnings.append(
@@ -355,7 +370,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     outcome = ImportToSceneResult(
         success=True,
         imported_nodes=nodes,
-        warnings=warnings,
+        warnings=readable_warnings(warnings),
         extra={
             "asset_id": desc.asset_id,
             "format": model_format,
@@ -422,7 +437,7 @@ def _template(raw: Any) -> Path:
     # Before any file system access: opening a network path authenticates to the remote host.
     if not template.is_absolute() or template.suffix.lower() != ".spt" or remote(template):
         raise refusal
-    # No link or junction on the way, at any level below the top folder.
+    # Not a link or junction, nor through one on the way (see through_link).
     if through_link(template):
         raise refusal
     real = resolved(template)
@@ -441,7 +456,7 @@ def _open_project(project: Any, policy: str, label: str, warnings: List[ImportWa
         path = project.file_path()
     except Exception:  # noqa: BLE001 - a project never saved has no file
         path = None
-    open_name = Path(str(path)).name if path else ""
+    open_name = printable(Path(str(path)).name) if path else ""
     if policy == "close_and_new" and not dirty:
         try:
             project.close()
@@ -600,10 +615,14 @@ def _keep(textures: Dict[str, Path]) -> Dict[str, Path]:
         _kept = Path(tempfile.mkdtemp(prefix="meshy-dcc-painter-textures-"))
         _remove_on_quit(_kept)
     folder = Path(tempfile.mkdtemp(dir=str(_kept)))
-    copies = {}
-    for role, path in textures.items():
-        copies[role] = folder / f"{role}{path.suffix.lower()}"
-        shutil.copyfile(str(path), str(copies[role]))
+    copies: Dict[str, Path] = {}
+    try:
+        for role, path in textures.items():
+            copies[role] = folder / f"{role}{path.suffix.lower()}"
+            shutil.copyfile(str(path), str(copies[role]))
+    except Exception as exc:
+        shutil.rmtree(str(folder), ignore_errors=True)
+        raise RuntimeError(reason(exc, *textures.values(), *copies.values(), folder, _kept)) from None
     return copies
 
 
@@ -676,8 +695,10 @@ def _texture_layers(
                     {"texture_set": texture_set_name(texture_set), "layer": label, "channels": sorted(channels)}
                 )
     except Exception as exc:  # noqa: BLE001 - the project exists; the textures are reported
-        folders = {path.parent for path in textures.values()} | ({_kept} if _kept is not None else set())
-        said = reason(exc, *textures.values(), *folders)
+        # Painter reads the copies (usable, once kept); an error may quote them or the originals.
+        given = [*textures.values(), *usable.values()]
+        folders = {path.parent for path in given} | ({_kept} if _kept is not None else set())
+        said = reason(exc, *given, *folders)
         reached = f" reached only {len(layers)} texture set stack(s)" if layers else " could not be applied"
         warnings.append(
             _warning(

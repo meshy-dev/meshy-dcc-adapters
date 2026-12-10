@@ -17,8 +17,9 @@ libraries. None of these names is trusted:
 
 A listed texture is a local image file. Where it leads, with links followed,
 is compared with where the model's folder leads: one that ends up elsewhere
-must not go through a link or junction on its way, at any level below the top
-folder.
+must not be a link or junction, nor go through one on its way (only the
+folders macOS keeps as links right below the root, such as ``/tmp``, do not
+count).
 
 Messages name files, never the folders they are in.
 """
@@ -31,6 +32,7 @@ import posixpath
 import re
 import stat
 import struct
+import sys
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, Dict, Iterator, List, Optional, Sequence, Tuple
 from urllib.parse import unquote
@@ -68,6 +70,8 @@ _AUTOMOUNTED = re.compile(r"^/+(?:net|network)(?:/|$)", re.IGNORECASE)
 # How Windows writes where a link or junction leads on a local drive: \\?\C:\... or \??\C:\....
 _LOCAL_TARGET = re.compile(r"^(?:[\\/]{2}\?|[\\/]\?\?)[\\/](?P<drive>[A-Za-z]:[\\/].*)$", re.DOTALL)
 _CONTROL_TEXT = re.compile(r"[\x00-\x1f\x7f]+")
+# The folders right below the root that macOS keeps as links into /private.
+_ROOT_ALIASES = frozenset(("tmp", "var", "etc")) if sys.platform == "darwin" else frozenset()
 
 _GLB_MAGIC = b"glTF"
 _GLB_JSON = 0x4E4F534A
@@ -96,8 +100,12 @@ _FBX_ASCII_AFTER = re.compile(
     rb'|XRefUrl"\s*,\s*"[^"]*"\s*,\s*"([^"]*)"'
     rb'|charptr"\s*,\s*"[^"]*"\s*,\s*"([^"]*)"'
 )
-# A key whose path (or the start of it) is all that is read: the rest lies past what is read.
-_FBX_ASCII_KEY_ONLY = re.compile(rb'(?:RelativeFilename|FileName|Filename)\s*:\s*(?:"[^"]*)?')
+# What is read of a key whose path lies past what is read: the key and any of what comes before
+# the path in _FBX_ASCII_AFTER, the start of the path included, and nothing else.
+_FBX_ASCII_KEY_ONLY = re.compile(
+    rb'(?:RelativeFilename|FileName|Filename)\s*(?::\s*(?:"[^"]*)?)?'
+    rb'|(?:XRefUrl|charptr)"\s*(?:,\s*(?:"[^"]*(?:"\s*(?:,\s*(?:"[^"]*)?)?)?)?)?'
+)
 # What comes right before a key that is part of a longer name, such as Original|FileName.
 _FBX_LONGER_NAME = re.compile(rb"[\w|]\Z")
 _LINE_END = re.compile(rb"(\r\n|\r|\n)")
@@ -105,6 +113,24 @@ _CONTROL = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 # A line ends at LF, CRLF or a lone CR.
 _OBJ_LIBRARY = re.compile(rb"(?:(?<=[\r\n])|\A)[ \t]*mtllib[ \t]+([^\r\n]*)", re.IGNORECASE)
 _OBJ_LIBRARY_START = re.compile(rb"[ \t]*mtllib", re.IGNORECASE)
+# mtllib as one statement, once lines are joined.
+_OBJ_STATEMENT = re.compile(r"[ \t]*mtllib[ \t]+(.*)", re.IGNORECASE | re.DOTALL)
+# A backslash at the end of a line (spaces and tabs may follow it): readers may carry the statement on.
+_CARRIED_END = re.compile(rb"\\[ \t]*(?:\r\n|\r|\n|\Z)")
+# mtllib starting a line (after spaces), parted by lines that end in a backslash (a reader that joins
+# them reads it whole) or on a line that ends in one; any other mtllib is read as it is (_OBJ_LIBRARY).
+# Only a line's first word can be a statement, so each line is looked at once.
+_CARRIED_GAP = rb"(?:\\[ \t]*(?:\r\n|\r|\n))"
+_OBJ_LIBRARY_PARTED = re.compile(
+    rb"(?:(?<=[\r\n])|\A)[ \t]*(?:"
+    + b"|".join(
+        b"mtllib"[:at] + _CARRIED_GAP + b"+" + (_CARRIED_GAP + b"*").join(bytes([c]) for c in b"mtllib"[at:])
+        for at in range(1, 6)
+    )
+    + rb"|mtllib(?=[^\r\n]*\\[ \t]*(?:\r\n|\r|\n|\Z)))",
+    re.IGNORECASE,
+)
+_MAX_CARRIED_LINES = 64
 _MAX_OBJ_LINE = 64 * 1024
 _MAX_OBJ_LIBRARIES = 1000
 _MAX_MTL_BYTES = 16 * 1024 * 1024
@@ -113,8 +139,6 @@ _MAX_MTL_NAMES = 100_000
 _MAX_WORDS = 64
 # The MTL statements that name an image.
 _MTL_MAPS = ("bump", "disp", "decal", "refl", "norm")
-# A backslash at the end of a line continues the statement on the next line.
-_CONTINUED = re.compile(r"\\[ \t]*(?:\r\n|\r|\n)")
 _MTL_LINE_END = re.compile(r"\r\n|\r|\n")
 
 
@@ -243,19 +267,23 @@ def is_link(path: Path) -> bool:
 
 
 def through_link(path: Path) -> bool:
-    """Whether *path* goes through a link or junction at any level below its top folder; follows nothing.
+    """Whether *path* is a link or junction, or goes through one on its way; follows nothing.
 
-    The folders right below the root are the system's own (on macOS ``/tmp``
-    and ``/var`` lead into ``/private``), so they may be links. Call it only
-    once *path* is known to be local.
+    The one exception: on macOS ``/tmp``, ``/var`` and ``/etc`` lead into
+    ``/private``, the system's own links, so they do not count on the way (as
+    the file itself they do). A junction right below a Windows drive counts: a
+    user may make one there. Call it only once *path* is known to be local.
     """
     parts = Path(local_form(str(path))).parts
     if not parts:
         return False
     current = Path(parts[0])
+    last = len(parts) - 1
     for depth, part in enumerate(parts[1:], 1):
         current = current / part
-        if depth > 1 and is_link(current):
+        if depth == 1 and depth < last and part.lower() in _ROOT_ALIASES:
+            continue
+        if is_link(current):
             return True
     return False
 
@@ -433,6 +461,9 @@ def _check_glb(model: Path) -> Dict[str, Any]:
             at += 8 + struct.unpack("<I", head[:4])[0]
             if at > length:
                 raise cut_short
+        # Fewer than 8 bytes left inside that length are a chunk header cut short.
+        if at != length:
+            raise cut_short
     try:
         document = json.loads(chunk.decode("utf-8"), object_pairs_hook=_single_keys)
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
@@ -586,22 +617,46 @@ def _check_fbx(model: Path) -> None:
 
 
 def _obj_libraries(model: Path) -> List[str]:
-    """The text after each ``mtllib`` of an OBJ, read in pieces."""
-    found: List[str] = []
+    """The text after each ``mtllib`` of an OBJ, read in pieces; lines ending in a backslash are read
+    every way a reader may read them (see :func:`_carried_libraries`)."""
+    found: Dict[str, None] = {}
     carry = b""
+    statements = 0
+
+    def add(text: str, statement: bool) -> None:
+        # Each mtllib line counts; the readings of lines carried on count once each.
+        nonlocal statements
+        statements += statement
+        found[text.strip()] = None
+        if statements > _MAX_OBJ_LIBRARIES or len(found) > _MAX_OBJ_LIBRARIES:
+            raise ModelFileError(
+                "model_unreadable", f"{model.name} names more than {_MAX_OBJ_LIBRARIES} material libraries"
+            )
+
     with model.open("rb") as stream:
         while True:
             chunk = stream.read(_CHUNK)
             data = carry + chunk
             cut = max(data.rfind(b"\n"), data.rfind(b"\r")) + 1 if chunk else len(data)
             lines, carry = data[:cut], data[cut:]
-            for match in _OBJ_LIBRARY.finditer(lines):
-                found.append(match.group(1).decode("utf-8", "replace").strip())
-                if len(found) > _MAX_OBJ_LIBRARIES:
-                    raise ModelFileError(
-                        "model_unreadable", f"{model.name} names more than {_MAX_OBJ_LIBRARIES} material libraries"
-                    )
-            if len(carry) > _MAX_OBJ_LINE:
+            texts, held = _carried_libraries(lines, model.name, whole=not chunk)
+            if chunk and _ends_parting(lines):
+                # The next piece may go on with an mtllib these last lines part.
+                start = _open_run_start(lines)
+                if start is None:
+                    raise _too_far(model.name)
+                held = start if held is None else min(held, start)
+            # Lines kept for the next piece are read with it.
+            for match in _OBJ_LIBRARY.finditer(lines, 0, len(lines) if held is None else held):
+                add(match.group(1).decode("utf-8", "replace"), True)
+            for text in texts:
+                add(text, False)
+            if held is not None:
+                # An mtllib carried on past this piece is read again with the next one, whole.
+                carry = data[held:]
+                if len(carry) > _MAX_OBJ_LINE:
+                    raise _too_far(model.name)
+            elif len(carry) > _MAX_OBJ_LINE:
                 rest = carry.lstrip(b" \t")
                 if len(rest) <= _MAX_OBJ_LINE:
                     # Spaces before a statement say nothing: what follows them may still be mtllib.
@@ -612,7 +667,156 @@ def _obj_libraries(model: Path) -> List[str]:
                     # The rest of this line cannot start an mtllib line.
                     carry = b"-"
             if not chunk:
-                return found
+                return list(found)
+
+
+def _too_far(where: str) -> ModelFileError:
+    return ModelFileError(
+        "model_unreadable", f"{where} carries an mtllib statement on further than this connector checks"
+    )
+
+
+def _line_end(data: bytes, at: int) -> int:
+    """Where the line just before *at* (the start of the next line) stops, without its line end."""
+    end = at - 1
+    return end - 1 if data[end] == 0x0A and end > 0 and data[end - 1] == 0x0D else end
+
+
+def _ends_parting(lines: bytes) -> bool:
+    """Whether the last line of *lines* (which ends at a line end) is, before the backslash it ends in,
+    only spaces and letters of ``mtllib``: a reader that joins lines may read an mtllib through it."""
+    if not lines:
+        return False
+    end = _line_end(lines, len(lines))
+    while end > 0 and lines[end - 1] in b" \t":
+        end -= 1
+    if not (end > 0 and lines[end - 1] == 0x5C):
+        return False
+    end -= 1
+    letters = end
+    while letters > 0 and end - letters < 7 and lines[letters - 1] in b"mtlibMTLIB":
+        letters -= 1
+    before = letters
+    while before > 0 and lines[before - 1] in b" \t":
+        before -= 1
+    return lines[letters:end].lower() in b"mtllib" and (before == 0 or lines[before - 1] in b"\r\n")
+
+
+def _open_run_start(lines: bytes) -> Optional[int]:
+    """Where the lines that end *lines* in a backslash start; None when they are more than
+    :data:`_MAX_CARRIED_LINES` lines or :data:`_MAX_OBJ_LINE` bytes."""
+    at, lowest = len(lines), max(0, len(lines) - _MAX_OBJ_LINE)
+    for _ in range(_MAX_CARRIED_LINES + 1):
+        if at == 0:
+            return 0
+        end = _line_end(lines, at)
+        if not _ends_carried(lines, end):
+            return at
+        start = max(lines.rfind(b"\n", lowest, end), lines.rfind(b"\r", lowest, end)) + 1
+        if not start and lowest:
+            return None
+        at = start
+    return None
+
+
+def _ends_carried(data: bytes, end: int) -> bool:
+    """Whether the line of *data* that ends at *end* (its line end, or the end of the text) ends in a backslash."""
+    while end > 0 and data[end - 1] in b" \t":
+        end -= 1
+    return end > 0 and data[end - 1] == 0x5C
+
+
+def _carried_libraries(lines: bytes, where: str, whole: bool) -> Tuple[List[str], Optional[int]]:
+    """(the text after each ``mtllib`` that lines a backslash carries on may give, where the first one
+    that carries on past *lines* starts, or None).
+
+    *lines* ends at a line end unless it is the *whole* rest of the file. A
+    reader may start a statement at any line, so the lines from the one where
+    ``mtllib`` starts (its letters may be parted by such line ends) are read
+    every way :func:`_statements` gives; lines before it add only spaces, or
+    make it no mtllib statement. A reader that takes each line as it is reads
+    what :data:`_OBJ_LIBRARY` finds. One carried on over more than
+    :data:`_MAX_CARRIED_LINES` lines or :data:`_MAX_OBJ_LINE` bytes is refused.
+    """
+    texts: List[str] = []
+    if not _CARRIED_END.search(lines):
+        return texts, None
+    too_far = _too_far(where)
+    done = set()
+    for found in _OBJ_LIBRARY_PARTED.finditer(lines):
+        lowest = max(0, found.start() - _MAX_OBJ_LINE)
+        start = max(lines.rfind(b"\n", lowest, found.start()), lines.rfind(b"\r", lowest, found.start())) + 1
+        if start in done:
+            continue
+        # Its lines, up to the first that does not end in a backslash.
+        stop, count = found.end(), 1
+        while True:
+            highest = min(len(lines), start + _MAX_OBJ_LINE + 2)
+            ends = [
+                index for index in (lines.find(b"\n", stop, highest), lines.find(b"\r", stop, highest)) if index >= 0
+            ]
+            if not ends:
+                if highest < len(lines):
+                    raise too_far
+                stop = len(lines)
+                break
+            stop = min(ends)
+            if not _ends_carried(lines, stop):
+                break
+            stop += 2 if lines[stop : stop + 2] == b"\r\n" else 1
+            count += 1
+            if count > _MAX_CARRIED_LINES:
+                raise too_far
+            if stop == len(lines) and not whole:
+                return texts, start
+        if (not start and lowest) or stop - start > _MAX_OBJ_LINE:
+            raise too_far
+        done.add(start)
+        if len(done) > _MAX_OBJ_LIBRARIES:
+            raise ModelFileError("model_unreadable", f"{where} has more mtllib statements than this connector checks")
+        for statement in _statements(lines[start:stop].decode("utf-8", "replace"), where):
+            match = _OBJ_STATEMENT.match(statement)
+            if match is not None:
+                texts.append(match.group(1))
+    return texts, None
+
+
+def _statements(text: str, where: str) -> Iterator[str]:
+    """Each statement a reader may take from *text*.
+
+    Readers differ on a line that ends in a backslash: one carries the
+    statement on to the next line, with a space or with nothing between,
+    another takes each line as it is, and one may carry some statements on but
+    not others (a comment). So each line is a statement as it is, and where
+    lines end in a backslash, each of them joined to the lines it carries on
+    into, both ways, is one too. Lines carried on over more than
+    :data:`_MAX_CARRIED_LINES` lines or :data:`_MAX_OBJ_LINE` characters are
+    refused.
+    """
+    run: List[str] = []
+    size = 0
+    for line in _MTL_LINE_END.split(text):
+        yield line
+        bare = line.rstrip(" \t")
+        carried = bare.endswith("\\")
+        run.append(bare[:-1] if carried else line)
+        size += len(line)
+        if carried:
+            if len(run) > _MAX_CARRIED_LINES or size > _MAX_OBJ_LINE:
+                raise ModelFileError(
+                    "model_unreadable", f"{where} carries a statement on over more lines than this connector checks"
+                )
+            continue
+        yield from _joined(run)
+        run, size = [], 0
+    yield from _joined(run)
+
+
+def _joined(run: List[str]) -> Iterator[str]:
+    """Each line of *run* joined to those after it, with a space and with nothing between."""
+    for start in range(len(run) - 1):
+        for joint in (" ", ""):
+            yield joint.join(run[start:])
 
 
 def _names(text: str, where: str) -> List[str]:
@@ -644,9 +848,9 @@ def _check_obj(model: Path) -> None:
 def _check_mtl(model: Path, library: Path) -> None:
     if library.stat().st_size > _MAX_MTL_BYTES:
         raise ModelFileError("model_unreadable", f"{library.name}, which {model.name} reads, is too large to check")
-    text = _CONTINUED.sub(" ", library.read_bytes().decode("utf-8", "replace"))
+    text = library.read_bytes().decode("utf-8", "replace")
     checked = set()
-    for line in _MTL_LINE_END.split(text):
+    for line in _statements(text, library.name):
         parts = line.split(None, 1)
         if len(parts) != 2:
             continue

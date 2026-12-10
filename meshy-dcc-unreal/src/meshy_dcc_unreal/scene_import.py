@@ -28,6 +28,7 @@ Unreal never changes the project's frame rate or other settings on import.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
@@ -76,6 +77,7 @@ MATERIAL_ROLES = ("base_color", "normal", "metallic", "roughness", "metallic_rou
 _MAX_NAME = 64
 _MAX_LABEL = 120
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_CONTROL_RUN = re.compile(r"[\x00-\x1f\x7f]+")
 # Characters a Content Browser path or asset name cannot hold, and anything else that is not a word character.
 _NOT_CONTENT = re.compile(r"[^\w]+", re.UNICODE)
 _CONTENT_PATH = re.compile(r"/Game(?:/\w+)+", re.UNICODE)
@@ -98,6 +100,11 @@ class SceneImportError(Exception):
 def printable(value: Any) -> str:
     """Text without control characters, trimmed."""
     return _CONTROL.sub("", str(value or "")).strip()
+
+
+def readable(text: str) -> str:
+    """A message with each run of control characters as one space: a file name it quotes may hold any."""
+    return _CONTROL_RUN.sub(" ", text).strip()
 
 
 def content_name(text: str, fallback: str = "Model") -> str:
@@ -130,8 +137,14 @@ def _warning(code: str, message: str) -> ImportWarning:
     return ImportWarning(code=code, message=message)
 
 
+def readable_warnings(warnings: Sequence[ImportWarning]) -> List[ImportWarning]:
+    """*warnings* without control characters (see :func:`readable`)."""
+    return [dataclasses.replace(warning, message=readable(warning.message)) for warning in warnings]
+
+
 def failed(message: str, code: str, warnings: Optional[List[ImportWarning]] = None, **context: Any) -> Dict[str, Any]:
-    result = ImportToSceneResult(success=False, warnings=list(warnings or []), error_message=message)
+    message = readable(message)
+    result = ImportToSceneResult(success=False, warnings=readable_warnings(warnings or []), error_message=message)
     return skill_error(message, code, **context, **result.to_dict())
 
 
@@ -211,6 +224,9 @@ def _glb_json(stream: Any) -> bytes:
         at += 8 + struct.unpack("<I", head[:4])[0]
         if at > length:
             raise ValueError("is cut short")
+    # Fewer than 8 bytes left inside that length are a chunk header cut short.
+    if at != length:
+        raise ValueError("is cut short")
     return text
 
 
@@ -623,7 +639,9 @@ def import_to_scene(arguments: Dict[str, Any], editor: Optional[UnrealEditor] = 
     warnings = unapplied(arguments, material_mode, placement)
 
     descriptor_extra = desc.extra if isinstance(desc.extra, dict) else {}
-    label = printable(descriptor_extra.get("display_name")) or printable(desc.asset_id) or model.stem
+    label = (
+        printable(descriptor_extra.get("display_name")) or printable(desc.asset_id) or printable(model.stem) or "Model"
+    )
     copy_stem = file_name(model.stem, "model")[:_MAX_NAME] or "model"
     copy_name = f"{copy_stem}{model.suffix.lower()}"
     # The .fbm folder keeps its name: the FBX's relative texture paths run through it.
@@ -757,7 +775,7 @@ def _import(
     outcome = ImportToSceneResult(
         success=True,
         imported_nodes=nodes,
-        warnings=warnings,
+        warnings=readable_warnings(warnings),
         extra={
             "asset_id": desc.asset_id,
             "format": model_format,

@@ -9,9 +9,10 @@ textures. None of these names is trusted:
   opening such a path already authenticates to the remote host;
 - a path a model writes must be relative, without ``..``, a drive or a URL;
 - a file in the model's folder must stay inside that folder once links are
-  followed, and a listed texture elsewhere must not go through a link or
-  junction at any level below its top folder; where a file and the folder
-  lead are compared once both are resolved;
+  followed, and a listed texture elsewhere must not be a link or junction,
+  nor go through one on its way (only the folders macOS keeps as links right
+  below the root, such as ``/tmp``, do not count); where a file and the
+  folder lead are compared once both are resolved;
 - a texture is an image file; no link in the ``.fbm`` folder, or the folder
   itself when it is one, is followed;
 - an FBX that gives a path on another host (a network share, a device path or
@@ -29,6 +30,7 @@ import posixpath
 import re
 import stat
 import struct
+import sys
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
@@ -76,6 +78,8 @@ _AUTOMOUNTED = re.compile(r"^/+(?:net|network)(?:/|$)", re.IGNORECASE)
 # How Windows writes where a link or junction leads on a local drive: \\?\C:\... or \??\C:\....
 _LOCAL_TARGET = re.compile(r"^(?:[\\/]{2}\?|[\\/]\?\?)[\\/](?P<drive>[A-Za-z]:[\\/].*)$", re.DOTALL)
 _CONTROL_TEXT = re.compile(r"[\x00-\x1f\x7f]+")
+# The folders right below the root that macOS keeps as links into /private.
+_ROOT_ALIASES = frozenset(("tmp", "var", "etc")) if sys.platform == "darwin" else frozenset()
 # The FBX is read in pieces, never memory mapped: a file cut short meanwhile
 # makes a mapping crash the process instead of raising.
 _CHUNK = 8 * 1024 * 1024
@@ -99,8 +103,12 @@ _FBX_ASCII_AFTER = re.compile(
     rb'|XRefUrl"\s*,\s*"[^"]*"\s*,\s*"([^"]*)"'
     rb'|charptr"\s*,\s*"[^"]*"\s*,\s*"([^"]*)"'
 )
-# A key whose path (or the start of it) is all that is read: the rest lies past what is read.
-_FBX_ASCII_KEY_ONLY = re.compile(rb'(?:RelativeFilename|FileName|Filename)\s*:\s*(?:"[^"]*)?')
+# What is read of a key whose path lies past what is read: the key and any of what comes before
+# the path in _FBX_ASCII_AFTER, the start of the path included, and nothing else.
+_FBX_ASCII_KEY_ONLY = re.compile(
+    rb'(?:RelativeFilename|FileName|Filename)\s*(?::\s*(?:"[^"]*)?)?'
+    rb'|(?:XRefUrl|charptr)"\s*(?:,\s*(?:"[^"]*(?:"\s*(?:,\s*(?:"[^"]*)?)?)?)?)?'
+)
 # What comes right before a key that is part of a longer name, such as Original|FileName.
 _FBX_LONGER_NAME = re.compile(rb"[\w|]\Z")
 _LINE_END = re.compile(rb"(\r\n|\r|\n)")
@@ -250,19 +258,23 @@ def _within(path: Path, folder: Path) -> bool:
 
 
 def through_link(path: Path) -> bool:
-    """Whether *path* goes through a link or junction at any level below its top folder; follows nothing.
+    """Whether *path* is a link or junction, or goes through one on its way; follows nothing.
 
-    The folders right below the root are the system's own (on macOS ``/tmp``
-    and ``/var`` lead into ``/private``), so they may be links. Call it only
-    once *path* is known to be local.
+    The one exception: on macOS ``/tmp``, ``/var`` and ``/etc`` lead into
+    ``/private``, the system's own links, so they do not count on the way (as
+    the file itself they do). A junction right below a Windows drive counts: a
+    user may make one there. Call it only once *path* is known to be local.
     """
     parts = Path(local_form(str(path))).parts
     if not parts:
         return False
     current = Path(parts[0])
+    last = len(parts) - 1
     for depth, part in enumerate(parts[1:], 1):
         current = current / part
-        if depth > 1 and is_link(current):
+        if depth == 1 and depth < last and part.lower() in _ROOT_ALIASES:
+            continue
+        if is_link(current):
             return True
     return False
 
