@@ -24,6 +24,16 @@ from meshy_dcc_substance3d_painter import scene_import
 SKILL = Path(__file__).parent.parent / "src" / "meshy_dcc_substance3d_painter" / "skills" / "painter-project"
 
 
+def _symlink(link: Path, target, directory: bool = False) -> None:
+    """Make a symbolic link; skip where this account may not (Windows without the privilege)."""
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+    except OSError as exc:
+        if os.name == "nt":
+            pytest.skip(f"symbolic links are unavailable: {exc}")
+        raise
+
+
 def _load_script():
     spec = importlib.util.spec_from_file_location("create_project", SKILL / "scripts" / "create_project.py")
     assert spec and spec.loader
@@ -363,6 +373,8 @@ def test_a_mesh_still_loading_at_the_deadline_is_a_failure_and_the_project_is_le
     assert result["success"] is False
     assert result["error"] == "import_failed"
     assert "still loading golem.glb" in result["message"]
+    # The project Painter is still loading blocks the next import: the message says how to clear it.
+    assert "close it in Painter" in result["message"] and "restart Painter" in result["message"]
     assert result["context"]["imported_nodes"] == []
     assert painter.open is True
     assert painter.closed == 0
@@ -533,7 +545,7 @@ def test_only_local_image_files_are_read(monkeypatch, profile, downloads, tmp_pa
     outside = tmp_path / "private.png"
     outside.write_bytes(b"private")
     link = downloads / "linked.png"
-    link.symlink_to(outside)
+    _symlink(link, outside)
     text = downloads / "notes.txt"
     text.write_text("x")
     textures = {
@@ -769,7 +781,7 @@ def test_a_glb_reference_through_a_link_out_of_its_folder_is_refused(monkeypatch
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "data.bin").write_bytes(b"bin")
-    (downloads / "sub").symlink_to(outside, target_is_directory=True)
+    _symlink(downloads / "sub", outside, directory=True)
     model = _glb(downloads / "golem.glb", {"asset": {"version": "2.0"}, "buffers": [{"uri": "sub/data.bin"}]})
 
     result = _load_script().main(**_request(model))
@@ -851,7 +863,7 @@ def test_an_obj_material_library_linked_out_of_its_folder_is_refused(monkeypatch
     painter = Painter(monkeypatch)
     outside = tmp_path / "elsewhere.mtl"
     outside.write_text("newmtl Stone\n", encoding="utf-8")
-    (downloads / "golem.mtl").symlink_to(outside)
+    _symlink(downloads / "golem.mtl", outside)
     model = downloads / "golem.obj"
     model.write_text("mtllib golem.mtl\nv 0 0 0\n", encoding="utf-8")
 
@@ -895,7 +907,7 @@ def test_a_directory_link_out_of_the_model_folder_does_not_bring_a_texture_in(
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "private.png").write_bytes(b"private")
-    (downloads / "sub").symlink_to(outside, target_is_directory=True)
+    _symlink(downloads / "sub", outside, directory=True)
     image = downloads / "golem.png"
     image.write_bytes(b"golem")
     model = _glb(downloads / "golem.glb")
@@ -914,7 +926,7 @@ def test_a_texture_link_inside_the_model_folder_is_read_from_its_target(monkeypa
     (downloads / "maps").mkdir()
     image = downloads / "maps" / "golem.png"
     image.write_bytes(b"golem")
-    (downloads / "alias.png").symlink_to(image)
+    _symlink(downloads / "alias.png", image)
     model = _glb(downloads / "golem.glb")
 
     result = _load_script().main(**_request(model, textures={"base_color": str(downloads / "alias.png")}))
@@ -944,7 +956,7 @@ def test_a_template_must_be_a_painter_template_file_and_not_a_link(monkeypatch, 
     other = tmp_path / "pbr.txt"
     other.write_bytes(b"spt")
     link = tmp_path / "linked.spt"
-    link.symlink_to(template)
+    _symlink(link, template)
 
     for refused in (other, link):
         result = _load_script().main(**_request(model, template_path=str(refused)))
@@ -1230,7 +1242,7 @@ def test_an_ascii_fbx_path_on_the_line_after_its_key_is_checked(monkeypatch, pro
 @pytest.mark.parametrize("written", ["textures/a.png", "textures\\a.png", "{folder}/textures/a.png"])
 def test_an_fbx_path_through_a_link_to_a_share_is_refused(monkeypatch, profile, downloads, written):
     painter = Painter(monkeypatch)
-    (downloads / "textures").symlink_to("//server/share")
+    _symlink(downloads / "textures", "//server/share")
     model = _binary_fbx(downloads / "golem.fbx", written.format(folder=downloads))
 
     result = _load_script().main(**_request(model))
@@ -1241,7 +1253,7 @@ def test_an_fbx_path_through_a_link_to_a_share_is_refused(monkeypatch, profile, 
 
 def test_an_mtl_image_through_a_link_to_a_share_is_refused(monkeypatch, profile, downloads):
     painter = Painter(monkeypatch)
-    (downloads / "textures").symlink_to("//server/share")
+    _symlink(downloads / "textures", "//server/share")
     model = downloads / "golem.obj"
     model.write_text("mtllib golem.mtl\nv 0 0 0\n", encoding="utf-8")
     (downloads / "golem.mtl").write_text("newmtl Stone\nmap_Kd textures/a.png\n", encoding="utf-8")
@@ -1255,10 +1267,466 @@ def test_an_mtl_image_through_a_link_to_a_share_is_refused(monkeypatch, profile,
 def test_an_fbm_folder_linked_to_a_share_is_refused(monkeypatch, profile, downloads):
     painter = Painter(monkeypatch)
     # Painter writes the media an FBX embeds into <name>.fbm beside it.
-    (downloads / "golem.fbm").symlink_to("//server/share")
+    _symlink(downloads / "golem.fbm", "//server/share")
     model = _binary_fbx(downloads / "golem.fbx")
 
     result = _load_script().main(**_request(model))
 
     assert result["error"] == "external_reference"
     assert painter.created == []
+
+
+# ── qa follow-ups ─────────────────────────────────────────────────────────────
+
+
+def _glb_bytes(document, binary: bytes = b"", length=None) -> bytes:
+    """A GLB with a JSON chunk (*document*, or raw JSON text) and, given *binary*, a BIN chunk."""
+    data = (document if isinstance(document, str) else json.dumps(document)).encode()
+    data += b" " * (-len(data) % 4)
+    body = struct.pack("<II", len(data), 0x4E4F534A) + data
+    if binary:
+        body += struct.pack("<II", len(binary), 0x004E4942) + binary
+    return struct.pack("<4sII", b"glTF", 2, 12 + len(body) if length is None else length) + body
+
+
+def _cut(content: bytes, size: int, header: bool = False) -> bytes:
+    """*content* cut to *size* bytes; with *header*, the GLB header gives the new size too."""
+    content = content[:size]
+    return content[:8] + struct.pack("<I", size) + content[12:] if header else content
+
+
+def _record_readlink(monkeypatch):
+    """os.readlink, recorded; a path under /net is never read (that would ask the network)."""
+    seen = []
+    real = os.readlink
+
+    def readlink(path, *args, **kwargs):
+        seen.append(str(path))
+        if str(path).replace("\\", "/").lower().startswith(("/net", "/network")):
+            raise OSError(22, "not read in a test")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "readlink", readlink)
+    return seen
+
+
+_DOCUMENT = {"asset": {"version": "2.0"}, "buffers": [{"byteLength": 64}]}
+_WHOLE = _glb_bytes(_DOCUMENT, b"\0" * 64)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        # The binary chunk cut short; the header still gives the whole length.
+        _cut(_WHOLE, len(_WHOLE) - 40),
+        # The header gives a length that does not even hold the JSON chunk.
+        _glb_bytes(_DOCUMENT, b"\0" * 64, length=24),
+        # The header was rewritten to the cut size, but the binary chunk still runs past it.
+        _cut(_WHOLE, len(_WHOLE) - 40, header=True),
+    ],
+    ids=["binary-cut", "short-header", "chunk-past-end"],
+)
+def test_a_glb_cut_short_is_refused_before_painter_opens_it(monkeypatch, profile, downloads, content):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.glb"
+    model.write_bytes(content)
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "model_unreadable", result
+    assert painter.created == []
+
+
+def test_a_whole_glb_with_a_binary_chunk_is_imported(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.glb"
+    model.write_bytes(_WHOLE)
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is True, result
+    assert len(painter.created) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"asset":{"version":"2.0"},"images":[{"uri":"//server/share/a.png"}],"images":[]}',
+        '{"asset":{"version":"2.0"},"images":[{"uri":"//server/share/a.png","uri":"a.png"}]}',
+        '{"asset":{"version":"2.0"},"buffers":[{"uri":"../hidden.bin"}],"buffers":[]}',
+    ],
+)
+def test_a_glb_giving_a_key_twice_is_refused(monkeypatch, profile, downloads, text):
+    # Readers differ on which of the two counts; Python's json keeps the last.
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.glb"
+    model.write_bytes(_glb_bytes(text))
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "model_unreadable", result
+    assert painter.created == []
+
+
+def test_a_listed_texture_below_a_linked_folder_elsewhere_is_left_out(monkeypatch, profile, downloads, tmp_path):
+    painter = Painter(monkeypatch)
+    hidden = tmp_path / "hidden"
+    hidden.mkdir()
+    (hidden / "hidden.png").write_bytes(b"hidden")
+    maps = tmp_path / "maps"
+    maps.mkdir()
+    _symlink(maps / "mj", hidden, directory=True)
+    image = downloads / "golem.png"
+    image.write_bytes(b"golem")
+    model = _glb(downloads / "golem.glb")
+    textures = {"base_color": str(image), "normal": str(maps / "mj" / "hidden.png")}
+
+    result = _load_script().main(**_request(model, textures=textures))
+
+    assert result["success"] is True, result
+    assert [item["data"] for item in painter.resources] == [b"golem"]
+    warning = result["context"]["warnings"][0]
+    assert warning["code"] == "missing_textures" and "normal" in warning["message"]
+
+
+def test_a_model_folder_named_through_a_link_keeps_a_linked_texture_out(monkeypatch, profile, downloads, tmp_path):
+    # The same folder under two names, as /tmp and /private/tmp on macOS or \\?\C:\ and C:\ on Windows.
+    painter = Painter(monkeypatch)
+    alias = tmp_path / "alias"
+    _symlink(alias, downloads, directory=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private.png").write_bytes(b"private")
+    _symlink(downloads / "sub", outside, directory=True)
+    (downloads / "golem.png").write_bytes(b"golem")
+    model = _glb(downloads / "golem.glb")
+    textures = {
+        "base_color": str(alias / "golem.png"),
+        "normal": str(downloads / "sub" / "private.png"),
+        "roughness": str(alias / "sub" / "private.png"),
+    }
+
+    for given in (alias / "golem.glb", model):
+        painter.resources.clear()
+        painter.open = False
+        result = _load_script().main(**_request(given, textures=textures))
+        assert result["success"] is True, result
+        assert [item["data"] for item in painter.resources] == [b"golem"], given
+        message = result["context"]["warnings"][0]["message"]
+        assert "normal" in message and "roughness" in message
+
+
+def test_a_model_folder_named_in_another_case_keeps_a_linked_texture_out(monkeypatch, profile, downloads, tmp_path):
+    painter = Painter(monkeypatch)
+    upper = downloads.parent / downloads.name.upper()
+    if not upper.is_dir():
+        pytest.skip("this file system tells upper and lower case apart")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private.png").write_bytes(b"private")
+    _symlink(downloads / "sub", outside, directory=True)
+    _glb(downloads / "golem.glb")
+
+    result = _load_script().main(
+        **_request(upper / "golem.glb", textures={"normal": str(downloads / "sub" / "private.png")})
+    )
+
+    assert result["success"] is True, result
+    assert painter.resources == []
+
+
+def test_a_template_below_a_linked_folder_is_refused(monkeypatch, profile, downloads, tmp_path):
+    painter = Painter(monkeypatch)
+    hidden = tmp_path / "hidden"
+    hidden.mkdir()
+    (hidden / "pbr.spt").write_bytes(b"spt")
+    _symlink(tmp_path / "mj", hidden, directory=True)
+    model = _glb(downloads / "golem.glb")
+
+    result = _load_script().main(**_request(model, template_path=str(tmp_path / "mj" / "pbr.spt")))
+
+    assert result["error"] == "invalid_arguments"
+    assert painter.created == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["\\??\\UNC\\server\\share\\a.png", "/??/UNC/server/share/a.png", "\\??\\GLOBALROOT\\Device\\Mup\\server\\a.png"],
+)
+def test_an_nt_path_is_refused_before_anything_reads_it(monkeypatch, profile, downloads, name):
+    painter = Painter(monkeypatch)
+    seen = _record_readlink(monkeypatch)
+    model = _binary_fbx(downloads / "golem.fbx", name)
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
+    assert not any("server" in path for path in seen)
+
+
+_NOT_ON_WINDOWS = pytest.mark.skipif(os.name == "nt", reason="the automounted /net is a macOS and Linux folder")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "\\??\\UNC\\server\\share\\a.png",
+        "\\??\\C:\\textures\\a.png",
+        "/??/UNC/server/share/a.png",
+        pytest.param("/net/server/share/a.png", marks=_NOT_ON_WINDOWS),
+        pytest.param("/Network/Servers/server/a.png", marks=_NOT_ON_WINDOWS),
+        pytest.param("/NET/server/a.png", marks=_NOT_ON_WINDOWS),
+        pytest.param("/./net/server/a.png", marks=_NOT_ON_WINDOWS),
+        pytest.param("/Users/../net/server/a.png", marks=_NOT_ON_WINDOWS),
+        pytest.param("//net/server/a.png", marks=_NOT_ON_WINDOWS),
+    ],
+)
+def test_nt_and_automounted_paths_are_network_paths(path):
+    from meshy_dcc_substance3d_painter import _model_files
+
+    assert _model_files.network_path(path)
+
+
+@pytest.mark.parametrize("path", ["\\\\?\\C:\\models\\a.png", "/Users/me/net/a.png", "/network-drive/a.png", "/netx"])
+def test_local_paths_that_look_alike_are_not_network_paths(path):
+    from meshy_dcc_substance3d_painter import _model_files
+
+    assert not _model_files.network_path(path)
+
+
+@_NOT_ON_WINDOWS
+@pytest.mark.parametrize(
+    ("target", "written"), [("/net/server/share", "textures/a.png"), ("/", "textures/net/server/a.png")]
+)
+def test_a_link_into_an_automounted_folder_is_never_followed(monkeypatch, profile, downloads, target, written):
+    painter = Painter(monkeypatch)
+    _symlink(downloads / "textures", target, directory=True)
+    seen = _record_readlink(monkeypatch)
+    model = _binary_fbx(downloads / "golem.fbx", written)
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
+    assert not any(path.lower().startswith("/net") for path in seen)
+
+
+def test_an_mtl_map_continued_on_the_next_line_is_checked(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.obj"
+    model.write_text("mtllib golem.mtl\nv 0 0 0\n", encoding="utf-8")
+    (downloads / "golem.mtl").write_text("newmtl Stone\nmap_Kd \\\n\\\\server\\share\\a.png\n", encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
+
+
+def test_an_mtllib_after_a_long_run_of_spaces_across_pieces_is_checked(monkeypatch, profile, downloads):
+    from meshy_dcc_substance3d_painter import _model_files
+
+    painter = Painter(monkeypatch)
+    monkeypatch.setattr(_model_files, "_CHUNK", 64 * 1024, raising=False)
+    model = downloads / "golem.obj"
+    model.write_bytes(b"v 0 0 0\n" + b" " * (200 * 1024) + b"mtllib //server/share/golem.mtl\nv 1 1 1\n")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
+
+
+def test_an_mtl_map_name_with_spaces_after_its_options_is_checked(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    _symlink(downloads / "my link", "//server/share", directory=True)
+    model = downloads / "golem.obj"
+    model.write_text("mtllib golem.mtl\nv 0 0 0\n", encoding="utf-8")
+    (downloads / "golem.mtl").write_text("newmtl Stone\nmap_Kd -s 1 1 1 my link/a.png\n", encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
+
+
+def test_a_model_that_cannot_be_read_names_no_local_folder(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = _glb(downloads / "golem.glb")
+    model.chmod(0)
+    try:
+        if os.access(model, os.R_OK):
+            pytest.skip("this account reads the file anyway")
+        result = _load_script().main(**_request(model))
+    finally:
+        model.chmod(0o644)
+
+    assert result["error"] == "model_unreadable"
+    assert "golem.glb" in result["message"]
+    assert str(downloads) not in repr(result)
+    assert painter.created == []
+
+
+def test_a_model_path_with_a_nul_byte_is_not_echoed(monkeypatch, profile, downloads):
+    Painter(monkeypatch)
+
+    result = _load_script().main(**_request(downloads / "golem\x00.glb"))
+
+    assert result["error"] == "file_not_found"
+    assert "\x00" not in result["message"] and "\x00" not in result["context"]["error_message"]
+
+
+def test_a_painter_error_naming_the_model_path_names_only_the_file(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = _glb(downloads / "golem.glb")
+
+    def create(mesh, **_kwargs):
+        raise RuntimeError(f"Could not load {mesh}")
+
+    painter.project.create = create
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "import_failed"
+    assert "golem.glb" in result["message"]
+    assert str(downloads) not in repr(result)
+
+
+def test_a_texture_copy_error_names_no_local_folder(monkeypatch, profile, downloads):
+    Painter(monkeypatch)
+    model = _glb(downloads / "golem.glb")
+    image = downloads / "golem.png"
+    image.write_bytes(b"golem")
+
+    def denied(source, destination, *_args, **_kwargs):
+        raise PermissionError(13, "Permission denied", str(destination))
+
+    monkeypatch.setattr(scene_import.shutil, "copyfile", denied, raising=False)
+
+    result = _load_script().main(**_request(model, textures={"base_color": str(image)}))
+
+    message = result["context"]["warnings"][0]["message"]
+    assert "Permission denied" in message
+    assert "meshy-dcc-painter-textures" not in message and str(downloads) not in message
+
+
+def test_an_ascii_fbx_with_old_mac_line_ends_is_read_line_by_line(monkeypatch, profile, downloads):
+    Painter(monkeypatch)
+    model = downloads / "golem.fbx"
+    head = b"; FBX 7.4.0 project file\r" + b"; padding line\r" * 2000
+    model.write_bytes(head + b'Texture: 1 {\r\tFileName: "C:\\\\work\\\\a.png"\r}\r')
+
+    assert _load_script().main(**_request(model))["success"] is True
+    model.write_bytes(head + b'Texture: 1 {\r\tFileName: "\\\\\\\\server\\\\share\\\\a.png"\r}\r')
+    assert _load_script().main(**_request(model))["error"] == "external_reference"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '; FileName: "https://host/a.png"',
+        '\t; RelativeFilename:\n\t"https://host/a.png"',
+        'Original|FileName: "https://host/a.png"',
+        '\tP: "Original|FileName", "KString", "", "", "https://host/a.png"',
+    ],
+)
+def test_a_url_in_an_fbx_comment_or_original_file_name_is_not_a_texture_path(monkeypatch, profile, downloads, line):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.fbx"
+    model.write_text(f"; FBX 7.4.0 project file\nObjects:  {{\n{line}\n}}\n", encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is True, result
+    assert len(painter.created) == 1
+
+
+def test_a_comment_between_an_fbx_key_and_its_path_does_not_hide_the_path(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.fbx"
+    model.write_text('Texture: 1 {\n  FileName: ; the texture\n  "\\\\server\\share\\a.png"\n}\n', encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '\tP: "Path", "KString", "XRefUrl", "", "\\\\server\\share\\t.png"',
+        '\tP: "Path", "KString", "XRefUrl", "",\n\t\t"\\\\server\\share\\t.png"',
+        '\tP: "RelPath", "charptr", "",\n\t\t"\\\\server\\share\\t.png"',
+    ],
+)
+def test_an_fbx_property_path_on_its_line_or_the_next_is_checked(monkeypatch, profile, downloads, line):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.fbx"
+    model.write_text(f"; FBX 7.4.0 project file\nObjects:  {{\n{line}\n}}\n", encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference"
+    assert painter.created == []
+
+
+def test_an_error_quoting_a_path_in_another_spelling_names_only_the_file():
+    from meshy_dcc_substance3d_painter import _model_files
+
+    error = RuntimeError("Could not load C:\\Users\\me\\dl\\chair.glb from C:/Users/me/dl\x00")
+
+    said = _model_files.reason(error, "\\\\?\\C:\\Users\\me\\dl\\chair.glb", "\\\\?\\C:\\Users\\me\\dl")
+
+    assert said == "Could not load chair.glb from dl"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="how Windows writes where a junction leads")
+@pytest.mark.parametrize(
+    ("target", "network"),
+    [
+        ("\\\\?\\C:\\Windows", False),
+        ("\\??\\C:\\Windows", False),
+        ("\\\\?\\UNC\\server\\share", True),
+        ("\\\\?\\Volume{12345678-0000-0000-0000-000000000000}\\data", True),
+    ],
+)
+def test_a_junction_is_followed_only_to_a_local_drive(monkeypatch, target, network):
+    from meshy_dcc_substance3d_painter import _model_files
+
+    link = "C:\\meshy-test-link"
+    monkeypatch.setattr(
+        _model_files.os, "readlink", lambda path, *a, **k: target if str(path) == link else _no_link(path)
+    )
+
+    assert _model_files.link_reaches_network(link + "\\a.png") is network
+
+
+def _no_link(path):
+    raise OSError(22, "not a link")
+
+
+def test_textures_that_reach_only_some_texture_sets_say_how_many(monkeypatch, profile, downloads):
+    Painter(monkeypatch)
+    layerstack = sys.modules["substance_painter.layerstack"]
+    insert = layerstack.insert_fill
+    calls = []
+
+    def insert_fill(stack):
+        calls.append(stack)
+        if len(calls) > 1:
+            raise RuntimeError("the stack is locked")
+        return insert(stack)
+
+    monkeypatch.setattr(layerstack, "insert_fill", insert_fill)
+    model = _glb(downloads / "golem.glb")
+    image = downloads / "golem.png"
+    image.write_bytes(b"png")
+
+    result = _load_script().main(**_request(model, textures={"base_color": str(image)}))
+
+    assert result["success"] is True, result
+    assert len(result["context"]["extra"]["layers"]) == 1
+    message = result["context"]["warnings"][0]["message"]
+    assert "reached only 1 texture set stack" in message and "the stack is locked" in message

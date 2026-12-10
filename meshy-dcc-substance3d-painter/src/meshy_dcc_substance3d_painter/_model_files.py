@@ -15,14 +15,19 @@ libraries. None of these names is trusted:
   embedded media into;
 - a model that cannot be read whole is refused, as what it names is unknown.
 
-A listed texture is a local image file. One in the model's folder must stay
-inside it once links are followed; one elsewhere must not be a link.
+A listed texture is a local image file. Where it leads, with links followed,
+is compared with where the model's folder leads: one that ends up elsewhere
+must not go through a link or junction on its way, at any level below the top
+folder.
+
+Messages name files, never the folders they are in.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import stat
 import struct
@@ -56,10 +61,18 @@ _RESERVED = re.compile(r"^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$", re.IGNOR
 _NAME_SURROGATE = 0x20000000
 # A URL scheme; a drive letter (C:) is one character and is not one.
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+:")
+# The extended form of a local drive path, \\?\C:\..., in any mix of slashes.
+_EXTENDED_DRIVE = re.compile(r"^[\\/]{2}\?[\\/]([A-Za-z]:[\\/].*)$", re.DOTALL)
+# Folders macOS and Linux mount from the host a path names on its first look.
+_AUTOMOUNTED = re.compile(r"^/+(?:net|network)(?:/|$)", re.IGNORECASE)
+# How Windows writes where a link or junction leads on a local drive: \\?\C:\... or \??\C:\....
+_LOCAL_TARGET = re.compile(r"^(?:[\\/]{2}\?|[\\/]\?\?)[\\/](?P<drive>[A-Za-z]:[\\/].*)$", re.DOTALL)
+_CONTROL_TEXT = re.compile(r"[\x00-\x1f\x7f]+")
 
 _GLB_MAGIC = b"glTF"
 _GLB_JSON = 0x4E4F534A
 _MAX_GLTF_JSON_BYTES = 64 * 1024 * 1024
+_MAX_GLB_CHUNKS = 1000
 # The model files are read in pieces, never memory mapped: a file cut short
 # meanwhile makes a mapping crash the process instead of raising.
 _CHUNK = 8 * 1024 * 1024
@@ -83,7 +96,11 @@ _FBX_ASCII_AFTER = re.compile(
     rb'|XRefUrl"\s*,\s*"[^"]*"\s*,\s*"([^"]*)"'
     rb'|charptr"\s*,\s*"[^"]*"\s*,\s*"([^"]*)"'
 )
-_FBX_ASCII_KEY_ONLY = re.compile(rb"(?:RelativeFilename|FileName|Filename)\s*:\s*")
+# A key whose path (or the start of it) is all that is read: the rest lies past what is read.
+_FBX_ASCII_KEY_ONLY = re.compile(rb'(?:RelativeFilename|FileName|Filename)\s*:\s*(?:"[^"]*)?')
+# What comes right before a key that is part of a longer name, such as Original|FileName.
+_FBX_LONGER_NAME = re.compile(rb"[\w|]\Z")
+_LINE_END = re.compile(rb"(\r\n|\r|\n)")
 _CONTROL = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 # A line ends at LF, CRLF or a lone CR.
 _OBJ_LIBRARY = re.compile(rb"(?:(?<=[\r\n])|\A)[ \t]*mtllib[ \t]+([^\r\n]*)", re.IGNORECASE)
@@ -91,8 +108,14 @@ _OBJ_LIBRARY_START = re.compile(rb"[ \t]*mtllib", re.IGNORECASE)
 _MAX_OBJ_LINE = 64 * 1024
 _MAX_OBJ_LIBRARIES = 1000
 _MAX_MTL_BYTES = 16 * 1024 * 1024
+_MAX_MTL_NAMES = 100_000
+# Words a material statement may have: its options come before the file name.
+_MAX_WORDS = 64
 # The MTL statements that name an image.
 _MTL_MAPS = ("bump", "disp", "decal", "refl", "norm")
+# A backslash at the end of a line continues the statement on the next line.
+_CONTINUED = re.compile(r"\\[ \t]*(?:\r\n|\r|\n)")
+_MTL_LINE_END = re.compile(r"\r\n|\r|\n")
 
 
 class ModelFileError(Exception):
@@ -120,21 +143,38 @@ def _remote_drive(path: str) -> bool:
     match = re.match(r"^([A-Za-z]:)[\\/]", path)
     if os.name != "nt" or match is None:
         return False
-    import ctypes
+    try:
+        import ctypes
 
-    drive_remote = 4
-    return ctypes.windll.kernel32.GetDriveTypeW(match.group(1) + "\\") == drive_remote
+        drive_remote = 4
+        return ctypes.windll.kernel32.GetDriveTypeW(match.group(1) + "\\") == drive_remote
+    except (AttributeError, OSError):
+        return False
+
+
+def local_form(path: str) -> str:
+    """*path* with the extended form of a drive path (``\\\\?\\C:\\x``) read as ``C:\\x``.
+
+    Meshy DCC Core sends that form on Windows. Any other device form is left
+    for :func:`network_path` to refuse.
+    """
+    extended = _EXTENDED_DRIVE.match(path.strip())
+    return extended.group(1) if extended else path
 
 
 def network_path(path: str) -> bool:
-    """UNC (``\\\\server\\share``, ``//server/share``, ``\\\\?\\UNC\\``), device paths
-    (``\\\\.\\``), or a mapped network drive. Mapped drives are recognised on Windows only."""
-    text = path.strip()
-    # The extended form of a local drive path (\\?\C:\...) is still local.
-    extended = re.match(r"^[\\/]{2}\?[\\/]([A-Za-z]:[\\/].*)$", text, re.DOTALL)
-    if extended:
-        text = extended.group(1)
-    if text[:2] in ("\\\\", "//", "\\/", "/\\"):
+    """Whether *path* is on another host or names a device; read from the text alone.
+
+    UNC (``\\\\server\\share``, ``//server/share``, ``\\\\?\\UNC\\``), device paths
+    (``\\\\.\\``), the NT namespace (``\\??\\``, which reaches shares too), on Windows a
+    drive mapped to a network share, and elsewhere a path under the automounted
+    ``/net`` or ``/Network``, in any spelling that comes down to one.
+    """
+    text = local_form(path.strip())
+    slashed = text.replace("\\", "/")
+    if slashed.startswith(("//", "/??/")):
+        return True
+    if os.name != "nt" and _AUTOMOUNTED.match(posixpath.normpath(slashed)):
         return True
     return _remote_drive(text)
 
@@ -146,27 +186,38 @@ def other_host(name: str) -> bool:
 
 
 def link_reaches_network(path: str) -> bool:
-    """Whether a link on the way to *path* points at a network path, read without opening a target.
+    """Whether the way to *path* reaches a network path, read part by part without opening a target.
 
-    ``os.readlink`` reads a link (or a Windows junction) itself; ``is_file()`` and
-    ``realpath()`` would open what it points at.
+    Each part is read with ``os.readlink``, which reads a link (or a Windows
+    junction) itself; ``is_file()`` and ``realpath()`` would open what it points
+    at. A link is followed only once where it points is known to be local, and
+    ``..`` goes up from where the links so far have led, so each place on the
+    way is checked before it is read. A link Windows writes as ``\\\\?\\C:\\...``
+    is followed as ``C:\\...``; any other device path (a volume without a
+    drive letter too) does not count as local.
     """
     pending = list(Path(path).parts)
-    current = Path(pending.pop(0)) if pending else Path(path)
+    if not pending:
+        return False
+    current = Path(pending.pop(0))
     hops = 0
     while pending:
-        current = current / pending.pop(0)
+        part = pending.pop(0)
+        current = current.parent if part == ".." else current / part
+        if network_path(str(current)):
+            return True
         try:
             target = os.readlink(current)
         except (OSError, ValueError):
             continue
         hops += 1
+        local = _LOCAL_TARGET.match(target)
+        target = local.group("drive") if local else target
         if hops > 40 or network_path(target):
             return True
-        target_path = Path(target) if Path(target).is_absolute() else current.parent / target
-        parts = list(target_path.parts)
-        current = Path(parts[0])
-        pending = parts[1:] + pending
+        followed = Path(target) if Path(target).is_absolute() else current.parent / target
+        pending = list(followed.parts) + pending
+        current = Path(pending.pop(0))
     return False
 
 
@@ -189,6 +240,56 @@ def is_link(path: Path) -> bool:
     except (OSError, ValueError):
         return True
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & _NAME_SURROGATE)
+
+
+def through_link(path: Path) -> bool:
+    """Whether *path* goes through a link or junction at any level below its top folder; follows nothing.
+
+    The folders right below the root are the system's own (on macOS ``/tmp``
+    and ``/var`` lead into ``/private``), so they may be links. Call it only
+    once *path* is known to be local.
+    """
+    parts = Path(local_form(str(path))).parts
+    if not parts:
+        return False
+    current = Path(parts[0])
+    for depth, part in enumerate(parts[1:], 1):
+        current = current / part
+        if depth > 1 and is_link(current):
+            return True
+    return False
+
+
+def resolved(path: Path) -> Optional[Path]:
+    """Where *path* leads once links are followed, in its local form; None for a network path, one a
+    link leads to the network, or one that cannot be resolved. Nothing is opened before then."""
+    if remote(path):
+        return None
+    try:
+        real = Path(local_form(os.path.realpath(path)))
+    except (OSError, ValueError):
+        return None
+    return None if network_path(str(real)) else real
+
+
+def reason(exc: BaseException, *paths: Any) -> str:
+    """What *exc* says, without a local folder: the system's message for an ``OSError`` without the file
+    names it carries, any other error's text with each of *paths* cut to its last name; no control characters."""
+    if isinstance(exc, OSError) and exc.strerror:
+        text = exc.strerror
+    else:
+        text = str(exc)
+        forms: Dict[str, str] = {}
+        for item in paths:
+            # Windows tools may write a path with either slash, and \\?\C:\x as C:\x.
+            for spelling in dict.fromkeys((str(item), local_form(str(item)))):
+                name = re.split(r"[\\/]", spelling.rstrip("\\/"))[-1] or "..."
+                for form in (spelling, spelling.replace("\\", "/")):
+                    if len(form) > 1:
+                        forms[form] = name
+        for form in sorted(forms, key=len, reverse=True):
+            text = text.replace(form, forms[form])
+    return _CONTROL_TEXT.sub(" ", text).strip() or type(exc).__name__
 
 
 def reference(text: str) -> Optional[PurePosixPath]:
@@ -227,28 +328,29 @@ def _within(path: Path, folder: Path) -> bool:
 def texture_file(value: Any, folder: Path) -> Optional[Path]:
     """The image file a listed texture leads to, or None when it is not read.
 
-    *value* is an absolute path to a local image file. One in *folder* (the
-    model's) must still be inside it once links are followed; one elsewhere
-    must not be a link. Nothing is opened before the path is known to be local.
+    *value* is an absolute path to a local image file. Both it and *folder*
+    (the model's) are resolved before they are compared, so two names for one
+    folder (``/tmp`` and ``/private/tmp``, ``\\\\?\\C:\\`` and ``C:\\``) do not
+    matter. One that leads inside the folder is read; one that leads elsewhere
+    must not go through a link or junction (:func:`through_link`): a link in
+    the model's folder that leads out of it is one. Nothing is opened before
+    the path is known to be local.
     """
     if not isinstance(value, str) or not value or "\x00" in value:
         return None
-    given = Path(value)
-    if not given.is_absolute() or given.suffix.lower() not in TEXTURE_SUFFIXES or remote(given):
+    given = Path(local_form(value))
+    if not given.is_absolute() or given.suffix.lower() not in TEXTURE_SUFFIXES:
         return None
-    lexical = Path(os.path.normpath(given))
-    inside = _within(lexical, Path(os.path.normpath(folder)))
-    if not inside and is_link(lexical):
+    real = resolved(given)
+    if real is None or real.suffix.lower() not in TEXTURE_SUFFIXES:
+        return None
+    home = resolved(folder)
+    if (home is None or not _within(real, home)) and through_link(given):
         return None
     try:
-        real = Path(os.path.realpath(given))
-    except (OSError, ValueError):
+        return real if real.is_file() else None
+    except OSError:
         return None
-    if network_path(str(real)) or real.suffix.lower() not in TEXTURE_SUFFIXES:
-        return None
-    if inside and not _within(real, Path(os.path.realpath(folder))):
-        return None
-    return real if real.is_file() else None
 
 
 # ── what a model names ────────────────────────────────────────────────────────
@@ -269,7 +371,7 @@ def check_model(model: Path) -> Optional[Dict[str, Any]]:
         elif suffix == ".obj":
             _check_obj(model)
     except OSError as exc:
-        raise ModelFileError("model_unreadable", f"{model.name} could not be read: {exc}") from None
+        raise ModelFileError("model_unreadable", f"{model.name} could not be read ({reason(exc)})") from None
     return None
 
 
@@ -286,29 +388,53 @@ def _beside(model: Path, written: str, what: str) -> Path:
         raise ModelFileError(
             "external_reference", f"{model.name} refers to {what} {written[:200]!r} on a network share"
         )
-    real = Path(os.path.realpath(path))
-    if network_path(str(real)) or not _within(real, Path(os.path.realpath(model.parent))):
+    real, home = resolved(path), resolved(model.parent)
+    if real is None or home is None or not _within(real, home):
         raise ModelFileError(
             "external_reference", f"{model.name} refers to {what} {written[:200]!r}, which leads outside its folder"
         )
     return real
 
 
+def _single_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    """A JSON object, refused when it gives a key twice: readers differ on which one counts."""
+    document: Dict[str, Any] = {}
+    for key, value in pairs:
+        if key in document:
+            raise ValueError(f"the key {key[:100]!r} is given twice")
+        document[key] = value
+    return document
+
+
 def _check_glb(model: Path) -> Dict[str, Any]:
+    cut_short = ModelFileError("model_unreadable", f"{model.name} is cut short")
     with model.open("rb") as stream:
         header = stream.read(20)
         if len(header) < 20:
             raise ModelFileError("model_unreadable", f"{model.name} is not a GLB file")
-        magic, version, _length, size, kind = struct.unpack("<4sIIII", header)
+        magic, version, length, size, kind = struct.unpack("<4sIIII", header)
         if magic != _GLB_MAGIC or version != 2 or kind != _GLB_JSON:
             raise ModelFileError("model_unreadable", f"{model.name} is not a glTF 2.0 binary (GLB) file")
+        # The header gives the whole file's length: Painter waits on a binary chunk that is not all there.
+        if length < 20 + size or os.fstat(stream.fileno()).st_size < length:
+            raise cut_short
         if size > _MAX_GLTF_JSON_BYTES:
             raise ModelFileError("model_unreadable", f"{model.name} has an oversized JSON chunk")
         chunk = stream.read(size)
-    if len(chunk) != size:
-        raise ModelFileError("model_unreadable", f"{model.name} is cut short")
+        if len(chunk) != size:
+            raise cut_short
+        # Each chunk after the JSON one ends inside that length too.
+        at, chunks = 20 + size, 1
+        while at + 8 <= length:
+            chunks += 1
+            head = _read_at(stream, at, 8)
+            if len(head) < 8 or chunks > _MAX_GLB_CHUNKS:
+                raise cut_short
+            at += 8 + struct.unpack("<I", head[:4])[0]
+            if at > length:
+                raise cut_short
     try:
-        document = json.loads(chunk.decode("utf-8"))
+        document = json.loads(chunk.decode("utf-8"), object_pairs_hook=_single_keys)
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise ModelFileError("model_unreadable", f"{model.name} has no readable glTF JSON: {exc}") from None
     if not isinstance(document, dict):
@@ -359,13 +485,21 @@ def _uncommented(line: bytes) -> bytes:
     return line
 
 
+def _without_comments(text: bytes) -> bytes:
+    """ASCII FBX text with each line's ``;`` comment taken out; the line ends stay."""
+    pieces = _LINE_END.split(text)
+    return b"".join(piece if index % 2 else _uncommented(piece) for index, piece in enumerate(pieces))
+
+
 def _fbx_paths_at(stream: BinaryIO, at: int, key: bytes) -> List[bytes]:
     """The paths the FBX gives where *key* starts at *at*, read as binary and as ASCII.
 
     In a binary FBX a node name follows its length byte and comes before its
     string property, and a property is a run of string properties (name, type,
-    flag, label, value). In an ASCII FBX the line is read without its comment,
-    and a line of text longer than what is read is refused rather than left
+    flag, label, value). In an ASCII FBX a line ends at LF, CRLF or a lone CR
+    and is read without its comment; a key in a comment, or ending a longer
+    name (``Original|FileName``), gives no path; the path may follow on a later
+    line. A line of text longer than what is read is refused rather than left
     unchecked.
     """
     begin = max(0, at - _MAX_PATH_BYTES)
@@ -379,19 +513,26 @@ def _fbx_paths_at(stream: BinaryIO, at: int, key: bytes) -> List[bytes]:
         value = _binary_string(stream, end) if before[-1:] == bytes([len(key)]) else None
     paths = [] if value is None else [value[0]]
     after = _read_at(stream, at, 2 * _MAX_PATH_BYTES)
-    if value is None:
-        spread = _FBX_ASCII_AFTER.match(after)
-        if spread is not None:
-            paths.append(next(group for group in spread.groups() if group is not None))
-        elif len(after) == 2 * _MAX_PATH_BYTES and _FBX_ASCII_KEY_ONLY.fullmatch(after):
-            raise ModelFileError("model_unreadable", "a texture path of the FBX is too far from its key to check")
     window = before + after
-    line_start = window.rfind(b"\n", 0, len(before)) + 1
-    line_end = window.find(b"\n", len(before))
+    line_start = max(window.rfind(b"\n", 0, len(before)), window.rfind(b"\r", 0, len(before))) + 1
+    ends = [index for index in (window.find(b"\n", len(before)), window.find(b"\r", len(before))) if index >= 0]
+    line_end = min(ends) if ends else -1
     line = window[line_start : len(window) if line_end < 0 else line_end]
     cut = (begin > 0 and not line_start) or (line_end < 0 and len(after) == 2 * _MAX_PATH_BYTES)
     if value is None and cut and not _CONTROL.search(line):
         raise ModelFileError("model_unreadable", "a line of the FBX is too long to check for texture paths")
+    # A key in a comment or in another quoted string gives no path. The key of a property line
+    # (XRefUrl, charptr) is itself quoted; FileName and the like are not.
+    quoted = key in _FBX_BINARY_BEFORE
+    lead = window[line_start : len(before)]
+    not_a_key = _uncommented(lead) != lead or lead.count(b'"') % 2 != quoted
+    if value is None and not not_a_key and not _FBX_LONGER_NAME.search(lead):
+        text = _without_comments(b'"' * quoted + after)[quoted:]
+        spread = _FBX_ASCII_AFTER.match(text)
+        if spread is not None:
+            paths.append(next(group for group in spread.groups() if group is not None))
+        elif len(after) == 2 * _MAX_PATH_BYTES and _FBX_ASCII_KEY_ONLY.fullmatch(text):
+            raise ModelFileError("model_unreadable", "a texture path of the FBX is too far from its key to check")
     for match in _FBX_ASCII_PATH.finditer(_uncommented(line)):
         paths.append(next(group for group in match.groups() if group is not None))
     return paths
@@ -461,24 +602,37 @@ def _obj_libraries(model: Path) -> List[str]:
                         "model_unreadable", f"{model.name} names more than {_MAX_OBJ_LIBRARIES} material libraries"
                     )
             if len(carry) > _MAX_OBJ_LINE:
-                if _OBJ_LIBRARY_START.match(carry):
+                rest = carry.lstrip(b" \t")
+                if len(rest) <= _MAX_OBJ_LINE:
+                    # Spaces before a statement say nothing: what follows them may still be mtllib.
+                    carry = rest
+                elif _OBJ_LIBRARY_START.match(rest):
                     raise ModelFileError("model_unreadable", f"{model.name} has an mtllib line too long to check")
-                # The rest of this line cannot start an mtllib line.
-                carry = b"-"
+                else:
+                    # The rest of this line cannot start an mtllib line.
+                    carry = b"-"
             if not chunk:
                 return found
 
 
-def _names(text: str) -> List[str]:
-    """The whole text and each word of it: a name may hold spaces, or a line may list several."""
-    words = [word.strip('"') for word in text.split()]
-    return list(dict.fromkeys([text.strip().strip('"')] + words))
+def _names(text: str, where: str) -> List[str]:
+    """Each word of a statement, and the text from each word to the end of the line.
+
+    A line may list several names, a name may hold spaces, and options may
+    come before it (``map_Kd -s 1 1 1 my texture.png``).
+    """
+    text = text.strip()
+    starts = [match.start() for match in re.finditer(r"\S+", text)]
+    if len(starts) > _MAX_WORDS:
+        raise ModelFileError("model_unreadable", f"{where} has a statement with too many words to check")
+    names = [text[start:].strip('"') for start in starts] + [word.strip('"') for word in text.split()]
+    return list(dict.fromkeys(name for name in names if name))
 
 
 def _check_obj(model: Path) -> None:
     """Refuse an OBJ whose material libraries leave its folder or name an image on another host."""
     for line in _obj_libraries(model):
-        for name in _names(line):
+        for name in _names(line, model.name):
             if not name:
                 continue
             library = _beside(model, name, "the material library")
@@ -490,15 +644,21 @@ def _check_obj(model: Path) -> None:
 def _check_mtl(model: Path, library: Path) -> None:
     if library.stat().st_size > _MAX_MTL_BYTES:
         raise ModelFileError("model_unreadable", f"{library.name}, which {model.name} reads, is too large to check")
-    text = library.read_bytes().decode("utf-8", "replace")
-    for line in text.splitlines():
+    text = _CONTINUED.sub(" ", library.read_bytes().decode("utf-8", "replace"))
+    checked = set()
+    for line in _MTL_LINE_END.split(text):
         parts = line.split(None, 1)
         if len(parts) != 2:
             continue
         keyword = parts[0].lower()
         if not keyword.startswith("map_") and keyword not in _MTL_MAPS:
             continue
-        for name in _names(parts[1]):
+        for name in _names(parts[1], library.name):
+            if name in checked:
+                continue
+            checked.add(name)
+            if len(checked) > _MAX_MTL_NAMES:
+                raise ModelFileError("model_unreadable", f"{library.name} names more files than this connector checks")
             if other_host(name) or reaches_network(name, [library.parent, model.parent]):
                 raise ModelFileError(
                     "external_reference",

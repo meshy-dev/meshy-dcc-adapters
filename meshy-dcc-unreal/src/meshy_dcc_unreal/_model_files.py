@@ -9,7 +9,9 @@ textures. None of these names is trusted:
   opening such a path already authenticates to the remote host;
 - a path a model writes must be relative, without ``..``, a drive or a URL;
 - a file in the model's folder must stay inside that folder once links are
-  followed, and a listed texture elsewhere must not be a link;
+  followed, and a listed texture elsewhere must not go through a link or
+  junction at any level below its top folder; where a file and the folder
+  lead are compared once both are resolved;
 - a texture is an image file; no link in the ``.fbm`` folder, or the folder
   itself when it is one, is followed;
 - an FBX that gives a path on another host (a network share, a device path or
@@ -17,12 +19,13 @@ textures. None of these names is trusted:
   importer would open it. Every path in the file is read, in pieces.
 
 A file that may not be copied is left out and reported; nothing replaces a
-file already planned.
+file already planned. Messages name files, never the folders they are in.
 """
 
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 import stat
 import struct
@@ -66,6 +69,13 @@ _MAX_FBX_DEPTH = 64
 _MAX_NAME_BYTES = 4096
 # A URL scheme; a drive letter (C:) is one character and is not one.
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+:")
+# The extended form of a local drive path, \\?\C:\..., in any mix of slashes.
+_EXTENDED_DRIVE = re.compile(r"^[\\/]{2}\?[\\/]([A-Za-z]:[\\/].*)$", re.DOTALL)
+# Folders macOS and Linux mount from the host a path names on its first look.
+_AUTOMOUNTED = re.compile(r"^/+(?:net|network)(?:/|$)", re.IGNORECASE)
+# How Windows writes where a link or junction leads on a local drive: \\?\C:\... or \??\C:\....
+_LOCAL_TARGET = re.compile(r"^(?:[\\/]{2}\?|[\\/]\?\?)[\\/](?P<drive>[A-Za-z]:[\\/].*)$", re.DOTALL)
+_CONTROL_TEXT = re.compile(r"[\x00-\x1f\x7f]+")
 # The FBX is read in pieces, never memory mapped: a file cut short meanwhile
 # makes a mapping crash the process instead of raising.
 _CHUNK = 8 * 1024 * 1024
@@ -89,7 +99,11 @@ _FBX_ASCII_AFTER = re.compile(
     rb'|XRefUrl"\s*,\s*"[^"]*"\s*,\s*"([^"]*)"'
     rb'|charptr"\s*,\s*"[^"]*"\s*,\s*"([^"]*)"'
 )
-_FBX_ASCII_KEY_ONLY = re.compile(rb"(?:RelativeFilename|FileName|Filename)\s*:\s*")
+# A key whose path (or the start of it) is all that is read: the rest lies past what is read.
+_FBX_ASCII_KEY_ONLY = re.compile(rb'(?:RelativeFilename|FileName|Filename)\s*:\s*(?:"[^"]*)?')
+# What comes right before a key that is part of a longer name, such as Original|FileName.
+_FBX_LONGER_NAME = re.compile(rb"[\w|]\Z")
+_LINE_END = re.compile(rb"(\r\n|\r|\n)")
 _CONTROL = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
@@ -118,21 +132,38 @@ def _remote_drive(path: str) -> bool:
     match = re.match(r"^([A-Za-z]:)[\\/]", path)
     if os.name != "nt" or match is None:
         return False
-    import ctypes
+    try:
+        import ctypes
 
-    drive_remote = 4
-    return ctypes.windll.kernel32.GetDriveTypeW(match.group(1) + "\\") == drive_remote
+        drive_remote = 4
+        return ctypes.windll.kernel32.GetDriveTypeW(match.group(1) + "\\") == drive_remote
+    except (AttributeError, OSError):
+        return False
+
+
+def local_form(path: str) -> str:
+    """*path* with the extended form of a drive path (``\\\\?\\C:\\x``) read as ``C:\\x``.
+
+    Meshy DCC Core sends that form on Windows. Any other device form is left
+    for :func:`network_path` to refuse.
+    """
+    extended = _EXTENDED_DRIVE.match(path.strip())
+    return extended.group(1) if extended else path
 
 
 def network_path(path: str) -> bool:
-    """UNC (``\\\\server\\share``, ``//server/share``, ``\\\\?\\UNC\\``), device paths
-    (``\\\\.\\``), or a mapped network drive. Mapped drives are recognised on Windows only."""
-    text = path.strip()
-    # The extended form of a local drive path (\\?\C:\...) is still local.
-    extended = re.match(r"^[\\/]{2}\?[\\/]([A-Za-z]:[\\/].*)$", text, re.DOTALL)
-    if extended:
-        text = extended.group(1)
-    if text[:2] in ("\\\\", "//", "\\/", "/\\"):
+    """Whether *path* is on another host or names a device; read from the text alone.
+
+    UNC (``\\\\server\\share``, ``//server/share``, ``\\\\?\\UNC\\``), device paths
+    (``\\\\.\\``), the NT namespace (``\\??\\``, which reaches shares too), on Windows a
+    drive mapped to a network share, and elsewhere a path under the automounted
+    ``/net`` or ``/Network``, in any spelling that comes down to one.
+    """
+    text = local_form(path.strip())
+    slashed = text.replace("\\", "/")
+    if slashed.startswith(("//", "/??/")):
+        return True
+    if os.name != "nt" and _AUTOMOUNTED.match(posixpath.normpath(slashed)):
         return True
     return _remote_drive(text)
 
@@ -144,27 +175,38 @@ def other_host(name: str) -> bool:
 
 
 def link_reaches_network(path: str) -> bool:
-    """Whether a link on the way to *path* points at a network path, read without opening a target.
+    """Whether the way to *path* reaches a network path, read part by part without opening a target.
 
-    ``os.readlink`` reads a link (or a Windows junction) itself; ``is_file()`` and
-    ``realpath()`` would open what it points at.
+    Each part is read with ``os.readlink``, which reads a link (or a Windows
+    junction) itself; ``is_file()`` and ``realpath()`` would open what it points
+    at. A link is followed only once where it points is known to be local, and
+    ``..`` goes up from where the links so far have led, so each place on the
+    way is checked before it is read. A link Windows writes as ``\\\\?\\C:\\...``
+    is followed as ``C:\\...``; any other device path (a volume without a
+    drive letter too) does not count as local.
     """
     pending = list(Path(path).parts)
-    current = Path(pending.pop(0)) if pending else Path(path)
+    if not pending:
+        return False
+    current = Path(pending.pop(0))
     hops = 0
     while pending:
-        current = current / pending.pop(0)
+        part = pending.pop(0)
+        current = current.parent if part == ".." else current / part
+        if network_path(str(current)):
+            return True
         try:
             target = os.readlink(current)
         except (OSError, ValueError):
             continue
         hops += 1
+        local = _LOCAL_TARGET.match(target)
+        target = local.group("drive") if local else target
         if hops > 40 or network_path(target):
             return True
-        target_path = Path(target) if Path(target).is_absolute() else current.parent / target
-        parts = list(target_path.parts)
-        current = Path(parts[0])
-        pending = parts[1:] + pending
+        followed = Path(target) if Path(target).is_absolute() else current.parent / target
+        pending = list(followed.parts) + pending
+        current = Path(pending.pop(0))
     return False
 
 
@@ -207,43 +249,101 @@ def _within(path: Path, folder: Path) -> bool:
     return path == folder or folder in path.parents
 
 
+def through_link(path: Path) -> bool:
+    """Whether *path* goes through a link or junction at any level below its top folder; follows nothing.
+
+    The folders right below the root are the system's own (on macOS ``/tmp``
+    and ``/var`` lead into ``/private``), so they may be links. Call it only
+    once *path* is known to be local.
+    """
+    parts = Path(local_form(str(path))).parts
+    if not parts:
+        return False
+    current = Path(parts[0])
+    for depth, part in enumerate(parts[1:], 1):
+        current = current / part
+        if depth > 1 and is_link(current):
+            return True
+    return False
+
+
+def resolved(path: Path) -> Optional[Path]:
+    """Where *path* leads once links are followed, in its local form; None for a network path, one a
+    link leads to the network, or one that cannot be resolved. Nothing is opened before then."""
+    if remote(path):
+        return None
+    try:
+        real = Path(local_form(os.path.realpath(path)))
+    except (OSError, ValueError):
+        return None
+    return None if network_path(str(real)) else real
+
+
+def reason(exc: BaseException, *paths: Any) -> str:
+    """What *exc* says, without a local folder: the system's message for an ``OSError`` without the file
+    names it carries, any other error's text with each of *paths* cut to its last name; no control characters."""
+    if isinstance(exc, OSError) and exc.strerror:
+        text = exc.strerror
+    else:
+        text = str(exc)
+        forms: Dict[str, str] = {}
+        for item in paths:
+            # Windows tools may write a path with either slash, and \\?\C:\x as C:\x.
+            for spelling in dict.fromkeys((str(item), local_form(str(item)))):
+                name = re.split(r"[\\/]", spelling.rstrip("\\/"))[-1] or "..."
+                for form in (spelling, spelling.replace("\\", "/")):
+                    if len(form) > 1:
+                        forms[form] = name
+        for form in sorted(forms, key=len, reverse=True):
+            text = text.replace(form, forms[form])
+    return _CONTROL_TEXT.sub(" ", text).strip() or type(exc).__name__
+
+
+def leads_out(folder: Path, path: Path) -> bool:
+    """Whether *path*, named below *folder*, leads to a network path or out of *folder* once links are followed."""
+    real, home = resolved(path), resolved(folder)
+    return real is None or home is None or not _within(real, home)
+
+
 def placed(
     folder: Path, source: Path, suffixes: Optional[frozenset], anywhere: bool = False
 ) -> Optional[Tuple[Path, PurePosixPath]]:
     """(the file to copy, its path in the copy folder) for *source*, or None when it is not copied.
 
-    Nothing is opened before the path is known to be local. A file in the
-    model's folder keeps its place there and must still be inside the folder
-    once links are followed. A file elsewhere, which only a listed texture may
-    be (*anywhere*), goes next to the model copy and must not be a link.
+    Nothing is opened before the path is known to be local. *source* and
+    *folder* (the model's) are resolved before they are compared, so two
+    names for one folder (``/tmp`` and ``/private/tmp``, ``\\\\?\\C:\\`` and
+    ``C:\\``) do not matter. A file that leads inside the folder keeps its
+    place there, as named. A file that leads elsewhere, which only a listed
+    texture may (*anywhere*), goes next to the model copy and must not go
+    through a link or junction (:func:`through_link`): a link in the model's
+    folder that leads out of it is one.
     """
     text = str(source)
-    if "\x00" in text or not source.is_absolute():
+    if "\x00" in text:
+        return None
+    source = Path(local_form(text))
+    if not source.is_absolute():
         return None
     if suffixes is not None and source.suffix.lower() not in suffixes:
         return None
-    if remote(source):
+    real = resolved(source)
+    if real is None or (suffixes is not None and real.suffix.lower() not in suffixes):
         return None
-    try:
-        real = Path(os.path.realpath(source))
-    except (OSError, ValueError):
-        return None
-    if network_path(str(real)) or (suffixes is not None and real.suffix.lower() not in suffixes):
-        return None
+    home = resolved(folder)
     lexical = Path(os.path.normpath(source))
-    lexical_folder = Path(os.path.normpath(folder))
-    real_folder = Path(os.path.realpath(folder))
-    if _within(lexical, lexical_folder):
-        if not _within(real, real_folder):
-            return None
-        relative = lexical.relative_to(lexical_folder)
-    elif _within(real, real_folder):
-        relative = real.relative_to(real_folder)
-    elif anywhere and not is_link(lexical):
+    lexical_folder = Path(os.path.normpath(local_form(str(folder))))
+    if home is not None and _within(real, home):
+        named_inside = _within(lexical, lexical_folder)
+        relative = lexical.relative_to(lexical_folder) if named_inside else real.relative_to(home)
+    elif anywhere and not through_link(source):
         relative = Path(lexical.name)
     else:
         return None
-    if not relative.parts or not real.is_file():
+    try:
+        if not relative.parts or not real.is_file():
+            return None
+    except OSError:
         return None
     return real, PurePosixPath(*relative.parts)
 
@@ -254,17 +354,16 @@ def placed(
 class CopyPlan:
     """The files to copy next to a model copy, each at its own path in the copy folder.
 
-    *taken* are the names already used (the model copy); *rename* maps a first
-    folder name of the source (an FBX's ``<stem>.fbm``) to its name in the copy.
+    *taken* are the names already used (the model copy). A file keeps the path
+    the model reads it by, an FBX's ``<stem>.fbm`` folder included.
     """
 
-    def __init__(self, folder: Path, taken: Iterable[str], rename: Optional[Dict[str, str]] = None) -> None:
+    def __init__(self, folder: Path, taken: Iterable[str]) -> None:
         self.folder = folder
         self.files: Dict[str, Tuple[Path, PurePosixPath]] = {}
         self._sources: Dict[Path, PurePosixPath] = {}
         self._given: Set[Path] = set()
         self._taken = {name.lower() for name in taken}
-        self._rename = {key.lower(): value for key, value in (rename or {}).items()}
 
     def add(
         self,
@@ -292,8 +391,6 @@ class CopyPlan:
         parts = list(relative.parts)
         if tag is not None:
             parts = [file_name(part, "texture") for part in parts]
-        if len(parts) > 1 and relative.parts[0].lower() in self._rename:
-            parts[0] = self._rename[relative.parts[0].lower()]
         candidate = PurePosixPath(*parts)
         number = 1
         while self._used(candidate):
@@ -568,13 +665,21 @@ def _uncommented(line: bytes) -> bytes:
     return line
 
 
+def _without_comments(text: bytes) -> bytes:
+    """ASCII FBX text with each line's ``;`` comment taken out; the line ends stay."""
+    pieces = _LINE_END.split(text)
+    return b"".join(piece if index % 2 else _uncommented(piece) for index, piece in enumerate(pieces))
+
+
 def _fbx_paths_at(stream: BinaryIO, at: int, key: bytes) -> List[bytes]:
     """The paths the FBX gives where *key* starts at *at*, read as binary and as ASCII.
 
     In a binary FBX a node name follows its length byte and comes before its
     string property, and a property is a run of string properties (name, type,
-    flag, label, value). In an ASCII FBX the line is read without its comment,
-    and a line of text longer than what is read is refused rather than left
+    flag, label, value). In an ASCII FBX a line ends at LF, CRLF or a lone CR
+    and is read without its comment; a key in a comment, or ending a longer
+    name (``Original|FileName``), gives no path; the path may follow on a later
+    line. A line of text longer than what is read is refused rather than left
     unchecked.
     """
     begin = max(0, at - _MAX_PATH_BYTES)
@@ -588,19 +693,26 @@ def _fbx_paths_at(stream: BinaryIO, at: int, key: bytes) -> List[bytes]:
         value = _binary_string(stream, end) if before[-1:] == bytes([len(key)]) else None
     paths = [] if value is None else [value[0]]
     after = _read_at(stream, at, 2 * _MAX_PATH_BYTES)
-    if value is None:
-        spread = _FBX_ASCII_AFTER.match(after)
-        if spread is not None:
-            paths.append(next(group for group in spread.groups() if group is not None))
-        elif len(after) == 2 * _MAX_PATH_BYTES and _FBX_ASCII_KEY_ONLY.fullmatch(after):
-            raise ModelFileError("model_unreadable", "a texture path of the FBX is too far from its key to check")
     window = before + after
-    line_start = window.rfind(b"\n", 0, len(before)) + 1
-    line_end = window.find(b"\n", len(before))
+    line_start = max(window.rfind(b"\n", 0, len(before)), window.rfind(b"\r", 0, len(before))) + 1
+    ends = [index for index in (window.find(b"\n", len(before)), window.find(b"\r", len(before))) if index >= 0]
+    line_end = min(ends) if ends else -1
     line = window[line_start : len(window) if line_end < 0 else line_end]
     cut = (begin > 0 and not line_start) or (line_end < 0 and len(after) == 2 * _MAX_PATH_BYTES)
     if value is None and cut and not _CONTROL.search(line):
         raise ModelFileError("model_unreadable", "a line of the FBX is too long to check for texture paths")
+    # A key in a comment or in another quoted string gives no path. The key of a property line
+    # (XRefUrl, charptr) is itself quoted; FileName and the like are not.
+    quoted = key in _FBX_BINARY_BEFORE
+    lead = window[line_start : len(before)]
+    not_a_key = _uncommented(lead) != lead or lead.count(b'"') % 2 != quoted
+    if value is None and not not_a_key and not _FBX_LONGER_NAME.search(lead):
+        text = _without_comments(b'"' * quoted + after)[quoted:]
+        spread = _FBX_ASCII_AFTER.match(text)
+        if spread is not None:
+            paths.append(next(group for group in spread.groups() if group is not None))
+        elif len(after) == 2 * _MAX_PATH_BYTES and _FBX_ASCII_KEY_ONLY.fullmatch(text):
+            raise ModelFileError("model_unreadable", "a texture path of the FBX is too far from its key to check")
     for match in _FBX_ASCII_PATH.finditer(_uncommented(line)):
         paths.append(next(group for group in match.groups() if group is not None))
     return paths
@@ -652,4 +764,4 @@ def check_fbx(model: Path) -> None:
             raise ModelFileError("model_unreadable", f"{model.name}: {exc}") from None
         raise
     except OSError as exc:
-        raise ModelFileError("model_unreadable", f"{model.name} could not be read: {exc}") from None
+        raise ModelFileError("model_unreadable", f"{model.name} could not be read ({reason(exc)})") from None

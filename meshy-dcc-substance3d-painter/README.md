@@ -109,8 +109,10 @@ add a mesh to an open project, so with a standard scene import request:
 While Painter shows a dialog (such as one at startup), the import creates
 nothing and asks for the dialog to be closed first. Painter's Home screen does
 not count: the project opens behind it. The import waits for
-Painter to load the new mesh for up to about 100 seconds. Checked on Painter
-12.2 for Windows; other Painter versions and macOS are unverified.
+Painter to load the new mesh for up to about 100 seconds; when it is still
+loading then, the import fails and the new project stays open: close it in
+Painter before importing again. Checked on Painter 12.2 for Windows; other
+Painter versions and macOS are unverified.
 
 ## Development
 

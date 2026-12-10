@@ -48,12 +48,14 @@ import request instead: `descriptor` (with `asset_id` and absolute
 - A model that names a file on another host (a network share or a URL), or a
   GLB buffer or image or an OBJ material library outside its folder, is
   refused (`external_reference`) before Painter opens it; one that cannot be
-  read whole is refused too (`model_unreadable`). While Painter shows a
+  read whole (a GLB cut short, broken JSON, a key given twice) is refused too
+  (`model_unreadable`). While Painter shows a
   dialog other than its Home screen, nothing is created: close it and import
   again.
 - With `material_mode: as_authored`, `descriptor.extra.textures` (local image
-  files; nothing on a network share, no link that leaves the model's folder)
-  are imported as project
+  files; nothing on a network share, no link that leaves the model's folder,
+  and one elsewhere only when no link or junction is on its way) are imported
+  as project
   resources and become one fill layer on every texture set: `base_color`,
   `normal`, `metallic`, `roughness`, `emission`, `height`. A packed
   `metallic_roughness` map is reported as unused. A texture problem is a

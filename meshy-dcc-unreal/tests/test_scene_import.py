@@ -21,6 +21,16 @@ from meshy_dcc_unreal import scene_import
 SKILLS = Path(__file__).resolve().parents[1] / "src" / "meshy_dcc_unreal" / "skills"
 
 
+def _symlink(link: Path, target, directory: bool = False) -> None:
+    """Make a symbolic link; skip where this account may not (Windows without the privilege)."""
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+    except OSError as exc:
+        if os.name == "nt":
+            pytest.skip(f"symbolic links are unavailable: {exc}")
+        raise
+
+
 class FakeEditor:
     """Records what the import asks of the editor; assets live in memory like saved packages."""
 
@@ -500,7 +510,7 @@ def test_textures_that_are_links_on_shares_or_not_images_are_left_out(downloads,
     image.write_bytes(b"png")
     outside = tmp_path / "outside.png"
     outside.write_bytes(b"png")
-    (downloads / "linked.png").symlink_to(outside)
+    _symlink(downloads / "linked.png", outside)
     notes = downloads / "notes.txt"
     notes.write_text("x")
     textures = {
@@ -933,7 +943,7 @@ def test_the_older_meshy_tool_does_not_follow_a_sibling_link_to_a_share(scripts,
     model = downloads / "orb.fbx"
     model.write_bytes(b"fbx")
     (downloads / "orb.png").write_bytes(b"png")
-    (downloads / "orb_normal.png").symlink_to("//server/share/normal.png")
+    _symlink(downloads / "orb_normal.png", "//server/share/normal.png")
     seen = _record_isfile(monkeypatch, scripts.model)
 
     scripts.model.import_model(source_path=str(model))
@@ -961,6 +971,8 @@ def test_path_separators_leave_actor_labels(downloads):
         '\tFileName: "smb://server/share/t.png"\n',
         # FBX 7 keeps a video's path in a KString XRefUrl property too.
         '\tP: "Path", "KString", "XRefUrl", "", "\\\\server\\share\\t.png"\n',
+        # ... and its value may follow on the next line.
+        '\tP: "Path", "KString", "XRefUrl", "",\n\t\t"\\\\server\\share\\t.png"\n',
     ],
 )
 def test_an_fbx_naming_another_host_in_any_form_is_refused(downloads, fbx):
@@ -1159,7 +1171,7 @@ def test_an_ascii_fbx_path_on_the_line_after_its_key_is_refused(downloads):
 
 def test_an_fbx_path_through_a_link_to_a_share_is_refused(downloads):
     editor = FakeEditor()
-    (downloads / "textures").symlink_to("//server/share")
+    _symlink(downloads / "textures", "//server/share")
     # Unreal's FBX importer opens the absolute path the FBX gives before it looks beside the copy.
     model = _ascii_fbx(downloads / "golem.fbx", str(downloads / "textures" / "a.png"))
 
@@ -1190,3 +1202,449 @@ def test_the_static_fallback_needs_an_empty_folder(downloads):
 
     assert result["error"] == "import_failed"
     assert [item["fbx"] for item in editor.imports] == [{"skeletal": True}]
+
+
+# ── qa follow-ups ─────────────────────────────────────────────────────────────
+
+
+def _glb_bytes(document, binary: bytes = b"", length=None) -> bytes:
+    """A GLB with a JSON chunk (*document*, or raw JSON text) and, given *binary*, a BIN chunk."""
+    data = (document if isinstance(document, str) else json.dumps(document)).encode()
+    data += b" " * (-len(data) % 4)
+    body = struct.pack("<II", len(data), 0x4E4F534A) + data
+    if binary:
+        body += struct.pack("<II", len(binary), 0x004E4942) + binary
+    return struct.pack("<4sII", b"glTF", 2, 12 + len(body) if length is None else length) + body
+
+
+def _cut(content: bytes, size: int, header: bool = False) -> bytes:
+    """*content* cut to *size* bytes; with *header*, the GLB header gives the new size too."""
+    content = content[:size]
+    return content[:8] + struct.pack("<I", size) + content[12:] if header else content
+
+
+def _record_readlink(monkeypatch):
+    """os.readlink, recorded; a path under /net is never read (that would ask the network)."""
+    seen = []
+    real = os.readlink
+
+    def readlink(path, *args, **kwargs):
+        seen.append(str(path))
+        if str(path).replace("\\", "/").lower().startswith(("/net", "/network")):
+            raise OSError(22, "not read in a test")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "readlink", readlink)
+    return seen
+
+
+_DOCUMENT = {"asset": {"version": "2.0"}, "buffers": [{"byteLength": 64}]}
+_WHOLE = _glb_bytes(_DOCUMENT, b"\0" * 64)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        # The binary chunk cut short; the header still gives the whole length.
+        _cut(_WHOLE, len(_WHOLE) - 40),
+        # The header gives a length that does not even hold the JSON chunk.
+        _glb_bytes(_DOCUMENT, b"\0" * 64, length=24),
+        # The header was rewritten to the cut size, but the binary chunk still runs past it.
+        _cut(_WHOLE, len(_WHOLE) - 40, header=True),
+        # Cut inside the JSON chunk.
+        _cut(_WHOLE, 30),
+        # Not a GLB at all.
+        b"not a glb at all",
+    ],
+    ids=["binary-cut", "short-header", "chunk-past-end", "json-cut", "not-glb"],
+)
+def test_a_glb_that_cannot_be_read_whole_is_refused_before_the_import(downloads, content):
+    editor = FakeEditor()
+    model = downloads / "golem.glb"
+    model.write_bytes(content)
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "model_unreadable", result
+    assert editor.imports == []
+
+
+def test_a_whole_glb_with_a_binary_chunk_is_imported(downloads):
+    editor = FakeEditor()
+    model = downloads / "golem.glb"
+    model.write_bytes(_WHOLE)
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["success"] is True, result
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"asset":{"version":"2.0"},"images":[{"uri":"//server/share/a.png"}],"images":[]}',
+        '{"asset":{"version":"2.0"},"images":[{"uri":"//server/share/a.png","uri":"a.png"}]}',
+        '{"asset":{"version":"2.0"},"buffers":[{"uri":"../hidden.bin"}],"buffers":[]}',
+    ],
+)
+@pytest.mark.parametrize("suffix", [".glb", ".gltf"])
+def test_a_gltf_giving_a_key_twice_is_refused(downloads, text, suffix):
+    # Readers differ on which of the two counts; Python's json keeps the last.
+    editor = FakeEditor()
+    model = downloads / f"golem{suffix}"
+    model.write_bytes(_glb_bytes(text) if suffix == ".glb" else text.encode())
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "model_unreadable", result
+    assert editor.imports == []
+
+
+def test_a_gltf_cut_short_is_refused(downloads):
+    editor = FakeEditor()
+    model = downloads / "golem.gltf"
+    model.write_text('{"asset": {"version": "2.0"}, "buffers": [{"uri": "golem.b')
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "model_unreadable", result
+    assert editor.imports == []
+
+
+@pytest.mark.parametrize("target", ["outside", "//server/share"])
+def test_a_glb_buffer_through_a_link_out_of_its_folder_is_an_external_reference(downloads, tmp_path, target):
+    editor = FakeEditor()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "data.bin").write_bytes(b"bin")
+    _symlink(downloads / "sub", outside if target == "outside" else target, directory=True)
+    model = _glb(downloads / "golem.glb", {"asset": {"version": "2.0"}, "buffers": [{"uri": "sub/data.bin"}]})
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "external_reference", result
+    assert editor.imports == []
+
+
+def test_a_missing_glb_buffer_is_still_a_missing_file(downloads):
+    editor = FakeEditor()
+    model = _glb(downloads / "golem.glb", {"asset": {"version": "2.0"}, "buffers": [{"uri": "gone.bin"}]})
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "file_not_found", result
+
+
+def _hidden_below_a_link(tmp_path) -> Path:
+    """tmp_path/maps/mj/hidden.png, where mj is a link to a folder elsewhere."""
+    hidden = tmp_path / "hidden"
+    hidden.mkdir()
+    (hidden / "hidden.png").write_bytes(b"hidden")
+    maps = tmp_path / "maps"
+    maps.mkdir()
+    _symlink(maps / "mj", hidden, directory=True)
+    return maps / "mj" / "hidden.png"
+
+
+def test_a_listed_texture_below_a_linked_folder_elsewhere_is_left_out(downloads, tmp_path):
+    editor = FakeEditor()
+    image = downloads / "golem.png"
+    image.write_bytes(b"png")
+    model = _glb(downloads / "golem.glb")
+    textures = {"base_color": str(image), "normal": str(_hidden_below_a_link(tmp_path))}
+
+    result = scene_import.import_to_scene(_request(model, textures=textures), editor)
+
+    assert sorted(editor.materials[0]["textures"]) == ["base_color"]
+    warning = result["context"]["warnings"][0]
+    assert warning["code"] == "missing_textures" and "normal" in warning["message"]
+
+
+def test_the_older_meshy_tool_leaves_out_a_texture_below_a_linked_folder(scripts, monkeypatch, downloads, tmp_path):
+    editor = FakeEditor()
+    monkeypatch.setattr(scripts.model, "import_to_scene", lambda request: scene_import.import_to_scene(request, editor))
+    model = _glb(downloads / "orb.glb")
+    image = downloads / "orb.png"
+    image.write_bytes(b"png")
+
+    result = scripts.model.import_model(
+        source_path=str(model), textures={"base_color": str(image), "normal": str(_hidden_below_a_link(tmp_path))}
+    )
+
+    assert result["success"] is True, result
+    assert sorted(editor.materials[0]["textures"]) == ["base_color"]
+
+
+def test_a_model_folder_named_through_a_link_keeps_a_linked_texture_out(downloads, tmp_path):
+    # The same folder under two names, as /tmp and /private/tmp on macOS or \\?\C:\ and C:\ on Windows.
+    alias = tmp_path / "alias"
+    _symlink(alias, downloads, directory=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private.png").write_bytes(b"private")
+    _symlink(downloads / "sub", outside, directory=True)
+    (downloads / "golem.png").write_bytes(b"png")
+    _glb(downloads / "golem.glb")
+    textures = {
+        "base_color": str(alias / "golem.png"),
+        "normal": str(downloads / "sub" / "private.png"),
+        "roughness": str(alias / "sub" / "private.png"),
+    }
+
+    for given in (alias / "golem.glb", downloads / "golem.glb"):
+        editor = FakeEditor()
+        result = scene_import.import_to_scene(_request(given, textures=textures), editor)
+        assert sorted(editor.materials[0]["textures"]) == ["base_color"], given
+        message = result["context"]["warnings"][0]["message"]
+        assert "normal" in message and "roughness" in message
+
+
+def test_a_model_folder_named_in_another_case_keeps_a_linked_texture_out(downloads, tmp_path):
+    upper = downloads.parent / downloads.name.upper()
+    if not upper.is_dir():
+        pytest.skip("this file system tells upper and lower case apart")
+    editor = FakeEditor()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private.png").write_bytes(b"private")
+    _symlink(downloads / "sub", outside, directory=True)
+    (downloads / "golem.png").write_bytes(b"png")
+    _glb(downloads / "golem.glb")
+    textures = {"base_color": str(downloads / "golem.png"), "normal": str(downloads / "sub" / "private.png")}
+
+    scene_import.import_to_scene(_request(upper / "golem.glb", textures=textures), editor)
+
+    assert sorted(editor.materials[0]["textures"]) == ["base_color"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["\\??\\UNC\\server\\share\\a.png", "/??/UNC/server/share/a.png", "\\??\\GLOBALROOT\\Device\\Mup\\server\\a.png"],
+)
+def test_an_nt_path_is_refused_before_anything_reads_it(monkeypatch, downloads, name):
+    editor = FakeEditor()
+    seen = _record_readlink(monkeypatch)
+    model = _ascii_fbx(downloads / "golem.fbx", name)
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "external_reference"
+    assert editor.imports == []
+    assert not any("server" in path for path in seen)
+
+
+def test_the_older_meshy_tool_never_opens_an_nt_path(scripts, monkeypatch):
+    monkeypatch.setattr(scripts.model, "import_to_scene", lambda request: pytest.fail("forwarded"))
+    # On Windows, \??\UNC\... counts as an absolute path.
+    monkeypatch.setattr(scripts.model.os.path, "isabs", lambda path: True)
+    seen = _record_isfile(monkeypatch, scripts.model)
+
+    result = scripts.model.import_model(source_path="\\??\\UNC\\server\\share\\orb.glb")
+
+    assert result["success"] is False
+    assert seen == []
+
+
+_NOT_ON_WINDOWS = pytest.mark.skipif(os.name == "nt", reason="the automounted /net is a macOS and Linux folder")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "\\??\\UNC\\server\\share\\a.png",
+        "\\??\\C:\\textures\\a.png",
+        "/??/UNC/server/share/a.png",
+        pytest.param("/net/server/share/a.png", marks=_NOT_ON_WINDOWS),
+        pytest.param("/Network/Servers/server/a.png", marks=_NOT_ON_WINDOWS),
+        pytest.param("/NET/server/a.png", marks=_NOT_ON_WINDOWS),
+        pytest.param("/./net/server/a.png", marks=_NOT_ON_WINDOWS),
+        pytest.param("/Users/../net/server/a.png", marks=_NOT_ON_WINDOWS),
+        pytest.param("//net/server/a.png", marks=_NOT_ON_WINDOWS),
+    ],
+)
+def test_nt_and_automounted_paths_are_network_paths(path):
+    from meshy_dcc_unreal import _model_files
+
+    assert _model_files.network_path(path)
+
+
+@pytest.mark.parametrize("path", ["\\\\?\\C:\\models\\a.png", "/Users/me/net/a.png", "/network-drive/a.png", "/netx"])
+def test_local_paths_that_look_alike_are_not_network_paths(path):
+    from meshy_dcc_unreal import _model_files
+
+    assert not _model_files.network_path(path)
+
+
+@_NOT_ON_WINDOWS
+@pytest.mark.parametrize(
+    ("target", "written"), [("/net/server/share", "textures/a.png"), ("/", "textures/net/server/a.png")]
+)
+def test_a_link_into_an_automounted_folder_is_never_followed(monkeypatch, downloads, target, written):
+    editor = FakeEditor()
+    _symlink(downloads / "textures", target, directory=True)
+    seen = _record_readlink(monkeypatch)
+    model = _ascii_fbx(downloads / "golem.fbx", str(downloads / written))
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "external_reference"
+    assert editor.imports == []
+    assert not any(path.lower().startswith("/net") for path in seen)
+
+
+def test_a_model_that_cannot_be_read_names_no_local_folder(downloads):
+    editor = FakeEditor()
+    model = _glb(downloads / "golem.glb")
+    model.chmod(0)
+    try:
+        if os.access(model, os.R_OK):
+            pytest.skip("this account reads the file anyway")
+        result = scene_import.import_to_scene(_request(model), editor)
+    finally:
+        model.chmod(0o644)
+
+    assert result["error"] == "model_unreadable"
+    assert "golem.glb" in result["message"]
+    assert str(downloads) not in repr(result)
+
+
+def test_a_model_path_with_a_nul_byte_is_not_echoed(downloads):
+    result = scene_import.import_to_scene(_request(downloads / "golem\x00.glb"), FakeEditor())
+
+    assert result["error"] == "file_not_found"
+    assert "\x00" not in result["message"] and "\x00" not in result["context"]["error_message"]
+
+
+def test_an_editor_error_naming_the_work_copy_names_only_the_file(downloads):
+    editor = FakeEditor()
+    model = _glb(downloads / "golem.glb")
+
+    def import_file(filename, folder, name, fbx=None):
+        raise RuntimeError(f"Failed to import {filename}")
+
+    editor.import_file = import_file
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "import_failed"
+    assert "golem.glb" in result["message"]
+    assert "meshy-dcc-unreal-import-" not in result["message"]
+
+
+def test_a_copy_error_names_no_local_folder(monkeypatch, downloads):
+    editor = FakeEditor()
+    model = _glb(downloads / "golem.glb")
+
+    def denied(source, destination, *_args, **_kwargs):
+        raise PermissionError(13, "Permission denied", str(destination))
+
+    monkeypatch.setattr(scene_import.shutil, "copyfile", denied)
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "copy_failed"
+    assert "Permission denied" in result["message"]
+    assert "meshy-dcc-unreal-import-" not in repr(result) and str(downloads) not in repr(result)
+
+
+def test_the_older_meshy_tool_names_no_local_folder(scripts, monkeypatch, downloads):
+    monkeypatch.setattr(scripts.model, "import_to_scene", lambda request: pytest.fail("forwarded"))
+    model = _glb(downloads / "orb.glb")
+
+    for arguments in (
+        {"source_path": str(downloads / "missing.glb")},
+        {"source_path": str(model), "textures": {"base_color": str(downloads / "missing.png")}},
+    ):
+        result = scripts.model.import_model(**arguments)
+        assert result["success"] is False
+        assert "missing." in repr(result) and str(downloads) not in repr(result)
+
+
+def test_an_ascii_fbx_with_old_mac_line_ends_is_read_line_by_line(downloads):
+    editor = FakeEditor()
+    model = downloads / "golem.fbx"
+    head = b"; FBX 7.4.0 project file\r" + b"; padding line\r" * 2000
+    model.write_bytes(head + b'Texture: 1 {\r\tFileName: "C:\\\\work\\\\a.png"\r}\r')
+
+    assert scene_import.import_to_scene(_request(model), editor)["success"] is True
+    model.write_bytes(head + b'Texture: 1 {\r\tFileName: "\\\\\\\\server\\\\share\\\\a.png"\r}\r')
+    assert scene_import.import_to_scene(_request(model), editor)["error"] == "external_reference"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '; FileName: "https://host/a.png"',
+        '\t; RelativeFilename:\n\t"https://host/a.png"',
+        'Original|FileName: "https://host/a.png"',
+        '\tP: "Original|FileName", "KString", "", "", "https://host/a.png"',
+    ],
+)
+def test_a_url_in_an_fbx_comment_or_original_file_name_is_not_a_texture_path(downloads, line):
+    editor = FakeEditor()
+    model = downloads / "golem.fbx"
+    model.write_text(f"; FBX 7.4.0 project file\nObjects:  {{\n{line}\n}}\n", encoding="utf-8")
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["success"] is True, result
+
+
+def test_a_comment_between_an_fbx_key_and_its_path_does_not_hide_the_path(downloads):
+    editor = FakeEditor()
+    model = downloads / "golem.fbx"
+    model.write_text('Texture: 1 {\n  FileName: ; the texture\n  "\\\\server\\share\\a.png"\n}\n', encoding="utf-8")
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "external_reference"
+    assert editor.imports == []
+
+
+def test_an_error_quoting_a_path_in_another_spelling_names_only_the_file():
+    from meshy_dcc_unreal import _model_files
+
+    error = RuntimeError("Could not load C:\\Users\\me\\dl\\chair.glb from C:/Users/me/dl\x00")
+
+    said = _model_files.reason(error, "\\\\?\\C:\\Users\\me\\dl\\chair.glb", "\\\\?\\C:\\Users\\me\\dl")
+
+    assert said == "Could not load chair.glb from dl"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="how Windows writes where a junction leads")
+@pytest.mark.parametrize(
+    ("target", "network"),
+    [
+        ("\\\\?\\C:\\Windows", False),
+        ("\\??\\C:\\Windows", False),
+        ("\\\\?\\UNC\\server\\share", True),
+        ("\\\\?\\Volume{12345678-0000-0000-0000-000000000000}\\data", True),
+    ],
+)
+def test_a_junction_is_followed_only_to_a_local_drive(monkeypatch, target, network):
+    from meshy_dcc_unreal import _model_files
+
+    link = "C:\\meshy-test-link"
+    monkeypatch.setattr(
+        _model_files.os, "readlink", lambda path, *a, **k: target if str(path) == link else _no_link(path)
+    )
+
+    assert _model_files.link_reaches_network(link + "\\a.png") is network
+
+
+def _no_link(path):
+    raise OSError(22, "not a link")
+
+
+def test_the_fbm_folder_keeps_the_name_the_fbx_reads_it_by(downloads):
+    # A long stem is cut for the model copy; the FBX's relative texture paths still name the whole one.
+    editor = FakeEditor()
+    stem = "golem_" + "x" * 70
+    (downloads / f"{stem}.fbm").mkdir()
+    (downloads / f"{stem}.fbm" / "a.png").write_bytes(b"png")
+    model = _ascii_fbx(downloads / f"{stem}.fbx", f"{stem}.fbm/a.png")
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["success"] is True, result
+    assert f"{stem}.fbm" in editor.imports[0]["siblings"]

@@ -33,9 +33,12 @@ metadata:
   `descriptor.extra.textures`) are copied to a work folder and Unreal imports
   the copies. Only local files are copied (a glTF's buffers whatever their
   names, images for everything else): nothing on a network share, no link
-  that leads out of the model's folder. A glTF that refers outside its folder
-  and an FBX that names a file on a network share or another host (any URL)
-  are refused with `external_reference`.
+  that leads out of the model's folder, and a listed texture elsewhere only
+  when no link or junction is on its way. A glTF that refers outside its
+  folder and an FBX that names a file on a network share or another host (any
+  URL) are refused with `external_reference`; a model that cannot be read
+  whole (a GLB cut short, broken JSON, a key given twice) with
+  `model_unreadable`.
 - The assets go into a new `/Game/Imports/<name>` folder (`extra.content_root`
   picks another folder below `/Game`), with `_2`, `_3`... added when the
   folder already holds assets, and are saved. The project keeps them after

@@ -64,10 +64,13 @@ from meshy_dcc_substance3d_painter._model_files import (
     ModelFileError,
     check_model,
     file_name,
-    is_link,
+    local_form,
     network_path,
+    reason,
     remote,
+    resolved,
     texture_file,
+    through_link,
 )
 
 STANDARD_KEYS = ("descriptor", "material_mode", "placement", "target_collection", "skip_existing", "extra")
@@ -142,18 +145,21 @@ def model_file(variant: AssetFileVariant) -> Path:
     """The local model file a variant names; refuses anything else."""
     text = variant.local_path
     given = Path(text)
+    name = printable(given.name)
     if "\x00" in text or not given.is_absolute():
-        raise SceneImportError("file_not_found", f"The model file does not exist: {given.name}")
+        raise SceneImportError("file_not_found", f"The model file does not exist: {name}")
     # Before any file system access: opening a network path authenticates to the remote host.
     if remote(given):
-        raise SceneImportError("file_not_found", f"{given.name} is on a network share; copy it first")
+        raise SceneImportError("file_not_found", f"{name} is on a network share; copy it first")
     if not given.is_file():
-        raise SceneImportError("file_not_found", f"The model file does not exist: {given.name}")
+        raise SceneImportError("file_not_found", f"The model file does not exist: {name}")
     real = Path(os.path.realpath(given))
     if network_path(str(real)):
-        raise SceneImportError("file_not_found", f"{given.name} is on a network share; copy it first")
+        raise SceneImportError("file_not_found", f"{name} is on a network share; copy it first")
     if real.suffix.lower() != given.suffix.lower():
-        raise SceneImportError("unsupported_format", f"{given.name} leads to {real.name}, not a glb, fbx or obj model")
+        raise SceneImportError(
+            "unsupported_format", f"{name} leads to {printable(real.name)}, not a glb, fbx or obj model"
+        )
     return given
 
 
@@ -303,7 +309,8 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             create_kwargs["template_file_path"] = str(settings["template"])
         project.create(str(model), **create_kwargs)
     except Exception as exc:  # noqa: BLE001 - Painter raises its own ProjectError, not a RuntimeError
-        return failed(f"Painter could not create a project from {model.name}: {exc}", "import_failed", warnings)
+        said = reason(exc, model, model.parent, output, output.parent)
+        return failed(f"Painter could not create a project from {model.name}: {said}", "import_failed", warnings)
     if not project.is_open():
         return failed(
             f"Painter did not open a project for {model.name}; nothing was imported", "import_failed", warnings
@@ -320,11 +327,14 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             warnings,
         )
     if problem is not None:
+        # Closing a project Painter is still loading has no predictable outcome, so it stays; until
+        # it is closed, the next import answers project_already_open.
         waiting = _modal_dialog()
         shown = f" and is showing a dialog ({waiting}) that waits for an answer" if waiting else ""
         return failed(
-            f"Painter is still loading {model.name}{shown}; the project opens when it finishes, "
-            "but nothing was read back",
+            f"Painter is still loading {model.name}{shown}; nothing was read back. The new project stays "
+            "open when Painter finishes: close it in Painter (discard it) before importing again, "
+            "or restart Painter if it stays busy.",
             "import_failed",
             warnings,
         )
@@ -403,18 +413,22 @@ def _settings(arguments: Dict[str, Any], extra: Dict[str, Any]) -> Dict[str, Any
 
 
 def _template(raw: Any) -> Path:
-    """The local Painter template (.spt) file *raw* names; refuses a link and anything on a network share."""
+    """The local Painter template (.spt) file *raw* names; refuses one reached through a link, and anything on a
+    network share."""
     refusal = SceneImportError("invalid_arguments", "template_path must be an existing local Painter template (.spt)")
     if not isinstance(raw, str) or "\x00" in raw:
         raise refusal
-    template = Path(raw).expanduser()
+    template = Path(local_form(raw)).expanduser()
     # Before any file system access: opening a network path authenticates to the remote host.
-    if not template.is_absolute() or template.suffix.lower() != ".spt" or remote(template) or is_link(template):
+    if not template.is_absolute() or template.suffix.lower() != ".spt" or remote(template):
         raise refusal
-    real = Path(os.path.realpath(template))
-    if network_path(str(real)) or not real.is_file():
+    # No link or junction on the way, at any level below the top folder.
+    if through_link(template):
         raise refusal
-    return template
+    real = resolved(template)
+    if real is None or not real.is_file():
+        raise refusal
+    return real
 
 
 def _open_project(project: Any, policy: str, label: str, warnings: List[ImportWarning]) -> Optional[Dict[str, Any]]:
@@ -432,7 +446,8 @@ def _open_project(project: Any, policy: str, label: str, warnings: List[ImportWa
         try:
             project.close()
         except Exception as exc:  # noqa: BLE001 - Painter raises its own ProjectError, not a RuntimeError
-            return failed(f"Painter could not close the open project: {exc}", "import_failed", warnings)
+            said = reason(exc, *([Path(str(path)), Path(str(path)).parent] if path else []))
+            return failed(f"Painter could not close the open project: {said}", "import_failed", warnings)
         if not project.is_open():
             return None
         return failed("Painter still has the project open after closing it", "import_failed", warnings)
@@ -661,10 +676,13 @@ def _texture_layers(
                     {"texture_set": texture_set_name(texture_set), "layer": label, "channels": sorted(channels)}
                 )
     except Exception as exc:  # noqa: BLE001 - the project exists; the textures are reported
+        folders = {path.parent for path in textures.values()} | ({_kept} if _kept is not None else set())
+        said = reason(exc, *textures.values(), *folders)
+        reached = f" reached only {len(layers)} texture set stack(s)" if layers else " could not be applied"
         warnings.append(
             _warning(
                 ImportWarningCode.MATERIAL_FALLBACK,
-                f"The project was created, but the listed textures could not be applied: {exc}",
+                f"The project was created, but the listed textures{reached}: {said}",
             )
         )
     return layers

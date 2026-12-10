@@ -17,9 +17,9 @@ SCENE_IMPORT_CAPABILITY: Dict[str, Any] = {
     "version": 1,
     "skill": "unreal-assets",
     "tool": "unreal_assets__import_asset",
-    # In order of preference. The import tool also takes glTF and OBJ, but only
-    # GLB and FBX were checked in a real editor. USD needs the USD Importer
-    # plugin and is not declared.
+    # In order of preference. A standard request also takes glTF (the older
+    # source_path arguments take OBJ too), but only GLB and FBX were checked in
+    # a real editor. USD needs the USD Importer plugin and is not declared.
     "formats": ["glb", "fbx"],
     "accepts_animation": True,
     # The import runs on the editor thread within one call, which the caller

@@ -10,6 +10,7 @@ next to the standard ones.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -22,6 +23,11 @@ from meshy_dcc_unreal.scene_import import FORMATS, import_to_scene
 TEXTURE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".tga")
 # A Meshy "FBX with textures" download: <stem>.fbx next to <stem>.png and <stem>_<map>.png.
 MESHY_SUFFIXES = {"base_color": "", "normal": "_normal", "metallic": "_metallic", "roughness": "_roughness"}
+
+
+def _file_name(path: Any) -> str:
+    """The last name of *path*, quoted, for a message: never the folders it is in."""
+    return repr(re.sub(r"[\x00-\x1f\x7f]", "", re.split(r"[\\/]", str(path))[-1])[:200])
 
 
 def local_file(path: Any) -> bool:
@@ -51,7 +57,8 @@ def import_model(
 ) -> dict:
     if not local_file(source_path):
         return skill_error(
-            "source_path must be an existing local file given by an absolute path", f"Not a file: {source_path!r}"
+            "source_path must be an existing local file given by an absolute path",
+            f"Not a file: {_file_name(source_path)}",
         )
     extension = os.path.splitext(source_path)[1].lower()
     if extension not in MODEL_EXTENSIONS:
@@ -62,7 +69,7 @@ def import_model(
         return skill_error(f"Unknown texture roles {unknown}", f"Use {', '.join(MESHY_SUFFIXES)}")
     for role, path in texture_files.items():
         if not local_file(path) or not path.lower().endswith(TEXTURE_EXTENSIONS):
-            return skill_error(f"textures.{role} must be an existing absolute image", f"Not usable: {path!r}")
+            return skill_error(f"textures.{role} must be an existing absolute image", f"Not usable: {_file_name(path)}")
     if not texture_files and extension == ".fbx":
         texture_files = meshy_texture_set(source_path)
     label = name or os.path.splitext(os.path.basename(source_path))[0]

@@ -11,7 +11,8 @@ handles the standard request:
   local files are copied, never a file on a network share or behind a link
   that leaves the model's folder (see :mod:`meshy_dcc_unreal._model_files`).
   A glTF that refers outside its folder and an FBX that names a texture on a
-  network share or another host are refused, as Unreal would open those paths.
+  network share or another host are refused, as Unreal would open those paths;
+  a model that cannot be read whole is refused as ``model_unreadable``.
 - The assets go into a new Content Browser folder ``/Game/Imports/<name>``
   (with a number added when the folder already holds assets) and are saved, so
   the project keeps them after the original and the work folder are deleted.
@@ -56,9 +57,11 @@ from meshy_dcc_unreal._model_files import (
     check_fbx,
     fbx_companions,
     file_name,
+    leads_out,
     listed_textures,
     missing_warnings,
     network_path,
+    reason,
     reference,
     remote,
 )
@@ -79,6 +82,7 @@ _CONTENT_PATH = re.compile(r"/Game(?:/\w+)+", re.UNICODE)
 _GLB_MAGIC = b"glTF"
 _GLB_JSON = 0x4E4F534A
 _MAX_GLTF_JSON_BYTES = 64 * 1024 * 1024
+_MAX_GLB_CHUNKS = 1000
 _MESH_CLASSES = ("StaticMesh", "SkeletalMesh")
 
 
@@ -152,46 +156,84 @@ def model_file(variant: AssetFileVariant) -> Path:
     """
     text = variant.local_path
     given = Path(text)
+    name = printable(given.name)
     if "\x00" in text or not given.is_absolute():
-        raise SceneImportError("file_not_found", f"The model file does not exist: {given.name}")
+        raise SceneImportError("file_not_found", f"The model file does not exist: {name}")
     # Before any file system access: opening a network path authenticates to the remote host.
     if remote(given):
-        raise SceneImportError("file_not_found", f"{given.name} is on a network share; copy it first")
+        raise SceneImportError("file_not_found", f"{name} is on a network share; copy it first")
     if not given.is_file():
-        raise SceneImportError("file_not_found", f"The model file does not exist: {given.name}")
+        raise SceneImportError("file_not_found", f"The model file does not exist: {name}")
     real = Path(os.path.realpath(given))
     if network_path(str(real)):
-        raise SceneImportError("file_not_found", f"{given.name} is on a network share; copy it first")
+        raise SceneImportError("file_not_found", f"{name} is on a network share; copy it first")
     if real.suffix.lower() != given.suffix.lower():
-        raise SceneImportError("unsupported_format", f"{given.name} leads to {real.name}, not a glb, gltf or fbx model")
+        raise SceneImportError(
+            "unsupported_format", f"{name} leads to {printable(real.name)}, not a glb, gltf or fbx model"
+        )
     return given
 
 
+def _single_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    """A JSON object, refused when it gives a key twice: readers differ on which one counts."""
+    document: Dict[str, Any] = {}
+    for key, value in pairs:
+        if key in document:
+            raise ValueError(f"the key {key[:100]!r} is given twice")
+        document[key] = value
+    return document
+
+
+def _glb_json(stream: Any) -> bytes:
+    """The JSON chunk of a GLB; raises ValueError when the file is not a whole GLB."""
+    header = stream.read(20)
+    if len(header) < 20:
+        raise ValueError("is too short for a GLB file")
+    magic, version, length, size, kind = struct.unpack("<4sIIII", header)
+    if magic != _GLB_MAGIC or version != 2 or kind != _GLB_JSON:
+        raise ValueError("has no glTF 2.0 header")
+    # The header gives the whole file's length: a shorter file was cut, and its binary chunk is not all there.
+    if length < 20 + size or os.fstat(stream.fileno()).st_size < length:
+        raise ValueError("is cut short")
+    if size > _MAX_GLTF_JSON_BYTES:
+        raise ValueError("has a JSON chunk larger than this connector reads")
+    text = stream.read(size)
+    if len(text) != size:
+        raise ValueError("is cut short")
+    # Each chunk after the JSON one ends inside that length too.
+    at, chunks = 20 + size, 1
+    while at + 8 <= length:
+        chunks += 1
+        stream.seek(at)
+        head = stream.read(8)
+        if len(head) < 8 or chunks > _MAX_GLB_CHUNKS:
+            raise ValueError("is cut short")
+        at += 8 + struct.unpack("<I", head[:4])[0]
+        if at > length:
+            raise ValueError("is cut short")
+    return text
+
+
 def _gltf_document(model: Path) -> Dict[str, Any]:
-    """The JSON document of a GLB (its JSON chunk) or a glTF file."""
+    """The JSON document of a GLB (its JSON chunk) or a glTF file; one that cannot be read whole is refused."""
     try:
         with model.open("rb") as stream:
             if model.suffix.lower() == ".gltf":
                 text = stream.read(_MAX_GLTF_JSON_BYTES + 1)
                 if len(text) > _MAX_GLTF_JSON_BYTES:
-                    raise ValueError("oversized JSON document")
+                    raise ValueError("is larger than this connector reads")
             else:
-                header = stream.read(20)
-                if len(header) < 20:
-                    raise ValueError("too short")
-                magic, version, _length, size, kind = struct.unpack("<4sIIII", header)
-                if magic != _GLB_MAGIC or version != 2 or kind != _GLB_JSON:
-                    raise ValueError("no glTF 2.0 header")
-                if size > _MAX_GLTF_JSON_BYTES:
-                    raise ValueError("oversized JSON chunk")
-                text = stream.read(size)
-                if len(text) != size:
-                    raise ValueError("truncated")
-            document = json.loads(text.decode("utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
-        raise SceneImportError("unsupported_format", f"{model.name} is not a glTF 2.0 file: {exc}") from None
+                text = _glb_json(stream)
+    except OSError as exc:
+        raise SceneImportError("model_unreadable", f"{model.name} could not be read ({reason(exc)})") from None
+    except ValueError as exc:
+        raise SceneImportError("model_unreadable", f"{model.name} {exc}") from None
+    try:
+        document = json.loads(text.decode("utf-8"), object_pairs_hook=_single_keys)
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise SceneImportError("model_unreadable", f"{model.name} has no readable glTF JSON: {exc}") from None
     if not isinstance(document, dict):
-        raise SceneImportError("unsupported_format", f"{model.name} has no glTF JSON document")
+        raise SceneImportError("model_unreadable", f"{model.name} has no glTF JSON document")
     return document
 
 
@@ -208,27 +250,33 @@ def gltf_companions(model: Path, plan: CopyPlan) -> Tuple[List[str], bool]:
     for section, suffixes in (("buffers", None), ("images", TEXTURE_SUFFIXES)):
         items = document.get(section) or []
         if not isinstance(items, list):
-            raise SceneImportError("unsupported_format", f"{model.name}: {section} is not a list")
+            raise SceneImportError("model_unreadable", f"{model.name}: {section} is not a list")
         for item in items:
             uri = item.get("uri") if isinstance(item, dict) else None
             if uri is None:
                 continue
             if not isinstance(uri, str):
-                raise SceneImportError("unsupported_format", f"{model.name}: a {section} uri is not text")
+                raise SceneImportError("model_unreadable", f"{model.name}: a {section} uri is not text")
             if uri.startswith("data:"):
                 continue
             written = None if "\\" in uri else reference(unquote(uri))
             if written is None:
                 raise SceneImportError(
                     "external_reference",
-                    f"{model.name} refers to {uri!r}, outside its folder; "
+                    f"{model.name} refers to {uri[:200]!r}, outside its folder; "
                     "import a GLB that embeds its buffers and images",
                 )
             if plan.add(model.parent / written, suffixes) is not None:
                 continue
+            if section == "buffers" and leads_out(model.parent, model.parent / written):
+                raise SceneImportError(
+                    "external_reference",
+                    f"{model.name} reads {uri[:200]!r}, which leads outside its folder or to a network share; "
+                    "import a GLB that embeds its buffers and images",
+                )
             if section == "buffers":
                 raise SceneImportError(
-                    "file_not_found", f"{model.name} reads {uri!r}, which is not a local file beside it"
+                    "file_not_found", f"{model.name} reads {uri[:200]!r}, which is not a local file beside it"
                 )
             missing.append(written.name)
     return list(dict.fromkeys(missing)), bool(document.get("images"))
@@ -506,6 +554,8 @@ def material_wiring(textures: Dict[str, Any]) -> List[Tuple[str, List[Tuple[str,
     """(role, [(sampler output, material property)]) for each texture that feeds the material.
 
     A separate metallic or roughness map wins over the packed metallic-roughness map for its output.
+    The packed map's red channel is not wired to ambient occlusion: glTF leaves it unspecified, and
+    exporters fill it with anything from black to white, so wiring it could darken the whole model.
     """
     plan: List[Tuple[str, List[Tuple[str, str]]]] = []
     for role in ("base_color", "normal", "metallic", "roughness", "emission"):
@@ -576,7 +626,8 @@ def import_to_scene(arguments: Dict[str, Any], editor: Optional[UnrealEditor] = 
     label = printable(descriptor_extra.get("display_name")) or printable(desc.asset_id) or model.stem
     copy_stem = file_name(model.stem, "model")[:_MAX_NAME] or "model"
     copy_name = f"{copy_stem}{model.suffix.lower()}"
-    plan = CopyPlan(model.parent, [copy_name], {f"{model.stem}.fbm": f"{copy_stem}.fbm"})
+    # The .fbm folder keeps its name: the FBX's relative texture paths run through it.
+    plan = CopyPlan(model.parent, [copy_name])
     has_images = False
     try:
         skipped: List[str] = []
@@ -589,7 +640,7 @@ def import_to_scene(arguments: Dict[str, Any], editor: Optional[UnrealEditor] = 
     except SceneImportError as exc:
         return failed(str(exc), exc.code, warnings)
     except OSError as exc:
-        return failed(f"Could not read {model.name}: {exc}", "copy_failed", warnings)
+        return failed(f"Could not read {model.name} ({reason(exc)})", "copy_failed", warnings)
     warnings.extend(missing_warnings(model.name, missing, refused, skipped))
 
     try:
@@ -608,7 +659,7 @@ def import_to_scene(arguments: Dict[str, Any], editor: Optional[UnrealEditor] = 
                 shutil.copyfile(source, destination)
             shutil.copyfile(model, work / copy_name)
         except OSError as exc:
-            return failed(f"Could not copy {model.name} for the import: {exc}", "copy_failed", warnings)
+            return failed(f"Could not copy {model.name} for the import ({reason(exc)})", "copy_failed", warnings)
         return _import(
             editor,
             desc,
@@ -671,7 +722,8 @@ def _import(
                 )
     except Exception as exc:  # noqa: BLE001 - the editor raises its own error types
         editor.delete_folder(folder)
-        return failed(f"Unreal could not import {model.name}: {exc}", "import_failed", warnings)
+        said = reason(exc, work_model, work_model.parent, model, model.parent)
+        return failed(f"Unreal could not import {model.name}: {said}", "import_failed", warnings)
     meshes = _meshes(assets)
     if not meshes:
         editor.delete_folder(folder)
@@ -767,7 +819,8 @@ def _material(
         material = editor.build_material(folder, name, usable)
         meshes = _meshes(editor.assets(folder))
     except Exception as exc:  # noqa: BLE001 - the model is imported; the material is reported
-        warnings.append(_warning(ImportWarningCode.MATERIAL_FALLBACK, f"The model keeps its own materials: {exc}"))
+        said = reason(exc, *usable.values(), *{os.path.dirname(path) for path in usable.values()})
+        warnings.append(_warning(ImportWarningCode.MATERIAL_FALLBACK, f"The model keeps its own materials: {said}"))
         return None
     kept = []
     for mesh in meshes:
