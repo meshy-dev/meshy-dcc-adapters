@@ -236,6 +236,42 @@ class MeshyCommandsTest < Minitest::Test
     end
   end
 
+  # The sidecar names (or erases) what the import placed in separate requests.
+  # A model window focused in between may hold an entity with the same
+  # persistent id; a request that passes the import's model_ref leaves it alone.
+  def test_a_rename_or_erase_meant_for_the_imported_model_refuses_another_focused_model
+    model.import_effect = definition_only_import
+    Dir.mktmpdir do |directory|
+      result = @commands.execute('meshy.import_model', 'path' => write_file(directory, 'chair.usdz'))
+      imported = result['imported_entities'].first['persistent_id']
+      ref = result['model_ref']
+      first = model
+      other = FakeModel.new
+      bystander = FakeGroup.new
+      bystander.instance_variable_set(:@id, imported)
+      bystander.name = 'Keep'
+      other.entities.add_imported(bystander)
+      Sketchup.active_model = other
+
+      [
+        ['entity.rename', { 'entity_id' => imported, 'name' => 'Chair', 'model_ref' => ref }],
+        ['entity.erase', { 'entity_ids' => [imported], 'model_ref' => ref }]
+      ].each do |name, params|
+        error = assert_raises(MeshyDcc::SketchupAdapter::HostRefusal) { @commands.execute(name, params) }
+        assert_equal 'model_changed', error.code
+      end
+      assert_equal 'Keep', bystander.name
+      assert_equal [bystander], other.entities.to_a
+      assert_equal 0, other.commits
+
+      Sketchup.active_model = first
+      renamed = @commands.execute('entity.rename', 'entity_id' => imported, 'name' => 'Chair', 'model_ref' => ref)
+      assert_equal 'Chair', renamed.dig('entity', 'name')
+      @commands.execute('entity.erase', 'entity_ids' => [imported], 'model_ref' => ref)
+      assert_equal 0, first.entities.length
+    end
+  end
+
   def test_meshy_import_that_adds_nothing_is_a_failed_read_back
     Dir.mktmpdir do |directory|
       error = assert_raises(MeshyDcc::SketchupAdapter::VerificationFailure) do

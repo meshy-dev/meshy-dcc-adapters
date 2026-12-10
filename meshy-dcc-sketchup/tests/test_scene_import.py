@@ -22,6 +22,8 @@ VERIFIED = {
     "tool": "meshy.import_model",
     "checks": [{"check": "imported_content_present"}],
 }
+# What meshy.import_model returns to name the model the import went into.
+MODEL_REF = 7
 
 
 def _glb(path: Path) -> Path:
@@ -96,6 +98,7 @@ class FakeBridge:
             "placed_definitions": [entity["definition_name"] for entity in self.entities],
             "unplaced_definitions": [],
             "readback": {"entities": self.entities, **self.counts, "complete": True},
+            "model_ref": MODEL_REF,
             "verification": VERIFIED,
             **self.extra,
         }
@@ -173,7 +176,7 @@ def test_standard_request_imports_places_and_reports_nodes(tmp_path, bridge):
     assert bridge.calls == [
         ("meshy.import_model", {"path": str(model.resolve()), "place": True}),
         ("model.list_entities", {"kind": "ComponentInstance", "limit": 500}),
-        ("entity.rename", {"entity_id": 41, "name": "Chair"}),
+        ("entity.rename", {"entity_id": 41, "name": "Chair", "model_ref": MODEL_REF}),
     ]
 
 
@@ -236,8 +239,39 @@ def test_an_import_that_places_empty_components_is_a_failure_and_removes_them(tm
     assert (result["success"], result["error"]) == (False, "nothing_imported")
     assert result["context"]["imported_nodes"] == []
     assert "no faces or edges" in result["context"]["error_message"]
-    assert ("entity.erase", {"entity_ids": [41, 42]}) in bridge.calls
+    assert ("entity.erase", {"entity_ids": [41, 42], "model_ref": MODEL_REF}) in bridge.calls
     assert "entity.rename" not in [method for method, _ in bridge.calls]
+
+
+def test_the_rename_and_the_cleanup_name_the_model_the_import_went_into(tmp_path, bridge):
+    # SketchUp refuses them while another model window is focused, so an entity
+    # there with the same persistent id is never renamed or erased.
+    model = _glb(tmp_path / "chair.glb")
+    named = _main()(**_request(model))
+    bridge.counts = {"face_count": 0, "edge_count": 0}
+    _main()(**_request(model))
+
+    writes = [call for call in bridge.calls if call[0] in ("entity.rename", "entity.erase")]
+    assert writes == [
+        ("entity.rename", {"entity_id": 41, "name": "Chair", "model_ref": MODEL_REF}),
+        ("entity.erase", {"entity_ids": [41], "model_ref": MODEL_REF}),
+    ]
+    assert "model_ref" not in named["context"]["extra"]
+
+
+def test_a_rename_refused_because_another_model_is_focused_is_a_warning(tmp_path, bridge):
+    bridge.rename_error = bridge_module.BridgeError(
+        "model_changed: another SketchUp model window is focused now", code="model_changed"
+    )
+    model = _glb(tmp_path / "chair.glb")
+
+    result = _main()(**_request(model))
+
+    assert result["success"] is True, result
+    assert result["context"]["imported_nodes"] == ["Chair"]
+    (warning,) = result["context"]["warnings"]
+    assert "could not be named Chair" in warning["message"]
+    assert "model_changed" in warning["message"]
 
 
 def test_an_empty_component_that_cannot_be_removed_is_named_in_the_failure(tmp_path, bridge):
@@ -327,7 +361,10 @@ def test_a_blank_display_name_falls_back_to_the_asset_id(tmp_path, bridge):
     request["descriptor"]["extra"]["display_name"] = "   "
 
     assert _main()(**request)["context"]["imported_nodes"] == ["Chair"]
-    assert ("entity.rename", {"entity_id": 41, "name": "Chair"}) in bridge.calls
+    assert (
+        "entity.rename",
+        {"entity_id": 41, "name": "Chair", "model_ref": MODEL_REF},
+    ) in bridge.calls
 
 
 def test_the_placed_component_does_not_count_its_own_name_as_taken(tmp_path, bridge):

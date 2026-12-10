@@ -154,8 +154,14 @@ def _taken_names(bridge: Any, own: set) -> Optional[set]:
     }
 
 
-def _name_placed(bridge: Any, readback: Any, label: str, warnings: List[ImportWarning]) -> None:
-    """Name each placed component *label*, numbered when the name is taken; update *readback*."""
+def _name_placed(
+    bridge: Any, readback: Any, label: str, model_ref: Any, warnings: List[ImportWarning]
+) -> None:
+    """Name each placed component *label*, numbered when the name is taken; update *readback*.
+
+    *model_ref* names the model the import went into; SketchUp refuses the rename while
+    another model window is focused.
+    """
     entities = readback.get("entities") if isinstance(readback, dict) else None
     placed = [
         entity
@@ -177,7 +183,9 @@ def _name_placed(bridge: Any, readback: Any, label: str, warnings: List[ImportWa
                 number += 1
                 name = f"{label}_{number}"
         try:
-            renamed = bridge.call(RENAME_METHOD, entity_id=entity["persistent_id"], name=name)
+            renamed = bridge.call(
+                RENAME_METHOD, entity_id=entity["persistent_id"], name=name, model_ref=model_ref
+            )
             require_verification(RENAME_METHOD, renamed)
         except (BridgeError, WriteVerificationError) as exc:
             warnings.append(
@@ -202,8 +210,9 @@ def _empty(readback: Any) -> bool:
     )
 
 
-def _remove_empty(bridge: Any, readback: Dict[str, Any], file_name: str) -> str:
-    """Erase the empty components just placed; the failure message says what is left."""
+def _remove_empty(bridge: Any, readback: Dict[str, Any], model_ref: Any, file_name: str) -> str:
+    """Erase the empty components just placed (in the model *model_ref* names); the failure
+    message says what is left."""
     ids = [
         entity["persistent_id"]
         for entity in readback.get("entities") or []
@@ -211,7 +220,7 @@ def _remove_empty(bridge: Any, readback: Dict[str, Any], file_name: str) -> str:
     ]
     message = f"Import finished but {file_name} placed components with no faces or edges"
     try:
-        erased = bridge.call(ERASE_METHOD, entity_ids=ids)
+        erased = bridge.call(ERASE_METHOD, entity_ids=ids, model_ref=model_ref)
         require_verification(ERASE_METHOD, erased)
     except (BridgeError, WriteVerificationError) as exc:
         return f"{message}; they could not be removed ({exc}) and stay in the model."
@@ -296,13 +305,14 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         return _failed(f"SketchUp could not import {path.name}: {exc}", exc.code, warnings)
 
     readback = result.get("readback")
+    model_ref = result.get("model_ref")
     if _node_names(readback) and _empty(readback):
         return _failed(
-            _remove_empty(bridge, readback, path.name), "nothing_imported", warnings
+            _remove_empty(bridge, readback, model_ref, path.name), "nothing_imported", warnings
         )
     if _node_names(readback):
         label = str((desc.extra or {}).get("display_name") or "").strip() or desc.asset_id.strip()
-        _name_placed(bridge, readback, label, warnings)
+        _name_placed(bridge, readback, label, model_ref, warnings)
     nodes = _node_names(readback)
     if not nodes:
         return _failed(
@@ -320,7 +330,11 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
                 + ", ".join(map(str, unplaced)),
             )
         )
-    details = {key: value for key, value in result.items() if key not in ("verification", "path")}
+    details = {
+        key: value
+        for key, value in result.items()
+        if key not in ("verification", "path", "model_ref")
+    }
     outcome = ImportToSceneResult(
         success=True,
         imported_nodes=nodes,
