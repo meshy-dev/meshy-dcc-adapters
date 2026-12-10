@@ -1296,12 +1296,10 @@ def test_a_junction_beside_the_model_is_not_followed(download, tmp_path, monkeyp
     (download / "textures" / "maps").mkdir(parents=True)
     (download / "textures" / "maps" / "secret.png").write_bytes(b"\x89PNG")
     (download / "textures" / "own.png").write_bytes(b"\x89PNG")
-    # Python before 3.12 cannot tell a junction on its own; the package's check stands in here.
+    # Stands in for a junction, which only Windows can make (see the NTFS test below).
     junction = download / "textures" / "maps"
-    real_check = scene_import._is_link_or_reparse
-    monkeypatch.setattr(
-        scene_import, "_is_link_or_reparse", lambda path: path == junction or real_check(path)
-    )
+    real_check = scene_import._is_link
+    monkeypatch.setattr(scene_import, "_is_link", lambda path: path == junction or real_check(path))
     transport = FakeTransport(folder=str(tmp_path / "project"))
     (tmp_path / "project").mkdir()
 
@@ -1448,11 +1446,8 @@ def test_a_cloud_placeholder_beside_the_model_is_copied(download, tmp_path, monk
 
 def test_a_mtllib_line_keeps_its_local_libraries(download, tmp_path):
     (download / "wood.png").write_bytes(b"\x89PNG")
-    model = _obj(
-        download,
-        "mtllib chair.mtl //attacker.invalid/share/extra.mtl\r\nv 0 0 0\r\n",
-        "newmtl m\nmap_Kd wood.png\n",
-    )
+    model = _obj(download, "", "newmtl m\nmap_Kd wood.png\n")
+    model.write_bytes(b"mtllib chair.mtl //attacker.invalid/share/extra.mtl\r\nv 0 0 0\r\n")
 
     persisted = scene_import.persist_sources(model, {}, tmp_path / "kept", "a")
 
