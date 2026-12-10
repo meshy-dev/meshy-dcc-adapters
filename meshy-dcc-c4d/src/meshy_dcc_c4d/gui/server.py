@@ -35,6 +35,11 @@ HOST_PID_ENV = "MESHY_DCC_C4D_HOST_PID"
 HOST_VERSION_ENV = "MESHY_DCC_C4D_HOST_VERSION"
 START_OPERATION_ENV = "MESHY_DCC_START_OPERATION_ID"
 SCENE_POLL_SECS = 5.0
+HOST_RETRY_SECS = 2.0
+# Refused connections in a row before the instance stops counting as ready:
+# the plugin's listener is gone. A busy Cinema 4D (a dialog, a render) still
+# accepts and only answers late, which never counts.
+UNREACHABLE_LIMIT = 3
 UNSAVED_DETAIL = (
     "Cinema 4D has unsaved changes. Save what should be kept, then stop with "
     "--discard-unsaved once the user agrees to lose the rest."
@@ -100,6 +105,8 @@ class Cinema4dGuiServer(DccServerBase):
         self._monitor: Optional[threading.Thread] = None
         self._scene: Optional[str] = None
         self._capabilities: dict[str, Any] = {}
+        self._skill_loaded = False
+        self._unreachable = 0
         self.ready = False
 
     def _version_string(self) -> str:
@@ -139,8 +146,9 @@ class Cinema4dGuiServer(DccServerBase):
             self._host_driver.stop()
 
     def _set_ready(self, ready: bool) -> None:
-        if ready and not self.ready:
+        if ready and not self._skill_loaded:
             self.load_skill("cinema4d-scene")
+            self._skill_loaded = True
         self.ready = ready
         handle = self._handle
         if handle is not None:
@@ -160,25 +168,41 @@ class Cinema4dGuiServer(DccServerBase):
         )
 
     def _watch_host(self) -> None:
-        """Mark the instance ready once Cinema 4D answers; keep the scene name current."""
+        """Mark the instance ready while Cinema 4D answers; keep the scene name current."""
         interval = 1.0
         while not self._stop_monitor.wait(interval):
+            interval = self._check_host()
+
+    def _check_host(self) -> float:
+        """Look at Cinema 4D once; return when to look again."""
+        try:
+            health = self._transport.health()
+        except TransportError as exc:
+            if exc.code == "unreachable":
+                self._unreachable += 1
+                if self.ready and self._unreachable >= UNREACHABLE_LIMIT:
+                    logger.warning(
+                        "The Meshy DCC plugin in Cinema 4D stopped answering (%s); "
+                        "the instance is not ready until it answers again",
+                        exc,
+                    )
+                    self._set_ready(False)
+            return HOST_RETRY_SECS
+        self._unreachable = 0
+        if not self.ready:
+            self._set_ready(True)
+        self._label_scene(health)
+        return SCENE_POLL_SECS
+
+    def _label_scene(self, health: Mapping[str, Any]) -> None:
+        document = health.get("document") or {}
+        scene = str(document.get("name") or "") or None
+        if scene != self._scene:
+            self._scene = scene
             try:
-                health = self._transport.health()
-            except TransportError:
-                interval = 2.0
-                continue
-            if not self.ready:
-                self._set_ready(True)
-            interval = SCENE_POLL_SECS
-            document = health.get("document") or {}
-            scene = str(document.get("name") or "") or None
-            if scene != self._scene:
-                self._scene = scene
-                try:
-                    self.update_gateway_metadata(scene=scene)
-                except Exception as exc:  # noqa: BLE001 - only a label
-                    logger.debug("scene label not updated: %s", exc)
+                self.update_gateway_metadata(scene=scene)
+            except Exception as exc:  # noqa: BLE001 - only a label
+                logger.debug("scene label not updated: %s", exc)
 
 
 # ---------------------------------------------------------------------------
@@ -258,16 +282,21 @@ def process_is_alive(pid: int) -> bool:
 
 
 def _watch_stdin(stopped: threading.Event) -> None:
-    """The plugin closes our standard input when Cinema 4D shuts down."""
-    stream = sys.stdin
+    """The plugin closes our standard input when Cinema 4D shuts down.
+
+    A read error counts as closed too: on Windows, reading a pipe whose writer
+    is gone can raise instead of returning end of file.
+    """
+    stream = getattr(sys.stdin, "buffer", None) if sys.stdin is not None else None
     if stream is None:
         return
     try:
-        while stream.buffer.read(4096):
+        while stream.read(4096):
             pass
-    except (OSError, ValueError, AttributeError):
-        return
-    stopped.set()
+    except (OSError, ValueError):
+        pass
+    finally:
+        stopped.set()
 
 
 def run_gui_bridge(environ: Optional[Mapping[str, str]] = None) -> int:

@@ -32,7 +32,8 @@ package's Python and an `install-receipt.json`. `<preferences>` is
 `~/Library/Preferences/Maxon/<install folder>_<id>` on macOS. Without
 `--dcc-path` every Cinema 4D installation's preferences get the plugin, except
 releases before R23, whose Python 2.7 cannot run it; with
-`--dcc-path <Cinema 4D executable>` only that installation's. The folders that
+`--dcc-path <Cinema 4D executable>` only that installation's (on macOS the
+`Cinema 4D.app` bundle or the binary inside it). The folders that
 c4dpy, Commandline, Team Render and the Agent use (`_p`, `_x`, `_c`, `_s`,
 `_m`) are left alone. `--plugins-dir` (or `MESHY_DCC_C4D_PLUGINS_DIR`) names the
 plugin folder directly, for example one passed to Cinema 4D in
@@ -47,29 +48,45 @@ declares `capabilities.scene_import` (skill `cinema4d-scene`, tool
 `get_scene` and `get_status`. Every call runs on Cinema 4D's main thread; one
 the main thread cannot start before its deadline is dropped, never run late.
 The plugin restarts a sidecar that exits and stops it when Cinema 4D quits;
-the sidecar unregisters then.
+the sidecar unregisters then. If the plugin stops answering while Cinema 4D
+keeps running, the instance counts as booting until it answers again. The
+plugin accepts one request line of at most 1 MiB per connection, which has to
+arrive within 5 seconds.
 
 `import_model` takes the standard import request:
 
-- Before Cinema 4D sees the file, the model and every file in
+- Before Cinema 4D sees the file, the model and every picture in
   `descriptor.extra.textures` are copied to a folder that stays:
   `<document folder>/tex/meshy_imports/<asset>-<time>-<id>/` for a saved
   document, else `<MESHY_DCC_DATA_DIR>/c4d/imports/` (or
-  `MESHY_DCC_C4D_IMPORT_DIR`) with an `unsaved_document` warning. For FBX and
-  OBJ the texture and MTL files beside the model (and in a `textures`, `tex`,
-  `images`, `maps` or `<name>.fbm` folder) go along; a GLB carries its own.
-  The scene never points into the download folder, which Meshy DCC deletes
-  after the import. Extra textures are kept but not assigned to materials,
-  which the result says in a warning.
+  `MESHY_DCC_C4D_IMPORT_DIR`) with a warning (code `unknown`, detail
+  `unsaved_document`). For FBX and OBJ the pictures and MTL files beside the
+  model (and in a `textures`, `tex`, `images`, `maps` or `<name>.fbm` folder)
+  go along, and so do the pictures an OBJ's MTL names, also from subfolders;
+  a GLB carries its own. The scene never points into the download folder,
+  which Meshy DCC deletes after the import. Extra textures are kept but not
+  assigned to materials, which the result says in a warning.
+- Only files inside the model's folder are taken from what the model and its
+  MTL name: a reference that leaves the folder (an absolute path elsewhere,
+  `..` past it, a symbolic link out of it) or that is not a picture is never
+  read or copied, and one the copy cannot keep is reported as
+  `missing_textures`. Map paths in the copied MTL become relative with forward
+  slashes. No file overwrites another in the copy; an extra texture whose name
+  is taken gets a numbered one.
 - Cinema 4D merges the copy without importer dialogs. The document's frame
   rate and time range stay as they were; a change the importer made is put
   back and reported as a warning. The new objects, materials and layers are
   one undo step.
-- `imported_nodes` lists the new top-level object names. An import that adds
-  no object fails with `nothing_imported`; the empty root a glTF file without
-  content leaves behind is removed and counts as nothing. `placement`,
+- `imported_nodes` lists the new top-level object names. A merge Cinema 4D
+  reports as failed, or one that adds no object, is taken back out: the
+  objects, materials and layers it left are removed, no undo step is made, and
+  the import fails with `merge_failed` or `nothing_imported`. The empty root a
+  glTF file without content leaves behind counts as no object. `placement`,
   `target_collection` and `skip_existing` are not applied and say so in a
   warning.
+- The whole call answers within Meshy DCC Core's 120 seconds for an import.
+  A merge that Cinema 4D's main thread cannot start in time (a modal dialog, a
+  render) is dropped and fails with `timeout`; it never runs later.
 - Animated glTF and FBX files keep their tracks (`accepts_animation: true`).
 
 When `meshy-dcc start-instance` started Cinema 4D, `meshy-dcc stop-instance`
@@ -82,7 +99,9 @@ to `meshy-dcc-c4d-<Cinema 4D pid>-plugin.log` next to it.
 To remove the plugin, run `bin/meshy-dcc-c4d uninstall --gui --yes --json`
 and restart Cinema 4D. It deletes only plugin folders whose receipt says this
 adapter wrote them; the list it works from is
-`<state>/gui-plugin.json`.
+`<state>/gui-plugin.json`. With `--plugins-dir`, `MESHY_DCC_C4D_PLUGINS_DIR`
+or `--dcc-path` it removes only the plugin in the folder they name.
+`--plugins-dir` and `--dcc-path` need `--gui`.
 
 ### Headless service
 
@@ -176,7 +195,8 @@ integer from `c4d.GetC4DVersion()`; it covers R23 to 2027. `doctor`, `verify`,
 `get_status` and every tool check the build Cinema 4D reports. A build older
 than the matrix, between its ranges, unrecognised, or with a Python 2 `c4dpy`
 is refused. A build newer than the matrix still runs, and its results carry a
-`host_warning` (`host_not_verified` for imports), because Cinema 4D's API may
+`host_warning` (for imports a warning with code `unknown` and detail
+`host_not_verified`), because Cinema 4D's API may
 have moved. `doctor` and `verify` embed the verdict as `host_matrix`.
 
 Every mutating tool reads its change back before reporting success: document mutations

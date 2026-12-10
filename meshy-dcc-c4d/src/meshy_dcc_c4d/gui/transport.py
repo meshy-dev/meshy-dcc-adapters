@@ -21,8 +21,10 @@ from uuid import uuid4
 
 MAX_MESSAGE_BYTES = 1024 * 1024
 HEALTH_TIMEOUT_SECS = 8.0
-# Core gives a scene import call 120 s; the merge has to answer inside that.
-IMPORT_TIMEOUT_SECS = 300.0
+# Meshy DCC Core gives a scene import call 120 s in all. The merge gets at most
+# this; the plugin drops it unrun if Cinema 4D's main thread cannot start it in
+# time, and the answer (with its 5 s grace) still arrives before Core gives up.
+IMPORT_TIMEOUT_SECS = 100.0
 QUIT_TIMEOUT_SECS = 60.0
 INSPECT_TIMEOUT_SECS = 30.0
 
@@ -67,13 +69,19 @@ class SceneTransport(abc.ABC):
         """Top-level objects, materials and layers of the active document."""
 
     @abc.abstractmethod
-    def import_file(self, path: str, *, materials: bool = True) -> dict[str, Any]:
+    def import_file(
+        self, path: str, *, materials: bool = True, timeout: Optional[float] = None
+    ) -> dict[str, Any]:
         """Merge *path* into the active document as one undo step.
 
         Returns the new top-level ``objects`` (``name``, ``type``,
         ``descendants``), ``materials``, ``layers``, ``restored_settings``
         (document settings the importer changed and that were put back),
-        ``textures`` and ``missing_textures``.
+        ``textures`` and ``missing_textures``. A merge that fails or adds no
+        object leaves nothing in the scene and raises ``merge_failed`` or
+        ``nothing_imported``. *timeout* (seconds, at most
+        ``IMPORT_TIMEOUT_SECS``) is how long the merge may take to start and
+        answer; a merge Cinema 4D could not start by then never runs.
         """
 
     @abc.abstractmethod
@@ -134,10 +142,11 @@ class PluginBridgeTransport(SceneTransport):
     def inspect_scene(self) -> dict[str, Any]:
         return self.call("scene.inspect", timeout=INSPECT_TIMEOUT_SECS)
 
-    def import_file(self, path: str, *, materials: bool = True) -> dict[str, Any]:
-        return self.call(
-            "scene.import", timeout=IMPORT_TIMEOUT_SECS, path=path, materials=materials
-        )
+    def import_file(
+        self, path: str, *, materials: bool = True, timeout: Optional[float] = None
+    ) -> dict[str, Any]:
+        limit = IMPORT_TIMEOUT_SECS if timeout is None else min(timeout, IMPORT_TIMEOUT_SECS)
+        return self.call("scene.import", timeout=limit, path=path, materials=materials)
 
     def request_quit(self, discard_unsaved: bool) -> dict[str, Any]:
         return self.call(
@@ -158,34 +167,44 @@ class PluginBridgeTransport(SceneTransport):
         payload = json.dumps(envelope, separators=(",", ":"), allow_nan=False).encode("utf-8")
         if len(payload) > MAX_MESSAGE_BYTES:
             raise TransportError("Request exceeds 1 MiB", "bad_request")
+        # Once an import is sent, anything short of a proper answer leaves its outcome unknown.
+        unknown = method == "scene.import"
         sent = False
         try:
             with socket.create_connection(
                 (self._config.host, self._config.port), timeout=min(timeout, 10.0)
             ) as connection:
-                # A little longer than the plugin's own deadline, so its timeout answer arrives.
-                connection.settimeout(timeout + 5.0)
                 connection.sendall(payload + b"\n")
                 sent = True
-                raw = _read_line(connection)
+                # A little longer than the plugin's own deadline, so its timeout answer arrives.
+                raw = _read_line(connection, time.monotonic() + timeout + 5.0)
+        except TransportError as exc:
+            exc.outcome_unknown = unknown
+            raise
         except OSError as exc:
             raise TransportError(
                 "Cinema 4D did not answer at %s (%s)" % (self.endpoint, type(exc).__name__),
                 "timeout_running" if sent else "unreachable",
-                outcome_unknown=sent and method == "scene.import",
+                outcome_unknown=sent and unknown,
             ) from exc
         try:
             response = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as exc:
-            raise TransportError("Cinema 4D returned invalid JSON", "bad_response") from exc
+            raise TransportError(
+                "Cinema 4D returned invalid JSON", "bad_response", outcome_unknown=unknown
+            ) from exc
         if not isinstance(response, dict) or response.get("jsonrpc") != "2.0":
-            raise TransportError("Cinema 4D returned an invalid response", "bad_response")
+            raise TransportError(
+                "Cinema 4D returned an invalid response", "bad_response", outcome_unknown=unknown
+            )
         if not hmac.compare_digest(str(response.get("id") or ""), request_id):
-            raise TransportError("Cinema 4D answered another request", "bad_response")
+            raise TransportError(
+                "Cinema 4D answered another request", "bad_response", outcome_unknown=unknown
+            )
         error = response.get("error")
         if error is not None:
             if not isinstance(error, dict):
-                raise TransportError(str(error), "host_error")
+                raise TransportError(str(error), "host_error", outcome_unknown=unknown)
             code = str(error.get("code") or "host_error")
             data = error.get("data")
             raise TransportError(
@@ -196,23 +215,34 @@ class PluginBridgeTransport(SceneTransport):
             )
         result = response.get("result")
         if not isinstance(result, dict):
-            raise TransportError("Cinema 4D returned no result for %s" % method, "bad_response")
+            raise TransportError(
+                "Cinema 4D returned no result for %s" % method,
+                "bad_response",
+                outcome_unknown=unknown,
+            )
         return result
 
 
-def _read_line(connection: socket.socket) -> bytes:
+def _read_line(connection: Any, deadline: Optional[float] = None) -> bytes:
+    """One answer line of at most ``MAX_MESSAGE_BYTES``, all of it before *deadline*."""
     data = bytearray()
-    while len(data) <= MAX_MESSAGE_BYTES:
+    while True:
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise socket.timeout("Cinema 4D's answer did not arrive in time")
+            connection.settimeout(remaining)
         chunk = connection.recv(65536)
         if not chunk:
             break
         newline = chunk.find(b"\n")
         if newline >= 0:
-            data.extend(chunk[:newline])
-            return bytes(data)
+            chunk = chunk[:newline]
+        if len(data) + len(chunk) > MAX_MESSAGE_BYTES:
+            raise TransportError("Cinema 4D's answer exceeds 1 MiB", "bad_response")
         data.extend(chunk)
-    if len(data) > MAX_MESSAGE_BYTES:
-        raise TransportError("Cinema 4D's answer exceeds 1 MiB", "bad_response")
+        if newline >= 0:
+            return bytes(data)
     if not data:
         raise TransportError("Cinema 4D closed the connection without an answer", "bad_response")
     return bytes(data)

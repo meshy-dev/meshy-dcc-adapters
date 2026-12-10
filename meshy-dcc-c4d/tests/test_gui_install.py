@@ -54,6 +54,8 @@ def test_discovery_finds_only_gui_preference_folders(maxon):
     [
         "C:/Program Files/Maxon Cinema 4D 2027/Cinema 4D.exe",
         "/Applications/Maxon Cinema 4D 2027/Cinema 4D.app",
+        # What Core's catalog passes on macOS: the binary inside the bundle.
+        "/Applications/Maxon Cinema 4D 2027/Cinema 4D.app/Contents/MacOS/Cinema 4D",
     ],
 )
 def test_dcc_path_narrows_discovery_to_that_installation(maxon, executable):
@@ -192,3 +194,38 @@ def test_cli_install_and_uninstall_gui_keep_the_receipt_in_state_root(maxon, tmp
 
     assert removed["plugin_folders"] == [str(plugins.absolute() / "meshy_dcc_c4d")]
     assert not (plugins / "meshy_dcc_c4d").exists()
+
+
+def test_uninstall_with_the_plugins_dir_variable_leaves_the_real_preferences_alone(maxon, tmp_path):
+    plugin_install.install_gui(execute=True, environ=maxon)
+    isolated = tmp_path / "isolated"
+    environ = dict(maxon, MESHY_DCC_C4D_PLUGINS_DIR=str(isolated))
+    plugin_install.install_gui(execute=True, environ=environ)
+
+    planned = plugin_install.uninstall_gui(execute=False, environ=environ)
+    removed = plugin_install.uninstall_gui(execute=True, environ=environ)
+
+    assert planned["plugin_folders"] == [str(isolated / "meshy_dcc_c4d")]
+    assert removed["plugin_folders"] == [str(isolated / "meshy_dcc_c4d")]
+    root = Path(maxon["MESHY_DCC_C4D_PREFS_ROOT"])
+    assert len(list(root.glob("*/plugins/meshy_dcc_c4d"))) == 2
+    central = json.loads((Path(maxon["MESHY_DCC_C4D_STATE_DIR"]) / "gui-plugin.json").read_text())
+    assert len(central["plugin_folders"]) == 2
+
+
+def test_macos_preferences_follow_the_given_home(monkeypatch, tmp_path):
+    monkeypatch.setattr(plugin_install.os, "name", "posix")
+    monkeypatch.setattr(plugin_install.sys, "platform", "darwin")
+
+    root = plugin_install.default_prefs_root({"HOME": str(tmp_path)})
+
+    assert root == tmp_path / "Library" / "Preferences" / "Maxon"
+
+
+@pytest.mark.parametrize("option", ["--plugins-dir", "--dcc-path"])
+def test_cli_rejects_gui_options_without_gui(capsys, tmp_path, option):
+    code = server.main(["install", option, str(tmp_path), "--json"])
+
+    result = json.loads(capsys.readouterr().out)
+    assert code != 0
+    assert (result["status"], result["operation"]) == ("failed", "arguments")

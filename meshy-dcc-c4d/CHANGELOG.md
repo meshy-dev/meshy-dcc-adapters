@@ -36,9 +36,13 @@ adapter this one was forked from.
   as a `c4d` instance, declares `capabilities.scene_import` (glb, fbx, obj,
   with animation) and serves the `cinema4d-scene` skill: `import_model`, `get_scene` and
   `get_status`. Imports copy the model and its textures to a folder that
-  stays, merge without dialogs on the main thread, keep the frame rate and
-  time range, and make the import one undo step. A start-instance stop refuses
-  while documents have unsaved changes unless asked to discard them.
+  stays (only pictures and MTL files inside the model's folder, never over
+  one another), merge without dialogs on the main thread, keep the frame rate
+  and time range, and make the import one undo step; a merge that fails or
+  adds no object is taken back out of the scene. An import answers within
+  Core's 120 seconds, and a merge Cinema 4D could not start in time never
+  runs. A start-instance stop refuses while documents have unsaved changes
+  unless asked to discard them.
 - `serve --project` declares `capabilities.scene_import: false`.
 - Cinema 4D 2027 is in the compatibility matrix. Every tool now checks the
   build Cinema 4D reports: older, unlisted and unknown builds are refused, and

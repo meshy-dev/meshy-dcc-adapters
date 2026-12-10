@@ -49,7 +49,10 @@ class Cinema4dMcpServer(DccServerBase):
 
         # This service edits .c4d files on disk, never the scene open in
         # Cinema 4D, so it tells the gateway it does not import into a scene.
-        publish_scene_import(handle, supported=False)
+        # The other capability keys are written back with it.
+        self._gateway_capabilities = publish_scene_import(
+            handle, getattr(self, "_gateway_capabilities", None), supported=False
+        )
         return handle
 
     def _version_string(self):
@@ -276,6 +279,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return run_gui_bridge()
         _run_server(args.project)
         return 0
+    gui_only = getattr(args, "plugins_dir", None) is not None or getattr(args, "dcc_path", None)
+    if gui_only and not getattr(args, "gui", False):
+        # --plugins-dir and --dcc-path belong to --gui; never fall back to the c4dpy lifecycle.
+        outcome = failure_outcome("arguments", "arguments", INSTALL_EXIT_PREFLIGHT)
+        _print_doctor_result(outcome.result, json_output=True)
+        return outcome.exit_code
     if getattr(args, "gui", False):
         if getattr(args, "project", None) is not None:
             outcome = failure_outcome("arguments", "arguments", INSTALL_EXIT_PREFLIGHT)

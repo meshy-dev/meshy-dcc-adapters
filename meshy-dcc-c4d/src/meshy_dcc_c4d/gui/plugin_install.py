@@ -18,7 +18,9 @@ Cinema 4D with ``g_additionalModulePath``.
 Each installed folder carries ``install-receipt.json``; the list of installed
 folders is also kept in ``<state>/gui-plugin.json`` so ``uninstall --gui``
 finds a folder given with ``--plugins-dir``. Uninstall removes only folders
-whose receipt says this adapter wrote them.
+whose receipt says this adapter wrote them; with ``--plugins-dir``,
+``MESHY_DCC_C4D_PLUGINS_DIR`` or ``--dcc-path`` it removes only the plugin in
+the folder they name.
 """
 
 from __future__ import annotations
@@ -73,7 +75,8 @@ def default_prefs_root(environ: Optional[Mapping[str, str]] = None) -> Optional[
         appdata = source.get("APPDATA", "").strip()
         return Path(appdata) / "Maxon" if appdata else None
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Preferences" / "Maxon"
+        home = source.get("HOME", "").strip()
+        return (Path(home) if home else Path.home()) / "Library" / "Preferences" / "Maxon"
     return None
 
 
@@ -92,9 +95,17 @@ def is_gui_prefs_folder(path: Path) -> bool:
 
 
 def install_folder_name(dcc_path: Path) -> str:
-    """``Maxon Cinema 4D 2027`` for ``.../Maxon Cinema 4D 2027/Cinema 4D.exe`` (or ``.app``)."""
+    """``Maxon Cinema 4D 2027`` for ``.../Maxon Cinema 4D 2027/Cinema 4D.exe``.
+
+    On macOS the path may be the bundle (``.../Cinema 4D.app``) or, as Meshy
+    DCC Core passes it, the binary inside it
+    (``.../Cinema 4D.app/Contents/MacOS/Cinema 4D``).
+    """
     path = Path(dcc_path)
-    if path.suffix.lower() in (".exe", ".app") or path.name.lower() == "cinema 4d":
+    for item in (path, *path.parents):
+        if item.suffix.lower() == ".app":
+            return item.parent.name
+    if path.suffix.lower() == ".exe" or path.name.lower() == "cinema 4d":
         path = path.parent
     return path.name
 
@@ -279,8 +290,16 @@ def _installed_folders(
     environ: Optional[Mapping[str, str]],
     state_dir: Optional[Path] = None,
 ) -> list[Path]:
+    source = os.environ if environ is None else environ
     candidates: list[Path] = []
-    if plugins_dir is None and dcc_path is None:
+    # A named folder or installation narrows the removal to it; only without
+    # one does the list of every installed folder count.
+    named = (
+        plugins_dir is not None
+        or dcc_path is not None
+        or bool(source.get(PLUGINS_DIR_ENV, "").strip())
+    )
+    if not named:
         central = _read_json(state_root(environ, state_dir) / CENTRAL_RECEIPT) or {}
         candidates.extend(
             Path(item) for item in central.get("plugin_folders") or [] if isinstance(item, str)

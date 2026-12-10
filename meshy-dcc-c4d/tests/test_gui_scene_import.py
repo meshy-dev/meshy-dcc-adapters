@@ -8,12 +8,18 @@ from __future__ import annotations
 import dataclasses
 import json
 import shutil
+import threading
+import types
 from pathlib import Path
 from typing import Any, Optional
 
 import pytest
 import yaml
-from meshy_dcc_core.asset_import import ImportToSceneRequest, ImportToSceneResult
+from meshy_dcc_core.asset_import import (
+    ImportToSceneRequest,
+    ImportToSceneResult,
+    ImportWarningCode,
+)
 
 from meshy_dcc_c4d import capability
 from meshy_dcc_c4d.gui import scene_import, tools
@@ -32,7 +38,9 @@ class FakeTransport(SceneTransport):
         self.build = build
         self.nodes = list(nodes)
         self.imports: list[tuple[str, bool]] = []
+        self.timeouts: list[Optional[float]] = []
         self.seen_files: list[str] = []
+        self.merged = True
         self.error: Optional[TransportError] = None
         self.quit_error: Optional[TransportError] = None
 
@@ -46,8 +54,11 @@ class FakeTransport(SceneTransport):
     def inspect_scene(self) -> dict[str, Any]:
         return {"document": self.document, "objects": []}
 
-    def import_file(self, path: str, *, materials: bool = True) -> dict[str, Any]:
+    def import_file(
+        self, path: str, *, materials: bool = True, timeout: Optional[float] = None
+    ) -> dict[str, Any]:
         self.imports.append((path, materials))
+        self.timeouts.append(timeout)
         self.seen_files = sorted(
             str(item.relative_to(Path(path).parent)).replace("\\", "/")
             for item in Path(path).parent.rglob("*")
@@ -56,7 +67,7 @@ class FakeTransport(SceneTransport):
         if self.error is not None:
             raise self.error
         return {
-            "merged": True,
+            "merged": self.merged,
             "objects": [
                 {"name": name, "type": "Null", "descendants": 2} for name in self.nodes
             ],
@@ -115,8 +126,8 @@ def test_standard_request_imports_and_returns_a_standard_result(download, tmp_pa
     assert Path(imported).parent.parent == document / "tex" / "meshy_imports"
     assert context.extra["stored_in"] == "document_folder"
     assert context.extra["undo_step"] is True
-    codes = [warning.code for warning in context.warnings]
-    assert "unsaved_document" not in codes
+    details = [warning.detail for warning in context.warnings]
+    assert "unsaved_document" not in details
     # The importer's frame-rate change was undone and is reported.
     assert any("fps" in warning.message for warning in context.warnings)
 
@@ -192,7 +203,8 @@ def test_unsaved_document_keeps_files_in_the_connector_data_folder(download, tmp
     assert result["success"] is True
     assert context["extra"]["stored_in"] == "connector_data"
     assert Path(context["extra"]["import_folder"]).parent == imports
-    assert "unsaved_document" in [warning["code"] for warning in context["warnings"]]
+    unsaved = [w for w in context["warnings"] if w.get("detail") == "unsaved_document"]
+    assert [w["code"] for w in unsaved] == ["unknown"]
 
 
 def test_unsaved_document_defaults_under_the_meshy_dcc_data_folder(tmp_path):
@@ -303,7 +315,9 @@ def test_out_of_matrix_hosts_are_refused_or_warned(monkeypatch, download, tmp_pa
     status = tools.get_status()
 
     assert warned["success"] is True
-    assert "host_not_verified" in [item["code"] for item in warned["context"]["warnings"]]
+    warnings = warned["context"]["warnings"]
+    unverified = [w for w in warnings if w.get("detail") == "host_not_verified"]
+    assert [w["code"] for w in unverified] == ["unknown"]
     assert status["context"]["ready"] is True
     assert status["context"]["host_matrix"]["status"] == "too_new"
 
@@ -498,8 +512,8 @@ def test_textures_copied_next_to_the_document_are_not_reported_as_left_behind(tm
     kept = project / "tex" / "meshy_imports" / "chair-1" / "wood.png"
     result_textures = [{"owner": "Wood", "file": "wood.png", "resolved": str(kept)}]
     original = transport.import_file
-    transport.import_file = lambda path, materials=True: dict(
-        original(path, materials=materials), textures=result_textures
+    transport.import_file = lambda path, materials=True, timeout=None: dict(
+        original(path, materials=materials, timeout=timeout), textures=result_textures
     )
 
     result = scene_import.import_model(transport, **_request(project / "chair.fbx"))
@@ -543,4 +557,425 @@ def test_mtllib_may_name_several_libraries(tmp_path):
     model = tmp_path / "chair.obj"
     model.write_text("mtllib a.mtl b.mtl\nv 0 0 0\n", encoding="utf-8")
 
-    assert scene_import._obj_references(model) == ["a.mtl", "one.png", "b.mtl", "two.png"]
+    (tmp_path / "one.png").write_bytes(b"\x89PNG")
+    (tmp_path / "two.png").write_bytes(b"\x89PNG")
+
+    found = scene_import._obj_references(model)
+
+    assert [relative.as_posix() for _source, relative in found.files] == [
+        "a.mtl",
+        "one.png",
+        "b.mtl",
+        "two.png",
+    ]
+    assert found.missing == []
+
+
+# ---------------------------------------------------------------------------
+# Rework: failed merges, what may be copied, the time budget, declarations
+# ---------------------------------------------------------------------------
+
+
+def _obj(download: Path, obj: str, mtl: Optional[str] = None, name: str = "chair.mtl") -> Path:
+    (download / "chair.glb").unlink(missing_ok=True)
+    model = download / "chair.obj"
+    model.write_text(obj, encoding="utf-8")
+    if mtl is not None:
+        target = download / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(mtl, encoding="utf-8")
+    return model
+
+
+def test_a_merge_cinema4d_reports_as_failed_is_a_failure(download, tmp_path):
+    transport = FakeTransport(folder=str(tmp_path), nodes=())
+    transport.merged = False
+
+    result = scene_import.import_model(transport, **_request(download / "chair.glb"))
+
+    assert result["success"] is False
+    assert result["error"] == "merge_failed"
+    assert not list((tmp_path / "tex" / "meshy_imports").iterdir())
+
+    transport.nodes = ["Half"]
+    half = scene_import.import_model(transport, **_request(download / "chair.glb"))
+
+    assert half["success"] is False
+    assert half["error"] == "merge_failed"
+    assert half["context"]["imported_nodes"] == []
+
+
+def test_a_nothing_imported_refusal_from_cinema4d_leaves_no_copy(download, tmp_path):
+    transport = FakeTransport(folder=str(tmp_path))
+    transport.error = TransportError("no object", "nothing_imported")
+
+    result = scene_import.import_model(transport, **_request(download / "chair.glb"))
+
+    assert result["error"] == "nothing_imported"
+    assert not list((tmp_path / "tex" / "meshy_imports").iterdir())
+
+
+def test_an_obj_cannot_make_the_import_read_files_outside_its_folder(
+    download, tmp_path, monkeypatch
+):
+    secret = tmp_path / "secret"
+    secret.mkdir()
+    (secret / "keys.mtl").write_text("newmtl x\nmap_Kd stolen.png\n", encoding="utf-8")
+    (secret / "stolen.png").write_bytes(b"\x89PNG")
+    (secret / "passwd").write_text("root:x:0:0", encoding="utf-8")
+    model = _obj(
+        download,
+        "mtllib %s\nmtllib ../../secret/keys.mtl\nmtllib ../../secret/passwd\nv 0 0 0\n"
+        % (secret / "keys.mtl"),
+    )
+    read: list[Path] = []
+    real_open, real_read_text = Path.open, Path.read_text
+    monkeypatch.setattr(
+        Path, "open", lambda self, *a, **k: read.append(self) or real_open(self, *a, **k)
+    )
+    monkeypatch.setattr(
+        Path, "read_text", lambda self, *a, **k: read.append(self) or real_read_text(self, *a, **k)
+    )
+
+    persisted = scene_import.persist_sources(model, {}, tmp_path / "kept", "a")
+
+    assert all(secret not in path.resolve().parents for path in read)
+    assert [path.name for path in persisted.files] == ["chair.obj"]
+
+
+def test_symlinks_out_of_the_download_folder_are_not_followed(download, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.png").write_bytes(b"\x89PNG")
+    (download / "linked").symlink_to(outside, target_is_directory=True)
+    model = _obj(download, "mtllib chair.mtl\nv 0 0 0\n", "newmtl m\nmap_Kd linked/secret.png\n")
+
+    persisted = scene_import.persist_sources(model, {}, tmp_path / "kept", "a")
+
+    assert sorted(path.name for path in persisted.files) == ["chair.mtl", "chair.obj"]
+
+
+def test_a_texture_path_with_dot_dot_is_kept_without_crashing(download, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "n.png").write_bytes(b"\x89PNG")
+    request = _request(download / "chair.glb")
+    request["descriptor"]["extra"] = {
+        "textures": {"normal": str(download / ".." / ".." / "elsewhere" / "n.png")}
+    }
+    transport = FakeTransport(folder=str(tmp_path))
+
+    result = scene_import.import_model(transport, **request)
+
+    assert result["success"] is True
+    assert transport.seen_files == ["chair.glb", "textures/normal_n.png"]
+
+
+def test_extra_textures_must_be_pictures(download, tmp_path):
+    key = tmp_path / "id_rsa"
+    key.write_text("PRIVATE", encoding="utf-8")
+    request = _request(download / "chair.glb")
+    request["descriptor"]["extra"] = {"textures": {"normal": str(key)}}
+    transport = FakeTransport(folder=str(tmp_path))
+
+    result = scene_import.import_model(transport, **request)
+
+    assert result["success"] is True
+    assert transport.seen_files == ["chair.glb"]
+    warnings = result["context"]["warnings"]
+    assert any(w["code"] == "missing_textures" and "normal" in w["message"] for w in warnings)
+
+
+def test_files_bound_for_the_same_name_are_all_kept(download, tmp_path):
+    (download / "chair.glb").unlink()
+    (download / "chair.fbx").write_bytes(b"Kaydara FBX Binary")
+    (download / "textures").mkdir()
+    (download / "textures" / "normal_wood.png").write_bytes(b"beside the model")
+    other = tmp_path / "other"
+    (other / "a").mkdir(parents=True)
+    (other / "wood.png").write_bytes(b"extra normal")
+    (other / "x.png").write_bytes(b"base color")
+    (other / "a" / "x.png").write_bytes(b"base_color")
+    textures = {
+        "normal": str(other / "wood.png"),
+        "base color": str(other / "x.png"),
+        "base_color": str(other / "a" / "x.png"),
+    }
+
+    persisted = scene_import.persist_sources(
+        download / "chair.fbx", textures, tmp_path / "kept", "a"
+    )
+
+    contents = sorted(path.read_bytes() for path in persisted.files)
+    assert contents == sorted(
+        [b"Kaydara FBX Binary", b"beside the model", b"extra normal", b"base color", b"base_color"]
+    )
+    assert len({str(path).casefold() for path in persisted.files}) == 5
+    assert (persisted.folder / "textures" / "normal_wood.png").read_bytes() == b"beside the model"
+    assert persisted.textures["normal"].read_bytes() == b"extra normal"
+
+
+def test_an_mtl_in_a_subfolder_brings_the_maps_it_names(download, tmp_path):
+    (download / "mtl").mkdir()
+    (download / "mtl" / "wood.png").write_bytes(b"\x89PNG")
+    (download / "custom").mkdir()
+    (download / "custom" / "bump.png").write_bytes(b"\x89PNG")
+    model = _obj(
+        download,
+        "mtllib mtl/chair.mtl\nv 0 0 0\n",
+        "newmtl m\nmap_Kd wood.png\nmap_Bump ../custom/bump.png\n",
+        name="mtl/chair.mtl",
+    )
+    transport = FakeTransport(folder=str(tmp_path))
+
+    result = scene_import.import_model(transport, **_request(model))
+
+    assert result["success"] is True
+    assert transport.seen_files == ["chair.obj", "custom/bump.png", "mtl/chair.mtl", "mtl/wood.png"]
+
+
+def test_absolute_and_backslashed_map_paths_inside_the_download_are_kept(download, tmp_path):
+    (download / "custom").mkdir()
+    (download / "custom" / "albedo.png").write_bytes(b"\x89PNG")
+    (download / "win").mkdir()
+    (download / "win" / "rough.png").write_bytes(b"\x89PNG")
+    model = _obj(
+        download,
+        "mtllib chair.mtl\nv 0 0 0\n",
+        "newmtl m\nmap_Kd %s\nmap_Pr win\\rough.png\n" % (download / "custom" / "albedo.png"),
+    )
+    transport = FakeTransport(folder=str(tmp_path))
+
+    result = scene_import.import_model(transport, **_request(model))
+
+    assert transport.seen_files == ["chair.mtl", "chair.obj", "custom/albedo.png", "win/rough.png"]
+    folder = Path(result["context"]["extra"]["import_folder"])
+    assert (folder / "chair.mtl").read_text(encoding="utf-8") == (
+        "newmtl m\nmap_Kd custom/albedo.png\nmap_Pr win/rough.png\n"
+    )
+
+
+def test_maps_the_mtl_names_but_the_download_lacks_are_reported(download, tmp_path):
+    model = _obj(
+        download,
+        "mtllib chair.mtl\nv 0 0 0\n",
+        "newmtl m\nmap_Kd gone.png\nmap_Ks notes.txt\n",
+    )
+    transport = FakeTransport(folder=str(tmp_path))
+
+    result = scene_import.import_model(transport, **_request(model))
+
+    assert transport.seen_files == ["chair.mtl", "chair.obj"]
+    missing = [w for w in result["context"]["warnings"] if w["code"] == "missing_textures"]
+    assert missing and "gone.png" in missing[0]["message"]
+
+
+def test_textures_left_in_a_symlinked_download_folder_are_noticed(tmp_path):
+    real = tmp_path / "private"
+    (real / "dl").mkdir(parents=True)
+    link = tmp_path / "var"
+    link.symlink_to(real, target_is_directory=True)
+    result = {"textures": [{"file": "a.png", "resolved": str(real / "dl" / "a.png")}]}
+
+    warnings = scene_import._texture_warnings(result, link / "dl", link / "kept")
+
+    assert any("download folder" in warning.message for warning in warnings)
+
+
+def test_the_import_gives_cinema4d_only_what_is_left_of_cores_budget(download, tmp_path):
+    import time
+
+    transport = FakeTransport(folder=str(tmp_path))
+
+    scene_import.import_model(
+        transport, deadline=time.monotonic() + 30, **_request(download / "chair.glb")
+    )
+    scene_import.import_model(transport, **_request(download / "chair.glb"))
+
+    first, second = transport.timeouts
+    assert first is not None and 0 < first <= 30
+    assert second is not None and 0 < second <= 110
+
+
+def test_an_import_out_of_time_before_the_merge_does_not_reach_cinema4d(download, tmp_path):
+    import time
+
+    transport = FakeTransport(folder=str(tmp_path))
+
+    result = scene_import.import_model(
+        transport, deadline=time.monotonic() + 1, **_request(download / "chair.glb")
+    )
+
+    assert result["success"] is False
+    assert result["error"] == "timeout"
+    assert transport.imports == []
+    assert not list((tmp_path / "tex" / "meshy_imports").iterdir())
+
+
+def test_the_import_tool_stays_inside_cores_120_second_budget(download, monkeypatch):
+    tools_yaml = yaml.safe_load((GUI_SKILL / "tools.yaml").read_text(encoding="utf-8"))
+    hints = {item["name"]: item["timeout_hint_secs"] for item in tools_yaml["tools"]}
+    assert hints["import_model"] <= 120
+
+    transport = FakeTransport()
+    monkeypatch.setattr(tools, "transport_from_env", lambda: transport)
+    tools.import_model(**_request(download / "chair.glb"))
+
+    (timeout,) = transport.timeouts
+    assert timeout is not None and 0 < timeout <= 110
+
+
+def test_every_warning_code_is_a_standard_one(download, tmp_path, monkeypatch):
+    standard = {
+        value for key, value in vars(ImportWarningCode).items() if key.isupper()
+    }
+    newer = FakeTransport(folder="", build=2028100)
+    monkeypatch.setattr(tools, "transport_from_env", lambda: newer)
+    request = _request(download / "chair.glb", placement={"position": [1, 2, 3]})
+    request["descriptor"]["extra"] = {"textures": {"normal": str(tmp_path / "missing.png")}}
+
+    result = tools.import_model(
+        environ={"MESHY_DCC_C4D_IMPORT_DIR": str(tmp_path / "imports")}, **request
+    )
+
+    codes = {warning["code"] for warning in result["context"]["warnings"]}
+    assert len(codes) >= 3
+    assert codes <= standard
+
+
+def test_an_object_without_a_name_is_reported_by_its_type(download, tmp_path):
+    transport = FakeTransport(folder=str(tmp_path), nodes=("",))
+
+    result = scene_import.import_model(transport, **_request(download / "chair.glb"))
+
+    assert result["context"]["imported_nodes"] == ["Null"]
+
+
+def test_the_lifeline_counts_a_broken_stdin_as_closed(monkeypatch):
+    from meshy_dcc_c4d.gui import server as gui
+
+    class Broken:
+        def read(self, size):
+            raise OSError("the pipe broke")
+
+    monkeypatch.setattr(gui.sys, "stdin", types.SimpleNamespace(buffer=Broken()))
+    stopped = threading.Event()
+
+    gui._watch_stdin(stopped)
+
+    assert stopped.is_set()
+
+
+def test_headless_server_keeps_the_other_capabilities(monkeypatch):
+    from meshy_dcc_c4d import server
+
+    handle = Handle()
+    monkeypatch.setattr(server.DccServerBase, "start", lambda self, **kwargs: handle)
+    monkeypatch.setattr(server.DccServerBase, "__init__", lambda self, options=None: None)
+    monkeypatch.setattr(server.DccServerOptions, "from_env", lambda *args, **kwargs: None)
+    instance = server.Cinema4dMcpServer()
+    instance._gateway_capabilities = {"timeline": {"version": 1}}
+
+    instance.start()
+
+    assert handle.extras["capabilities"] == {"timeline": {"version": 1}, "scene_import": False}
+    assert instance._gateway_capabilities == handle.extras["capabilities"]
+
+
+def _gui_server(monkeypatch, transport):
+    from meshy_dcc_c4d.gui import server as gui
+
+    monkeypatch.setattr(gui.DccServerOptions, "from_env", lambda *args, **kwargs: None)
+    monkeypatch.setattr(gui.DccServerBase, "__init__", lambda self, options=None: None)
+    monkeypatch.setattr(gui, "AdapterReadinessBinder", lambda server: None)
+    instance = gui.Cinema4dGuiServer(transport, host_pid=4242, host_version="2027.1.0")
+    states = []
+
+    def set_ready(self, ready):
+        states.append(ready)
+        self.ready = ready
+
+    monkeypatch.setattr(gui.Cinema4dGuiServer, "_set_ready", set_ready)
+    instance.update_gateway_metadata = lambda **kwargs: None
+    return instance, states
+
+
+def test_an_instance_whose_plugin_stopped_answering_is_no_longer_ready(monkeypatch):
+    transport = FakeTransport()
+    instance, states = _gui_server(monkeypatch, transport)
+    instance._check_host()
+    assert states == [True]
+
+    def refused():
+        raise TransportError("refused", "unreachable")
+
+    transport.health = refused
+    for _ in range(5):
+        instance._check_host()
+
+    assert states == [True, False]
+
+    transport.health = FakeTransport().health
+    instance._check_host()
+    assert states == [True, False, True]
+
+
+def test_a_busy_cinema4d_keeps_its_instance_ready(monkeypatch):
+    transport = FakeTransport()
+    instance, states = _gui_server(monkeypatch, transport)
+    instance._check_host()
+
+    def busy():
+        raise TransportError("no answer", "timeout_running")
+
+    transport.health = busy
+    for _ in range(5):
+        instance._check_host()
+
+    assert states == [True]
+
+
+def test_a_latin1_mtl_still_gets_its_map_paths_fixed(download, tmp_path):
+    (download / "custom").mkdir()
+    (download / "custom" / "albedo.png").write_bytes(b"\x89PNG")
+    model = _obj(download, "mtllib chair.mtl\nv 0 0 0\n")
+    (download / "chair.mtl").write_bytes(
+        b"newmtl Mat\xe9riau\nmap_Kd " + str(download / "custom" / "albedo.png").encode() + b"\n"
+    )
+
+    persisted = scene_import.persist_sources(model, {}, tmp_path / "kept", "a")
+
+    copied = (persisted.folder / "chair.mtl").read_bytes()
+    assert copied == b"newmtl Mat\xe9riau\nmap_Kd custom/albedo.png\n"
+
+
+def test_a_copy_that_fails_halfway_leaves_no_folder(download, tmp_path, monkeypatch):
+    (download / "chair.glb").unlink()
+    (download / "chair.fbx").write_bytes(b"Kaydara FBX Binary")
+    (download / "wood.png").write_bytes(b"\x89PNG")
+    real_copy = shutil.copy2
+    copies = []
+
+    def disk_full(source, target):
+        copies.append(source)
+        if len(copies) == 2:
+            raise OSError(28, "No space left on device")
+        return real_copy(source, target)
+
+    monkeypatch.setattr(scene_import.shutil, "copy2", disk_full)
+    transport = FakeTransport(folder=str(tmp_path))
+
+    result = scene_import.import_model(transport, **_request(download / "chair.fbx"))
+
+    assert result["error"] == "copy_failed"
+    assert not list((tmp_path / "tex" / "meshy_imports").iterdir())
+
+
+def test_get_scene_refuses_a_build_the_matrix_rules_out(monkeypatch):
+    old = FakeTransport(build=20000)
+    monkeypatch.setattr(tools, "transport_from_env", lambda: old)
+
+    result = tools.get_scene()
+
+    assert result["success"] is False
+    assert result["error"] == "unsupported_host"

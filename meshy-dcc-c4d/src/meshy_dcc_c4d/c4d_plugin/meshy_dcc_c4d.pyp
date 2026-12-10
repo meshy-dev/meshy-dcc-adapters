@@ -19,12 +19,15 @@ What it does, all inside the running Cinema 4D:
 3. ``scene.import`` merges a file into the active document without importer
    dialogs, keeps the document's frame rate and time settings, finds the new
    top-level objects, materials and layers by comparing the document before
-   and after, and makes them one undo step.
+   and after, and makes them one undo step. A merge that fails or adds no
+   object is taken back out: whatever it left is removed and no undo step is
+   made.
 
 The plugin never evaluates source text and never touches a file other than the
 one it was asked to merge.
 """
 
+import collections
 import hmac
 import json
 import os
@@ -49,8 +52,10 @@ PROTOCOL = 1
 SIDECAR_FILE = "sidecar.json"
 MAX_MESSAGE_BYTES = 1024 * 1024
 MAX_CONNECTIONS = 8
+# The whole request line has to arrive within this, however slowly it trickles.
 READ_TIMEOUT_SECS = 5.0
-MAX_REQUEST_SECS = 600.0
+# Meshy DCC Core gives a scene import call 120 s; no request may wait longer.
+MAX_REQUEST_SECS = 115.0
 MAX_SIDECAR_RESTARTS = 5
 RESTART_WINDOW_SECS = 600.0
 SIDECAR_STOP_SECS = 5.0
@@ -273,7 +278,8 @@ def _texture_assets(doc):
         _log("texture list unavailable: %s" % error)
         return []
     textures = []
-    for item in assets[: _MAX_LISTED * 4]:
+    # All of them: an import compares the lists before and after; only the report is trimmed.
+    for item in assets:
         owner = item.get("owner")
         name = str(item.get("assetname") or item.get("filename") or "")
         filename = str(item.get("filename") or "")
@@ -285,10 +291,24 @@ def _texture_assets(doc):
     return textures
 
 
+def _texture_key(item):
+    return item["owner"], item["file"], item.get("resolved")
+
+
 def _texture_report(textures, before=()):
-    """Split *textures* not in *before* into found and missing files."""
-    seen = {(item["owner"], item["file"]) for item in before}
-    new = [item for item in textures if (item["owner"], item["file"]) not in seen]
+    """Split *textures* not in *before* into found and missing files.
+
+    *before* is a multiset: a second material of the same name using the same
+    file is new, and so are its textures.
+    """
+    seen = collections.Counter(_texture_key(item) for item in before)
+    new = []
+    for item in textures:
+        key = _texture_key(item)
+        if seen[key]:
+            seen[key] -= 1
+        else:
+            new.append(item)
     used = [item for item in new if "resolved" in item]
     missing = [item for item in new if "resolved" not in item]
     return used[:_MAX_LISTED], missing[:_MAX_LISTED]
@@ -344,6 +364,15 @@ def inspect_scene(_params):
     }
 
 
+def _remove(items):
+    """Take *items* back out of the document."""
+    for item in items:
+        try:
+            item.Remove()
+        except Exception as error:  # noqa: BLE001 - remove what can be removed
+            _log("could not remove %s after a failed merge: %s" % (item.GetName(), error))
+
+
 def import_file(params):
     path = params.get("path")
     if not isinstance(path, str) or not os.path.isabs(path) or not os.path.isfile(path):
@@ -366,36 +395,42 @@ def import_file(params):
     new_objects = _new(objects_before, _top_objects(doc))
     new_materials = _new(materials_before, _materials(doc))
     new_layers = _new(layers_before, _layers(doc))
-    if new_objects and not new_materials and all(_is_empty_null(obj) for obj in new_objects):
-        # The glTF importer adds its scene root even when the file holds nothing.
-        for obj in new_objects:
-            obj.Remove()
-        new_objects = []
     restored = _restore_document_state(doc, state_before)
     added = new_objects + new_materials + new_layers
-    if added:
-        # The merge ran without undo; these entries make the whole import one undo step.
-        doc.StartUndo()
-        try:
-            for item in added:
-                doc.AddUndo(c4d.UNDOTYPE_NEWOBJ, item)
-        finally:
-            doc.EndUndo()
-    c4d.EventAdd()
-    if not merged and not added:
+    # all() of no objects is true; the glTF importer adds an empty scene root
+    # even when the file holds nothing.
+    if not merged or all(_is_empty_null(obj) for obj in new_objects):
+        # Nothing half-imported stays behind: objects, stray materials and layers go, no undo step.
+        _remove(added)
+        c4d.EventAdd()
+        data = {"restored_settings": restored, "removed": len(added)}
+        if not merged:
+            raise BridgeFailure(
+                "merge_failed",
+                "Cinema 4D could not merge %s; its importer may be missing or the file "
+                "unreadable" % os.path.basename(path),
+                data,
+            )
         raise BridgeFailure(
-            "merge_failed",
-            "Cinema 4D could not merge %s; its importer may be missing or the file unreadable"
-            % os.path.basename(path),
-            {"restored_settings": restored},
+            "nothing_imported",
+            "Cinema 4D merged %s but it added no object" % os.path.basename(path),
+            data,
         )
+    # The merge ran without undo; these entries make the whole import one undo step.
+    doc.StartUndo()
+    try:
+        for item in added:
+            doc.AddUndo(c4d.UNDOTYPE_NEWOBJ, item)
+    finally:
+        doc.EndUndo()
+    c4d.EventAdd()
     used, missing = _texture_report(_texture_assets(doc), textures_before)
     return {
         "merged": merged,
         "objects": [_object_info(obj) for obj in new_objects[:_MAX_LISTED]],
         "materials": [material.GetName() for material in new_materials[:_MAX_LISTED]],
         "layers": [layer.GetName() for layer in new_layers[:_MAX_LISTED]],
-        "undo_step": bool(added),
+        "undo_step": True,
         "restored_settings": restored,
         "textures": used,
         "missing_textures": missing,
@@ -478,20 +513,31 @@ class _Pending(object):
         self.error = None
 
 
-def _read_line(connection):
+def _read_line(connection, deadline=None):
+    """One request line of at most ``MAX_MESSAGE_BYTES``, all of it before *deadline*.
+
+    The deadline covers the whole line, so a connection that sends a byte now
+    and then cannot hold one of the few connection slots.
+    """
+    if deadline is None:
+        deadline = time.monotonic() + READ_TIMEOUT_SECS
     data = bytearray()
-    while len(data) <= MAX_MESSAGE_BYTES:
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise socket.timeout("the request did not arrive in time")
+        connection.settimeout(remaining)
         chunk = connection.recv(65536)
         if not chunk:
-            break
+            return bytes(data)
         newline = chunk.find(b"\n")
         if newline >= 0:
-            data.extend(chunk[:newline])
-            return bytes(data)
+            chunk = chunk[:newline]
+        if len(data) + len(chunk) > MAX_MESSAGE_BYTES:
+            raise ValueError("request exceeds 1 MiB")
         data.extend(chunk)
-    if len(data) > MAX_MESSAGE_BYTES:
-        raise ValueError("request exceeds 1 MiB")
-    return bytes(data)
+        if newline >= 0:
+            return bytes(data)
 
 
 def sidecar_argv(plugin_dir):
@@ -554,10 +600,14 @@ class Bridge(object):
         self.restarts = []
         self.quit_after_reply = None
         self.sidecar_lock = threading.Lock()
+        # Read on the main thread in start(); the watcher thread restarts the
+        # sidecar without calling into Cinema 4D.
+        self.host_version = None
 
     # -- lifecycle ----------------------------------------------------------
 
     def start(self):
+        self.host_version = host_version_label(c4d.GetC4DVersion())
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         listener.bind(("127.0.0.1", 0))
         listener.listen(MAX_CONNECTIONS)
@@ -580,16 +630,17 @@ class Bridge(object):
                 pass
         with self.lock:
             pending, self.queue = self.queue, []
-        for item in pending:
-            item.state = "dropped"
-            item.error = BridgeFailure("host_stopping", "Cinema 4D is shutting down")
-            item.done.set()
+            for item in pending:
+                if item.state == "queued":
+                    item.state = "dropped"
+                    item.error = BridgeFailure("host_stopping", "Cinema 4D is shutting down")
+                item.done.set()
 
     # -- sidecar ------------------------------------------------------------
 
     def _launch_sidecar(self):
         argv = sidecar_argv(self.plugin_dir)
-        version = host_version_label(c4d.GetC4DVersion())
+        version = self.host_version or "unknown"
         environment = sidecar_environment(dict(os.environ), self.port, self.token, version)
         options = {
             "stdin": subprocess.PIPE,
@@ -620,6 +671,7 @@ class Bridge(object):
         process = self.process
         if process is None or process.poll() is None:
             return
+        _close_stdin(process)
         now = time.monotonic()
         self.restarts = [item for item in self.restarts if now - item < RESTART_WINDOW_SECS]
         if len(self.restarts) >= MAX_SIDECAR_RESTARTS:
@@ -637,18 +689,19 @@ class Bridge(object):
     def _stop_sidecar(self):
         with self.sidecar_lock:
             process, self.process = self.process, None
-        if process is None or process.poll() is not None:
+        if process is None:
             return
         # Closing stdin asks the sidecar to unregister and exit.
-        try:
-            process.stdin.close()
-        except OSError:
-            pass
+        _close_stdin(process)
         deadline = time.monotonic() + SIDECAR_STOP_SECS
         while process.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
         if process.poll() is None:
             process.kill()
+            try:
+                process.wait(timeout=1.0)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
 
     # -- network side -------------------------------------------------------
 
@@ -674,13 +727,15 @@ class Bridge(object):
         request_id = None
         quit_requested = None
         try:
-            connection.settimeout(READ_TIMEOUT_SECS)
             envelope = json.loads(_read_line(connection).decode("utf-8"))
             if not isinstance(envelope, dict):
                 raise ValueError("request must be an object")
             request_id = envelope.get("id")
             token = envelope.get("token")
-            if not isinstance(token, str) or not hmac.compare_digest(token, self.token):
+            # Bytes: compare_digest refuses str with characters outside ASCII.
+            if not isinstance(token, str) or not hmac.compare_digest(
+                token.encode("utf-8"), self.token.encode("utf-8")
+            ):
                 raise PermissionError("invalid token")
             method = envelope.get("method")
             params = envelope.get("params")
@@ -692,25 +747,26 @@ class Bridge(object):
                 deadline = min(deadline, time.monotonic() + (deadline_ms / 1000.0 - time.time()))
             pending = _Pending(method, params, deadline)
             with self.lock:
+                if self.stopping.is_set():
+                    raise BridgeFailure("host_stopping", "Cinema 4D is shutting down")
                 self.queue.append(pending)
             c4d.SpecialEventAdd(PLUGIN_ID)
             pending.done.wait(max(0.0, deadline - time.monotonic()))
             with self.lock:
-                finished = pending.done.is_set()
-                if not finished and pending.state == "queued":
+                if pending.state == "queued":
                     # The main thread skips it now; it never runs late.
                     pending.state = "expired"
-            if not finished or pending.state == "expired":
+                state, result, error = pending.state, pending.result, pending.error
+            if state in ("expired", "running"):
                 # "timeout": never ran. "timeout_running": still running, outcome unknown.
-                code = "timeout" if pending.state == "expired" else "timeout_running"
+                code = "timeout" if state == "expired" else "timeout_running"
                 response = {
                     "error": {
                         "code": code,
                         "message": "Cinema 4D did not answer %s before the deadline" % method,
                     }
                 }
-            elif pending.error is not None:
-                error = pending.error
+            elif error is not None:
                 response = {
                     "error": {
                         "code": getattr(error, "code", "host_error"),
@@ -719,18 +775,21 @@ class Bridge(object):
                     }
                 }
             else:
-                response = {"result": pending.result}
+                response = {"result": result}
                 if method == "session.quit":
                     quit_requested = pending.params.get("discard_unsaved") is True
         except PermissionError:
             response = {"error": {"code": "unauthorized", "message": "invalid token"}}
+        except BridgeFailure as error:
+            response = {
+                "error": {"code": error.code, "message": error.message, "data": error.data}
+            }
         except Exception as error:  # noqa: BLE001 - every request gets an answer
             response = {"error": {"code": "bad_request", "message": str(error)[:500]}}
         try:
             response["jsonrpc"] = "2.0"
             response["id"] = request_id
-            payload = json.dumps(response, separators=(",", ":"), default=str).encode("utf-8")
-            connection.sendall(payload + b"\n")
+            connection.sendall(_answer(response) + b"\n")
         except Exception:  # noqa: BLE001
             pass
         finally:
@@ -741,7 +800,8 @@ class Bridge(object):
             self.slots.release()
         if quit_requested is not None:
             # Quit only after the answer has left.
-            self.quit_after_reply = quit_requested
+            with self.lock:
+                self.quit_after_reply = quit_requested
             c4d.SpecialEventAdd(PLUGIN_ID)
 
     # -- main thread --------------------------------------------------------
@@ -772,7 +832,8 @@ class Bridge(object):
                 # Under the lock, so the waiting side never sees "done" without the result.
                 pending.state = "done"
                 pending.done.set()
-        discard, self.quit_after_reply = self.quit_after_reply, None
+        with self.lock:
+            discard, self.quit_after_reply = self.quit_after_reply, None
         if discard is not None:
             self._quit(discard)
 
@@ -784,8 +845,39 @@ class Bridge(object):
             _log("quit cancelled: a document has unsaved changes")
             return
         _log("quitting Cinema 4D")
-        self.stop()
+        # The bridge stays up until C4DPL_ENDACTIVITY: if the quit is cancelled
+        # (a render, another plugin's prompt), Cinema 4D keeps a working bridge.
         c4d.CallCommand(QUIT_COMMAND)
+
+
+def _encode(response):
+    return json.dumps(response, separators=(",", ":"), default=str).encode("utf-8")
+
+
+def _answer(response):
+    """The answer line; the result's longest lists are halved (``truncated``) until it fits."""
+    payload = _encode(response)
+    result = response.get("result")
+    while len(payload) > MAX_MESSAGE_BYTES and isinstance(result, dict):
+        lists = [(len(value), key) for key, value in result.items() if isinstance(value, list)]
+        lists = [item for item in lists if item[0]]
+        if not lists:
+            break
+        _length, key = max(lists)
+        result[key] = result[key][: len(result[key]) // 2]
+        result["truncated"] = True
+        payload = _encode(response)
+    return payload
+
+
+def _close_stdin(process):
+    stdin = getattr(process, "stdin", None)
+    if stdin is None:
+        return
+    try:
+        stdin.close()
+    except (OSError, ValueError):
+        pass
 
 
 _BRIDGE = None

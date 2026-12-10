@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
+from meshy_dcc_core.asset_import import ImportWarningCode
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_success
 
 from ..compat import SUPPORTED, TOO_NEW, classify_host, host_allowed, unsupported_reason
@@ -17,6 +19,8 @@ def host_matrix(health: dict[str, Any]) -> dict[str, Any]:
 
 @skill_entry
 def import_model(**kwargs: Any) -> dict[str, Any]:
+    # Core's 120 s for the call start now; the health check below counts too.
+    deadline = time.monotonic() + scene_import.IMPORT_BUDGET_SECS
     transport = transport_from_env()
     health = None
     try:
@@ -36,12 +40,17 @@ def import_model(**kwargs: Any) -> dict[str, Any]:
             extra={"host_matrix": verdict},
         )
     kwargs.pop("host_health", None)
-    result = scene_import.import_model(transport, host_health=health, **kwargs)
+    kwargs.pop("deadline", None)
+    result = scene_import.import_model(transport, host_health=health, deadline=deadline, **kwargs)
     if verdict is not None and verdict["status"] == TOO_NEW and result.get("success"):
         context = result.get("context")
         if isinstance(context, dict):
             context.setdefault("warnings", []).append(
-                {"code": "host_not_verified", "message": unsupported_reason(verdict)}
+                {
+                    "code": ImportWarningCode.UNKNOWN,
+                    "message": unsupported_reason(verdict),
+                    "detail": "host_not_verified",
+                }
             )
     return result
 
@@ -50,9 +59,15 @@ def import_model(**kwargs: Any) -> dict[str, Any]:
 def get_scene(**_kwargs: Any) -> dict[str, Any]:
     transport = transport_from_env()
     try:
+        verdict = host_matrix(transport.health())
+        if not host_allowed(verdict):
+            message = unsupported_reason(verdict)
+            return skill_error(message, "unsupported_host", host_matrix=verdict)
         scene = transport.inspect_scene()
     except TransportError as exc:
         return skill_error(str(exc), exc.code)
+    if verdict["status"] != SUPPORTED:
+        scene = dict(scene, host_warning=unsupported_reason(verdict))
     return skill_success("Cinema 4D scene read.", **scene)
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import json
+import socket
 import sys
 import threading
 import time
@@ -531,7 +532,7 @@ def test_import_reports_the_texture_files_the_merge_added(plugin, c4d, tmp_path)
 
     def merge(doc, path):
         material = Node("Wood", "Material")
-        doc.add("objects", Node("Chair"))
+        doc.add("objects", Node("Chair", "Polygon"))
         doc.add("materials", material)
         c4d.documents.assets += [
             {"owner": material, "assetname": "wood.png", "filename": str(tmp_path / "wood.png"),
@@ -558,9 +559,11 @@ def test_import_drops_the_empty_root_of_a_gltf_file_without_content(plugin, c4d,
     c4d.documents.active.add("objects", Node("Kept"))
     c4d.documents.on_merge = lambda doc, path: doc.add("objects", Node("Scene")) or True
 
-    result = plugin.import_file({"path": str(model)})
+    with pytest.raises(plugin.BridgeFailure) as caught:
+        plugin.import_file({"path": str(model)})
 
-    assert result["objects"] == [] and result["undo_step"] is False
+    assert caught.value.code == "nothing_imported"
+    assert c4d.documents.active.undo == []
     assert [node.name for node in c4d.documents.active.objects] == ["Kept"]
 
 
@@ -619,3 +622,417 @@ def test_the_sidecar_watcher_does_not_restart_after_stop(plugin, c4d, monkeypatc
     instance._watch_sidecar()
 
     assert launched == []
+
+
+# ---------------------------------------------------------------------------
+# Rework: failed merges, budgets, the loopback protocol's limits, shutdown
+# ---------------------------------------------------------------------------
+
+
+def test_a_failed_merge_removes_what_it_left_and_makes_no_undo_step(plugin, c4d, tmp_path):
+    model = tmp_path / "broken.fbx"
+    model.write_bytes(b"Kaydara FBX Binary")
+    doc = c4d.documents.active
+    doc.add("objects", Node("Existing"))
+    doc.add("materials", Node("OldMat", "Material"))
+
+    def merge(doc, path):
+        # A truncated file: the importer got part of the way, then gave up.
+        doc.add("objects", Node("Half", children=[Node("Half_mesh", "Polygon")]))
+        doc.add("materials", Node("HalfMat", "Material"))
+        doc.add("layers", Node("HalfLayer", "Layer"))
+        doc.fps = 30
+        return False
+
+    c4d.documents.on_merge = merge
+
+    with pytest.raises(plugin.BridgeFailure) as caught:
+        plugin.import_file({"path": str(model)})
+
+    assert caught.value.code == "merge_failed"
+    assert [node.name for node in doc.objects] == ["Existing"]
+    assert [node.name for node in doc.materials] == ["OldMat"]
+    assert doc.layers == []
+    assert doc.undo == []
+    assert doc.fps == 25
+
+
+@pytest.mark.parametrize("objects", [(), ("Scene",)], ids=["no-object", "empty-gltf-root"])
+def test_a_merge_that_adds_no_object_removes_stray_materials_and_fails(
+    plugin, c4d, tmp_path, objects
+):
+    model = tmp_path / "empty.glb"
+    model.write_bytes(b"glTF")
+    doc = c4d.documents.active
+    doc.add("objects", Node("Kept"))
+
+    def merge(doc, path):
+        for name in objects:
+            doc.add("objects", Node(name))
+        doc.add("materials", Node("Stray", "Material"))
+        doc.add("layers", Node("StrayLayer", "Layer"))
+        return True
+
+    c4d.documents.on_merge = merge
+
+    with pytest.raises(plugin.BridgeFailure) as caught:
+        plugin.import_file({"path": str(model)})
+
+    assert caught.value.code == "nothing_imported"
+    assert [node.name for node in doc.objects] == ["Kept"]
+    assert doc.materials == [] and doc.layers == []
+    assert doc.undo == []
+
+
+def test_a_second_import_of_the_same_material_reports_its_textures(plugin, c4d, tmp_path):
+    model = tmp_path / "chair.fbx"
+    model.write_bytes(b"Kaydara FBX Binary")
+
+    def merge(doc, path):
+        material = Node("Wood", "Material")
+        doc.add("objects", Node("Chair", "Polygon"))
+        doc.add("materials", material)
+        c4d.documents.assets.append(
+            {"owner": material, "assetname": "wood.png", "filename": "wood.png", "exists": False}
+        )
+        return True
+
+    c4d.documents.on_merge = merge
+    plugin.import_file({"path": str(model)})
+
+    again = plugin.import_file({"path": str(model)})
+
+    assert again["missing_textures"] == [{"owner": "Wood", "file": "wood.png"}]
+
+
+def test_every_bridge_request_ends_inside_cores_import_budget(plugin, c4d, monkeypatch, bridge):
+    from meshy_dcc_c4d.gui import transport as transport_module
+
+    assert plugin.MAX_REQUEST_SECS <= 120
+    assert transport_module.IMPORT_TIMEOUT_SECS + 5 < 120
+    queued = []
+    original = plugin._Pending
+    monkeypatch.setattr(
+        plugin,
+        "_Pending",
+        lambda method, params, deadline: queued.append(deadline - time.monotonic())
+        or original(method, params, deadline),
+    )
+
+    _transport(bridge).call("bridge.health", timeout=3600)
+
+    assert queued and queued[0] <= 120
+
+
+def test_an_import_the_main_thread_reaches_after_the_deadline_never_runs(
+    plugin, c4d, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(plugin.Bridge, "_launch_sidecar", lambda self: None)
+    monkeypatch.setattr(plugin.Bridge, "_watch_sidecar", lambda self: None)
+    instance = plugin.Bridge(str(tmp_path))
+    instance.start()
+    ran = []
+    monkeypatch.setitem(plugin.HANDLERS, "scene.import", lambda params: ran.append(1) or {})
+    try:
+        with pytest.raises(TransportError) as caught:
+            _transport(instance).import_file(str(tmp_path / "chair.glb"), timeout=0.3)
+        # Cinema 4D's main thread comes back only now, twice.
+        instance.drain()
+        instance.drain()
+    finally:
+        instance.stop()
+
+    assert caught.value.code == "timeout"
+    assert caught.value.outcome_unknown is False
+    assert ran == []
+
+
+class _Chunks:
+    def __init__(self, chunks):
+        self.chunks = list(chunks)
+
+    def settimeout(self, value):
+        pass
+
+    def recv(self, size):
+        return self.chunks.pop(0) if self.chunks else b""
+
+
+def test_a_request_one_byte_over_the_limit_is_refused(plugin):
+    limit = plugin.MAX_MESSAGE_BYTES
+    head = b"x" * (limit - 10)
+
+    with pytest.raises(ValueError):
+        plugin._read_line(_Chunks([head, b"y" * 11 + b"\n"]))
+    assert len(plugin._read_line(_Chunks([head, b"y" * 10 + b"\n"]))) == limit
+
+
+def test_an_answer_one_byte_over_the_limit_is_refused():
+    from meshy_dcc_c4d.gui import transport as transport_module
+
+    limit = transport_module.MAX_MESSAGE_BYTES
+    head = b"x" * (limit - 10)
+
+    with pytest.raises(TransportError):
+        transport_module._read_line(_Chunks([head, b"y" * 11 + b"\n"]))
+    assert len(transport_module._read_line(_Chunks([head, b"y" * 10 + b"\n"]))) == limit
+
+
+def test_a_connection_that_trickles_its_request_is_dropped(plugin, monkeypatch):
+    monkeypatch.setattr(plugin, "READ_TIMEOUT_SECS", 0.3)
+
+    class Trickle:
+        calls = 0
+
+        def settimeout(self, value):
+            pass
+
+        def recv(self, size):
+            self.calls += 1
+            if self.calls > 60:
+                raise AssertionError("still reading a request that never ends")
+            time.sleep(0.02)
+            return b"x"
+
+    started = time.monotonic()
+    with pytest.raises(socket.timeout):
+        plugin._read_line(Trickle())
+    assert time.monotonic() - started < 1.0
+
+
+def test_a_token_with_non_ascii_characters_is_unauthorized(bridge):
+    with pytest.raises(TransportError) as caught:
+        _transport(bridge, token="é" * 64).health()
+
+    assert caught.value.code == "unauthorized"
+
+
+def _serve_one(instance, envelope):
+    """Run one ``_serve`` over a socket pair and return the answer."""
+    server_side, client_side = socket.socketpair()
+    client_side.sendall(json.dumps(envelope).encode("utf-8") + b"\n")
+    instance.slots.acquire()
+    worker = threading.Thread(target=instance._serve, args=(server_side,), daemon=True)
+    worker.start()
+    client_side.settimeout(10)
+    reply = client_side.makefile("rb").readline()
+    worker.join(timeout=5)
+    client_side.close()
+    return json.loads(reply)
+
+
+def _envelope(instance, method="bridge.health", secs=5.0):
+    return {
+        "jsonrpc": "2.0",
+        "id": "r1",
+        "token": instance.token,
+        "method": method,
+        "params": {},
+        "deadline_unix_ms": int((time.time() + secs) * 1000),
+    }
+
+
+def test_a_request_that_arrives_while_stopping_is_refused_at_once(plugin, c4d, tmp_path):
+    instance = plugin.Bridge(str(tmp_path))
+    instance.stopping.set()
+
+    started = time.monotonic()
+    reply = _serve_one(instance, _envelope(instance, secs=5.0))
+
+    assert reply["error"]["code"] == "host_stopping"
+    assert time.monotonic() - started < 2.0
+    assert instance.queue == []
+
+
+def test_a_stop_landing_at_the_deadline_is_not_reported_as_still_running(
+    plugin, c4d, tmp_path
+):
+    instance = plugin.Bridge(str(tmp_path))
+
+    class StopAfterTheDeadlineCheck:
+        """Runs ``stop()`` right after the request side's second use of the lock."""
+
+        def __init__(self):
+            self.inner = threading.RLock()
+            self.releases = 0
+
+        def __enter__(self):
+            self.inner.acquire()
+            return self
+
+        def __exit__(self, *exc):
+            self.releases += 1
+            self.inner.release()
+            if self.releases == 2:
+                instance.stop()
+
+    instance.lock = StopAfterTheDeadlineCheck()
+
+    reply = _serve_one(instance, _envelope(instance, method="scene.import", secs=0.3))
+
+    assert reply["error"]["code"] == "timeout"
+
+
+def test_restarting_the_sidecar_needs_no_call_into_cinema4d(plugin, c4d, monkeypatch, tmp_path):
+    (tmp_path / "sidecar.json").write_text(
+        json.dumps({"argv": [sys.executable, "-I", "-m", "meshy_dcc_c4d"]}), encoding="utf-8"
+    )
+    started = []
+
+    class Process:
+        pid = 4242
+
+        def __init__(self, argv, **options):
+            started.append(options["env"]["MESHY_DCC_C4D_HOST_VERSION"])
+
+    monkeypatch.setattr(plugin.subprocess, "Popen", Process)
+    instance = plugin.Bridge(str(tmp_path))
+    instance.log_path = str(tmp_path / "sidecar.log")
+    instance.port = 4567
+    instance.host_version = "2027.1.0"
+
+    def main_thread_only():
+        raise AssertionError("c4d called from the watcher thread")
+
+    c4d.GetC4DVersion = main_thread_only
+    instance._launch_sidecar()
+
+    assert started == ["2027.1.0"]
+
+
+def test_restarting_closes_the_old_sidecars_stdin(plugin, c4d, monkeypatch, tmp_path):
+    instance = plugin.Bridge(str(tmp_path))
+    monkeypatch.setattr(plugin.Bridge, "_launch_sidecar", lambda self: None)
+
+    class Stdin:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    class Exited:
+        returncode = 1
+        stdin = Stdin()
+
+        def poll(self):
+            return 1
+
+    old = Exited()
+    instance.process = old
+    instance._restart_exited_sidecar()
+
+    assert old.stdin.closed is True
+
+
+def test_a_sidecar_that_will_not_stop_is_killed_and_reaped(plugin, c4d, monkeypatch, tmp_path):
+    monkeypatch.setattr(plugin, "SIDECAR_STOP_SECS", 0.1)
+    instance = plugin.Bridge(str(tmp_path))
+    calls = []
+
+    class Stuck:
+        class stdin:  # noqa: N801
+            @staticmethod
+            def close():
+                calls.append("close")
+
+        def poll(self):
+            return None
+
+        def kill(self):
+            calls.append("kill")
+
+        def wait(self, timeout=None):
+            calls.append("wait")
+            return -9
+
+    instance.process = Stuck()
+    instance._stop_sidecar()
+
+    assert calls == ["close", "kill", "wait"]
+
+
+# ---------------------------------------------------------------------------
+# Rework, from the code review
+# ---------------------------------------------------------------------------
+
+
+def _one_shot_server(reply: bytes):
+    """A loopback server that reads one request line and answers *reply* (then closes)."""
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+
+    def serve():
+        connection, _ = listener.accept()
+        with connection:
+            connection.makefile("rb").readline()
+            if reply:
+                connection.sendall(reply)
+        listener.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return listener.getsockname()[1]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [b"", b"not json\n", b'{"jsonrpc":"2.0","id":"someone-else","result":{}}\n'],
+    ids=["closed", "invalid-json", "other-id"],
+)
+def test_an_import_whose_answer_is_lost_after_sending_has_an_unknown_outcome(reply):
+    port = _one_shot_server(reply)
+    transport = PluginBridgeTransport(BridgeConfig(host="127.0.0.1", port=port, token="t" * 64))
+
+    with pytest.raises(TransportError) as caught:
+        transport.import_file("/tmp/chair.glb", timeout=5)
+
+    assert caught.value.outcome_unknown is True
+
+
+def test_an_answer_too_large_for_the_wire_is_trimmed_to_fit(plugin, c4d, bridge):
+    doc = c4d.documents.active
+    long = "x" * 900
+    for index in range(1500):
+        doc.add("materials", Node("Material %d %s" % (index, long), "Material"))
+
+    scene = _transport(bridge).inspect_scene()
+
+    assert scene["truncated"] is True
+    assert 0 < len(scene["materials"]) < 1500
+
+
+def test_new_textures_past_the_listing_limit_are_still_reported(plugin, c4d, tmp_path):
+    model = tmp_path / "chair.fbx"
+    model.write_bytes(b"Kaydara FBX Binary")
+    old = Node("Old", "Material")
+    c4d.documents.assets = [
+        {"owner": old, "assetname": "old%d.png" % index, "filename": "old.png", "exists": False}
+        for index in range(plugin._MAX_LISTED * 4 + 10)
+    ]
+
+    def merge(doc, path):
+        material = Node("Wood", "Material")
+        doc.add("objects", Node("Chair", "Polygon"))
+        doc.add("materials", material)
+        c4d.documents.assets.append(
+            {"owner": material, "assetname": "gone.png", "filename": "gone.png", "exists": False}
+        )
+        return True
+
+    c4d.documents.on_merge = merge
+
+    result = plugin.import_file({"path": str(model)})
+
+    assert result["missing_textures"] == [{"owner": "Wood", "file": "gone.png"}]
+
+
+def test_a_quit_leaves_the_bridge_to_cinema4ds_own_shutdown(plugin, c4d, tmp_path):
+    instance = plugin.Bridge(str(tmp_path))
+    stopped = []
+    instance.stop = lambda: stopped.append(1)
+
+    instance._quit(True)
+
+    assert c4d.commands == [12104]
+    # Stopped by C4DPL_ENDACTIVITY once Cinema 4D really ends; a cancelled quit keeps it.
+    assert stopped == []
