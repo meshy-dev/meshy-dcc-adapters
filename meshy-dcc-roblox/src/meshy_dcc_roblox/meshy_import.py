@@ -302,7 +302,11 @@ def prepare(
     material = doc["materials"][geometry["material"]] if geometry["material"] is not None else {}
     points = geometry["positions"]
     return {
-        "meta": {"chunks": chunks, "textures": maps, "double_sided": bool(material.get("doubleSided"))},
+        "meta": {
+            "chunks": chunks,
+            "textures": maps,
+            "double_sided": bool(material.get("doubleSided")),
+        },
         "blobs": blobs,
         "warnings": warnings,
         "source": {
