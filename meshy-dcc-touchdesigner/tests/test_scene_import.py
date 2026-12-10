@@ -424,6 +424,155 @@ def test_a_local_link_to_a_network_share_is_never_followed(fake_td, project, dow
     assert _copied(project) == ["Stone_Golem.fbx"]
 
 
+class _Entry:
+    """A directory entry that fails the test when asked to follow a link to a network share."""
+
+    def __init__(self, entry, reparse_tag=0):
+        self._entry, self._tag = entry, reparse_tag
+        self.name, self.path = entry.name, entry.path
+
+    def __fspath__(self):
+        return self.path
+
+    def _check(self, follow_symlinks):
+        if follow_symlinks and self._entry.is_symlink() and "server" in os.readlink(self.path):
+            raise AssertionError(f"{self.path} was followed to a network share")
+
+    def is_symlink(self):
+        return self._entry.is_symlink()
+
+    def is_dir(self, *, follow_symlinks=True):
+        self._check(follow_symlinks)
+        return self._entry.is_dir(follow_symlinks=follow_symlinks)
+
+    def is_file(self, *, follow_symlinks=True):
+        self._check(follow_symlinks)
+        return self._entry.is_file(follow_symlinks=follow_symlinks)
+
+    def stat(self, *, follow_symlinks=True):
+        self._check(follow_symlinks)
+        if self._tag and not follow_symlinks:
+            return SimpleNamespace(st_reparse_tag=self._tag)
+        return self._entry.stat(follow_symlinks=follow_symlinks)
+
+
+class _Listing:
+    def __init__(self, listing, tags):
+        self._listing, self._tags = listing, tags
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self._listing.close()
+
+    def close(self):
+        self._listing.close()
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        entry = next(self._listing)
+        return _Entry(entry, self._tags.get(entry.name, 0))
+
+
+@pytest.fixture
+def watched_listing(monkeypatch):
+    """os.scandir with entries that refuse to follow a link to a network share; returns the reparse tags to fake."""
+    tags = {}
+    real_scandir = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda path=".": _Listing(real_scandir(path), tags))
+    return tags
+
+
+@pytest.mark.parametrize(
+    "link",
+    ["remote.png", "remote", "maps/remote.png"],
+    ids=["file-link", "folder-link", "file-link-in-a-subfolder"],
+)
+def test_a_link_inside_the_fbm_folder_is_skipped_without_looking_at_its_target(
+    fake_td, project, download, monkeypatch, watched_listing, link
+):
+    from meshy_dcc_touchdesigner import model_import
+
+    fbm = download / "Stone_Golem.fbm"
+    (fbm / "maps").mkdir(parents=True)
+    (fbm / "embedded.png").write_bytes(b"png-embedded")
+    target = "//server/share/textures" if link == "remote" else "//server/share/base.png"
+    (fbm / link).symlink_to(target, target_is_directory=link == "remote")
+
+    def guard(original):
+        def checked(*args, **kwargs):
+            if any("remote" in str(arg) for arg in args):
+                raise AssertionError(f"the file system followed {args}")
+            return original(*args, **kwargs)
+
+        return checked
+
+    for name in ("is_file", "is_dir", "exists", "resolve", "stat"):
+        monkeypatch.setattr(model_import.Path, name, guard(getattr(model_import.Path, name)))
+    monkeypatch.setattr(model_import.os.path, "realpath", guard(model_import.os.path.realpath))
+    monkeypatch.setattr(model_import.os, "stat", guard(model_import.os.stat))
+
+    result = _tool(SCRIPTING)(**_request(_fbx(download), "fbx"))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbm/embedded.png", "Stone_Golem.fbx"]
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "missing_textures"
+    assert f"Stone_Golem.fbm/{link}" in warning["message"]
+
+
+def test_a_windows_junction_inside_the_fbm_folder_is_never_entered(fake_td, project, download, watched_listing):
+    fbm = download / "Stone_Golem.fbm"
+    (fbm / "junction").mkdir(parents=True)
+    (fbm / "junction" / "inner.png").write_bytes(b"png-inner")
+    (fbm / "cloud.png").write_bytes(b"png-cloud")
+    # A junction is a name surrogate; a cloud placeholder (OneDrive) is a reparse point that is not.
+    watched_listing.update({"junction": 0xA0000003, "cloud.png": 0x9000001A})
+
+    result = _tool(SCRIPTING)(**_request(_fbx(download), "fbx"))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbm/cloud.png", "Stone_Golem.fbx"]
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "missing_textures" and "Stone_Golem.fbm/junction" in warning["message"]
+
+
+def test_a_link_in_the_fbm_folder_that_the_fbx_names_is_copied_by_that_name(fake_td, project, download):
+    (download / "texture_0.png").write_bytes(b"png-base")
+    (download / "Stone_Golem.fbm").mkdir()
+    (download / "Stone_Golem.fbm" / "alias.png").symlink_to("../texture_0.png")
+
+    result = _tool(SCRIPTING)(**_request(_fbx(download, "Stone_Golem.fbm/alias.png"), "fbx"))
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbm/alias.png", "Stone_Golem.fbx"]
+    assert result["context"]["warnings"] == []
+
+
+def test_a_listed_texture_with_a_null_byte_is_refused(fake_td, project, download):
+    request = _request(_fbx(download), "fbx")
+    request["descriptor"]["extra"]["textures"] = {"base_color": str(download / "base\x00.png")}
+
+    result = _tool(SCRIPTING)(**request)
+
+    assert result["success"] is True, result
+    assert _copied(project) == ["Stone_Golem.fbx"]
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "missing_textures" and "base_color" in warning["message"]
+
+
+def test_a_gltf_reference_with_a_null_byte_is_refused(fake_td, project, download):
+    model = _glb(download / "Stone_Golem.glb", {"asset": {"version": "2.0"}, "images": [{"uri": "base%00.png"}]})
+
+    result = _tool(SCRIPTING)(**_request(model))
+
+    assert (result["success"], result["error"]) == (False, "external_reference")
+    assert not (project / "imports").exists()
+
+
 def test_a_texture_that_is_not_an_image_is_never_copied(fake_td, project, download, tmp_path):
     secrets = tmp_path / "home" / ".ssh"
     secrets.mkdir(parents=True)

@@ -60,6 +60,8 @@ def _local_path(value: Any, name: str, error: str) -> Path:
     if not isinstance(value, str) or not value.strip():
         raise ToolInputError(error, f"{name} must be a non-empty string")
     text = value.strip()
+    if "\x00" in text:
+        raise ToolInputError(error, f"{name} must not contain a null byte")
     if "://" in text or text.lower().startswith("file:"):
         raise ToolInputError(error, f"{name} must be a local file path, not a URL: {text}")
     path = Path(text)

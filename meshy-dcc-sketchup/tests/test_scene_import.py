@@ -444,6 +444,16 @@ def test_a_refused_file_keeps_the_route_to_a_file_that_works(tmp_path, bridge):
     assert bridge.calls == []
 
 
+def test_a_path_with_a_null_byte_is_refused(tmp_path, bridge):
+    _glb(tmp_path / "chair.glb")
+
+    result = _main()(**_request(f"{tmp_path}/chair\x00.glb"))
+
+    assert (result["success"], result["error"]) == (False, "invalid_path")
+    assert result["context"]["success"] is False
+    assert bridge.calls == []
+
+
 def test_options_sketchup_cannot_apply_are_reported(tmp_path, bridge):
     model = _glb(tmp_path / "chair.glb")
     request = _request(

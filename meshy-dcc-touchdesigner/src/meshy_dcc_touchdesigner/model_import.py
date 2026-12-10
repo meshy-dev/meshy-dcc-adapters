@@ -13,10 +13,12 @@ needs: the buffers and images a glTF or GLB refers to, the images an FBX names
 and its ``.fbm`` folder, and the textures the request lists. The component
 reads that copy, so the project keeps working after the original file is
 deleted. Only local files are copied: nothing on a network share or behind a
-link to one is opened, a link in the model's folder must stay inside it, and
-a texture must be an image file. A component name already taken gets a
-numbered one. The project's cook rate, real-time mode and root timeline are
-kept; an importer that changes them is undone and reported.
+link to one is opened, a link in the model's folder must stay inside it, the
+``.fbm`` folder is listed without following any link in it (a link there is
+copied only when the FBX names it), and a texture must be an image file. A
+component name already taken gets a numbered one. The project's cook rate,
+real-time mode and root timeline are kept; an importer that changes them is
+undone and reported.
 """
 
 from __future__ import annotations
@@ -79,6 +81,9 @@ _FBX_IMAGE = re.compile(rb"\.(?:png|jpe?g|webp|tiff?|bmp|tga|exr|hdr|dds|ktx2)",
 # What ends a file name stored in an FBX: control bytes (the length before a
 # binary FBX string) and the quotes around an ASCII FBX string.
 _NAME_STOPS = frozenset(range(32)) | {ord('"'), ord("'")}
+# A Windows reparse point that stands for another path (a junction, a symbolic link) has this bit
+# in its tag; a cloud placeholder such as a OneDrive file does not.
+_NAME_SURROGATE = 0x20000000
 
 
 def run_import_tool(**arguments: Any) -> Dict[str, Any]:
@@ -221,6 +226,8 @@ def _placed(folder: Path, source: Path, suffixes: Optional[frozenset], anywhere:
     place there and must still be inside the folder once links are followed. A file elsewhere, which
     only a listed texture may be (*anywhere*), goes next to the model copy and must not be a link.
     """
+    if "\x00" in str(source):
+        return None
     if suffixes is not None and source.suffix.lower() not in suffixes:
         return None
     if not source.is_absolute() or _remote(source):
@@ -280,9 +287,47 @@ def _fbx_candidates(model: Path) -> List[Path]:
     return candidates
 
 
-def _companion_files(model: Path, textures: Any) -> Tuple[List[Tuple[Path, Path]], List[str]]:
+def _is_link(entry: "os.DirEntry[str]") -> bool:
+    """A symbolic link, or on Windows a junction or other name surrogate, read from the entry itself."""
+    if entry.is_symlink():
+        return True
+    try:
+        tag = getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0)
+    except OSError:
+        return True
+    return bool(tag & _NAME_SURROGATE)
+
+
+def _fbm_entries(fbm: Path) -> Tuple[List[Path], List[Path]]:
+    """(the files in an FBX's .fbm folder and its subfolders, the links there), following no link.
+
+    Looking at where a link leads (even to ask whether it is a folder) already contacts the remote
+    host when it leads to a network share, so a link is never looked through: it is only listed.
+    """
+    files: List[Path] = []
+    links: List[Path] = []
+    pending = [fbm]
+    while pending:
+        folder = pending.pop(0)
+        try:
+            with os.scandir(folder) as listing:
+                entries = sorted(listing, key=lambda entry: entry.name)
+        except OSError:
+            continue
+        for entry in entries:
+            path = folder / entry.name
+            if _is_link(entry):
+                links.append(path)
+            elif entry.is_dir(follow_symlinks=False):
+                pending.append(path)
+            else:
+                files.append(path)
+    return files, links
+
+
+def _companion_files(model: Path, textures: Any) -> Tuple[List[Tuple[Path, Path]], List[str], List[str]]:
     """(source, path inside the copy folder) for the files the importer reads next to the model,
-    and the listed texture channels that are not copied."""
+    the listed texture channels that are not copied, and the links in the .fbm folder left out."""
     folder = model.parent
     chosen: Dict[str, Tuple[Path, Path]] = {model.name.lower(): (model, Path(model.name))}
 
@@ -298,6 +343,7 @@ def _companion_files(model: Path, textures: Any) -> Tuple[List[Tuple[Path, Path]
         return True
 
     suffix = model.suffix.lower()
+    fbm_links: List[Path] = []
     if suffix in (".glb", ".gltf"):
         document = _gltf_document(model)
         for section in ("buffers", "images"):
@@ -308,9 +354,9 @@ def _companion_files(model: Path, textures: Any) -> Tuple[List[Tuple[Path, Path]
     if suffix == ".fbx":
         fbm = folder / f"{model.stem}.fbm"
         if not _remote(fbm) and not os.path.islink(fbm) and fbm.is_dir():
-            for root, _folders, files in os.walk(fbm):
-                for name in sorted(files):
-                    add(Path(root) / name, TEXTURE_SUFFIXES)
+            files, fbm_links = _fbm_entries(fbm)
+            for path in files:
+                add(path, TEXTURE_SUFFIXES)
         for candidate in _fbx_candidates(model):
             add(candidate, TEXTURE_SUFFIXES)
     refused = []
@@ -318,8 +364,11 @@ def _companion_files(model: Path, textures: Any) -> Tuple[List[Tuple[Path, Path]
         for channel, value in textures.items():
             if not (isinstance(value, str) and value and add(Path(value), TEXTURE_SUFFIXES, anywhere=True)):
                 refused.append(str(channel))
+    # A link the FBX names is still copied by that name when it stays inside the model's folder.
+    skipped = [link.relative_to(folder).as_posix() for link in fbm_links]
+    skipped = [link for link in skipped if link.lower() not in chosen]
     del chosen[model.name.lower()]
-    return sorted(chosen.values(), key=lambda item: item[1].as_posix()), refused
+    return sorted(chosen.values(), key=lambda item: item[1].as_posix()), refused, skipped
 
 
 def _copy_folder(base: Path, name: str) -> Path:
@@ -337,12 +386,12 @@ def _copy_folder(base: Path, name: str) -> Path:
     raise OSError(f"no free folder name for {name} in {base}")
 
 
-def _copy_model(model: Path, textures: Any, base: Path, name: str) -> Tuple[Path, Path, int, List[str]]:
+def _copy_model(model: Path, textures: Any, base: Path, name: str) -> Tuple[Path, Path, int, List[str], List[str]]:
     """Copy the model and its companion files into a new folder.
 
-    Returns (folder, model copy, files copied, listed texture channels not copied).
+    Returns (folder, model copy, files copied, listed texture channels not copied, .fbm links left out).
     """
-    companions, refused = _companion_files(model, textures)
+    companions, refused, skipped = _companion_files(model, textures)
     target = _copy_folder(base, name)
     try:
         copy = target / model.name
@@ -354,7 +403,7 @@ def _copy_model(model: Path, textures: Any, base: Path, name: str) -> Tuple[Path
     except BaseException:
         shutil.rmtree(target, ignore_errors=True)
         raise
-    return target, copy, 1 + len(companions), refused
+    return target, copy, 1 + len(companions), refused, skipped
 
 
 def _built_geometry(readback: Dict[str, Any]) -> bool:
@@ -512,7 +561,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     if folder_warning is not None:
         warnings.append(folder_warning)
     try:
-        folder, copy, copied, refused = _copy_model(model, (desc.extra or {}).get("textures"), base, name)
+        folder, copy, copied, refused, skipped = _copy_model(model, (desc.extra or {}).get("textures"), base, name)
     except (OSError, MeshyModelError) as exc:
         return _failed(f"Could not copy {model.name} into the project: {exc}", "copy_failed", warnings)
     if refused:
@@ -521,6 +570,14 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
                 code=ImportWarningCode.MISSING_TEXTURES,
                 message=f"descriptor.extra.textures {', '.join(refused)} not copied: only a local image file "
                 "is copied, never one on a network share or a link that leaves the model's folder",
+            )
+        )
+    if skipped:
+        warnings.append(
+            ImportWarning(
+                code=ImportWarningCode.MISSING_TEXTURES,
+                message=f"{len(skipped)} link(s) in the .fbm folder were not followed, so what they lead to "
+                f"was not copied: {', '.join(skipped[:20])}{' ...' if len(skipped) > 20 else ''}",
             )
         )
 

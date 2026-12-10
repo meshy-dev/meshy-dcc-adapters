@@ -188,6 +188,7 @@ def _check_uris(document: Any, model: Path) -> None:
                 urllib.parse.urlsplit(uri).scheme
                 # A loader may treat a backslash as a separator; glTF URIs use "/" only.
                 or "\\" in relative
+                or "\x00" in relative
                 or relative.startswith("/")
                 or re.match(r"^[A-Za-z]:", relative)
                 # Before following any link: opening a network path can authenticate to the remote host.

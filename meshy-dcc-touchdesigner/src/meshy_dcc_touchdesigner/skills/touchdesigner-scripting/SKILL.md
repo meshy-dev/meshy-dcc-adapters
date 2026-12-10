@@ -53,8 +53,10 @@ glTF or GLB refers to, the images an FBX names (beside it or at the relative
 path it gives) and its `.fbm` folder, and the textures in
 `descriptor.extra.textures`. Only local image files are copied as textures;
 nothing on a network share or behind a link that leaves the model's folder is
-opened, and a listed texture left out is reported as `missing_textures`, as is
-an FBX texture TouchDesigner still read from outside the copy. An unsaved
+opened, and the `.fbm` folder is listed without following its links. A
+listed texture left out is reported as `missing_textures`, as are the `.fbm`
+links the FBX does not name and an FBX texture TouchDesigner still read from
+outside the copy. An unsaved
 project, or one whose folder is inside TouchDesigner's own installation, gets
 the copy in the adapter's own `imports` folder instead. The component goes in
 `/project1`, named after `descriptor.extra.display_name` or `asset_id` with a
