@@ -1250,9 +1250,14 @@ def test_a_nul_byte_in_an_obj_or_mtl_is_skipped_without_crashing(download, tmp_p
     assert result["success"] is True
     assert transport.seen_files == ["chair.mtl", "chair.obj", "wood.png"]
     folder = Path(result["context"]["extra"]["import_folder"])
-    for kept in ("chair.obj", "chair.mtl"):
-        lines = (folder / kept).read_text(encoding="utf-8").splitlines()
-        assert all("\x00" not in line for line in lines if not line.startswith("#"))
+    # No NUL is left even in a line commented out: Cinema 4D's OBJ importer stops
+    # reading at one and merges an empty object.
+    assert b"\x00" not in (folder / "chair.obj").read_bytes()
+    assert b"\x00" not in (folder / "chair.mtl").read_bytes()
+    obj = (folder / "chair.obj").read_text(encoding="utf-8").splitlines()
+    assert obj[:2] == ["# mtllib %s.mtl" % download, "# mtllib evil.mtl"]
+    assert "v 0 0 0" in obj
+    assert "map_Bump wood.png" in (folder / "chair.mtl").read_text(encoding="utf-8")
 
 
 def test_a_nul_byte_in_a_listed_texture_or_the_model_path_is_refused(download, tmp_path):

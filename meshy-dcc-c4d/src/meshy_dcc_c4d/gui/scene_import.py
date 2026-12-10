@@ -589,6 +589,11 @@ def _rewrite_lines(copied: Path, change: Any) -> None:
         partial.unlink()
 
 
+def _commented(line: str) -> str:
+    """*line* commented out, without its NUL bytes: Cinema 4D's OBJ importer stops at one."""
+    return "# " + line.replace("\x00", "")
+
+
 def _rewrite_mtl(copied: Path, rewrites: Mapping[str, Optional[str]]) -> None:
     """Point the copied MTL's maps at the copied pictures, from the OBJ's folder.
 
@@ -603,11 +608,11 @@ def _rewrite_mtl(copied: Path, rewrites: Mapping[str, Optional[str]]) -> None:
             return line
         name = match.group(2).strip().strip('"')
         if _unsafe(name):
-            return "# " + line
+            return _commented(line)
         if name not in rewrites:
             return line
         usable = rewrites[name]
-        return "# " + line if usable is None else match.group(1) + usable + line[len(body) :]
+        return _commented(line) if usable is None else match.group(1) + usable + line[len(body) :]
 
     _rewrite_lines(copied, change)
 
@@ -624,7 +629,7 @@ def _drop_unsafe_libraries(copied: Path) -> None:
             return line
         kept = [name for name in parts[1].split() if not _unsafe(name)]
         if not kept:
-            return "# " + line
+            return _commented(line)
         body = line.rstrip("\r\n")
         return "mtllib " + " ".join(kept) + line[len(body) :]
 
