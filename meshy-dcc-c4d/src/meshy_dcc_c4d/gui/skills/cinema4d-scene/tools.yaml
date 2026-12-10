@@ -1,0 +1,73 @@
+tools:
+  - name: import_model
+    description: >-
+      Import a GLB, FBX or OBJ into the document open in Cinema 4D, as one undo step and
+      without importer dialogs. Takes a standard ImportToSceneRequest (descriptor,
+      material_mode, placement, target_collection, skip_existing, extra) and returns an
+      ImportToSceneResult whose imported_nodes are the new top-level objects. The model and
+      its textures are first copied next to a saved document (tex/meshy_imports) or into the
+      connector's data folder, so the scene never depends on the source folder. The
+      document's frame rate and time range are kept.
+    source_file: scripts/import_model.py
+    input_schema:
+      type: object
+      required: [descriptor]
+      properties:
+        descriptor:
+          type: object
+          additionalProperties: true
+          description: >-
+            AssetDescriptor: asset_id, variants[] with an absolute local_path (glb, fbx or
+            obj), and extra.textures mapping material channels to image files.
+        material_mode:
+          type: [string, "null"]
+          enum: [as_authored, default_gray, skip, null]
+          description: as_authored keeps the file's materials; default_gray and skip import none.
+        placement:
+          type: [object, "null"]
+          additionalProperties: true
+          description: Not applied; reported as a warning.
+        target_collection:
+          type: [string, "null"]
+          description: Not applied; reported as a warning.
+        skip_existing:
+          type: boolean
+          description: Not applied; reported as a warning.
+        extra:
+          type: object
+          additionalProperties: true
+          description: Caller hints from the ImportToSceneRequest.
+      additionalProperties: false
+    output_schema: {type: object}
+    execution: sync
+    affinity: main
+    enforce_thread_affinity: true
+    timeout_hint_secs: 600
+    annotations: {read_only_hint: false, destructive_hint: false, idempotent_hint: false, open_world_hint: false, deferred_hint: false}
+    next-tools: {on-success: [get_scene], on-failure: [get_status]}
+
+  - name: get_scene
+    description: >-
+      Read the document open in Cinema 4D: its name, folder, unsaved state and frame rate,
+      the top-level objects with their type and number of descendants, materials and layers.
+    source_file: scripts/get_scene.py
+    input_schema: {type: object, properties: {}, additionalProperties: false}
+    output_schema: {type: object}
+    execution: sync
+    affinity: main
+    enforce_thread_affinity: true
+    timeout_hint_secs: 60
+    annotations: {read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false, deferred_hint: false}
+
+  - name: get_status
+    description: >-
+      Check that the Meshy DCC plugin in Cinema 4D answers, and report the Cinema 4D build,
+      its Python, the plugin version, the active document and the compatibility verdict.
+    source_file: scripts/get_status.py
+    input_schema: {type: object, properties: {}, additionalProperties: false}
+    output_schema: {type: object}
+    execution: sync
+    affinity: main
+    enforce_thread_affinity: true
+    timeout_hint_secs: 30
+    annotations: {read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false, deferred_hint: false}

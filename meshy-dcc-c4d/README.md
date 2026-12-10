@@ -1,18 +1,90 @@
 # meshy-dcc-c4d
 
-The Meshy DCC Core adapter for Maxon Cinema 4D. It automates `.c4d` documents
-through Maxon's licensed headless `c4dpy`; it does not run inside the Cinema 4D
-GUI.
+The Meshy DCC Core adapter for Maxon Cinema 4D. It has two parts:
 
-**Not verified on a real Cinema 4D yet; experimental.** The tests are
-contract-level: they prove the adapter's own logic (path policy, staged writes,
-read-back checks, process ownership), not Cinema 4D's behaviour.
+- **The Cinema 4D plugin** imports models into the scene open in the Cinema 4D
+  GUI. A small plugin inside Cinema 4D starts a sidecar service that registers
+  that Cinema 4D with Meshy DCC Core.
+- **The headless service** automates `.c4d` documents on disk through Maxon's
+  licensed headless `c4dpy`, for work without a Cinema 4D window.
+
+**Experimental.** The tests are contract-level: they prove the adapter's own
+logic (path policy, staged writes, read-back checks, process ownership, the
+plugin's request handling), not Cinema 4D's behaviour.
 
 ## With Meshy DCC
 
 `packaging/build_package.py` builds the Meshy DCC package: a relocatable
 CPython 3.11 with `meshy_dcc_core` and this adapter, plus `bin/meshy-dcc-c4d`
-(`.cmd` on Windows). Cinema 4D's own Python is only used inside `c4dpy`.
+(`.cmd` on Windows). Cinema 4D's own Python only runs the plugin (standard
+library and `c4d` only) and, for the headless service, `c4dpy`.
+
+### Import into the open Cinema 4D scene
+
+```bash
+bin/meshy-dcc-c4d install --gui --yes --json
+```
+
+copies the plugin into Cinema 4D's user plugin folder,
+`<preferences>/plugins/meshy_dcc_c4d/`, with a `sidecar.json` that names the
+package's Python and an `install-receipt.json`. `<preferences>` is
+`%APPDATA%\Maxon\<install folder>_<id>` on Windows and
+`~/Library/Preferences/Maxon/<install folder>_<id>` on macOS. Without
+`--dcc-path` every Cinema 4D installation's preferences get the plugin, except
+releases before R23, whose Python 2.7 cannot run it; with
+`--dcc-path <Cinema 4D executable>` only that installation's. The folders that
+c4dpy, Commandline, Team Render and the Agent use (`_p`, `_x`, `_c`, `_s`,
+`_m`) are left alone. `--plugins-dir` (or `MESHY_DCC_C4D_PLUGINS_DIR`) names the
+plugin folder directly, for example one passed to Cinema 4D in
+`g_additionalModulePath`. Start Cinema 4D once before installing, so that its
+preferences folder exists, and restart it afterwards.
+
+When Cinema 4D has started, the plugin binds an ephemeral `127.0.0.1` port with
+a random token and starts `meshy-dcc-c4d serve --mode gui-bridge`. The sidecar
+registers that Cinema 4D as a `c4d` instance under Cinema 4D's process id,
+declares `capabilities.scene_import` (skill `cinema4d-scene`, tool
+`import_model`, formats `glb`, `fbx`, `obj`) and serves `import_model`,
+`get_scene` and `get_status`. Every call runs on Cinema 4D's main thread; one
+the main thread cannot start before its deadline is dropped, never run late.
+The plugin restarts a sidecar that exits and stops it when Cinema 4D quits;
+the sidecar unregisters then.
+
+`import_model` takes the standard import request:
+
+- Before Cinema 4D sees the file, the model and every file in
+  `descriptor.extra.textures` are copied to a folder that stays:
+  `<document folder>/tex/meshy_imports/<asset>-<time>-<id>/` for a saved
+  document, else `<MESHY_DCC_DATA_DIR>/c4d/imports/` (or
+  `MESHY_DCC_C4D_IMPORT_DIR`) with an `unsaved_document` warning. For FBX and
+  OBJ the texture and MTL files beside the model (and in a `textures`, `tex`,
+  `images`, `maps` or `<name>.fbm` folder) go along; a GLB carries its own.
+  The scene never points into the download folder, which Meshy DCC deletes
+  after the import. Extra textures are kept but not assigned to materials,
+  which the result says in a warning.
+- Cinema 4D merges the copy without importer dialogs. The document's frame
+  rate and time range stay as they were; a change the importer made is put
+  back and reported as a warning. The new objects, materials and layers are
+  one undo step.
+- `imported_nodes` lists the new top-level object names. An import that adds
+  no object fails with `nothing_imported`; the empty root a glTF file without
+  content leaves behind is removed and counts as nothing. `placement`,
+  `target_collection` and `skip_existing` are not applied and say so in a
+  warning.
+- Animated glTF and FBX files keep their tracks (`accepts_animation: true`).
+
+When `meshy-dcc start-instance` started Cinema 4D, `meshy-dcc stop-instance`
+refuses while a document has unsaved changes and quits without saving only
+with `--discard-unsaved`. It answers `discard_failed` and leaves Cinema 4D
+open if a document still counts as changed after the discard. The sidecar
+logs to `meshy-dcc-c4d-<Cinema 4D pid>.log` in the temp folder and the plugin
+to `meshy-dcc-c4d-<Cinema 4D pid>-plugin.log` next to it.
+
+To remove the plugin, run `bin/meshy-dcc-c4d uninstall --gui --yes --json`
+and restart Cinema 4D. It deletes only plugin folders whose receipt says this
+adapter wrote them; the list it works from is
+`<state>/gui-plugin.json`.
+
+### Headless service
 
 ```bash
 meshy-dcc install --dcc-type c4d --project /path/to/folder --execute
@@ -36,7 +108,20 @@ advertises a safe stop that always stops it. A call still running when the
 service stops ends with an unknown outcome; inspect the document before
 retrying it.
 
-### Uninstall
+The headless service declares `capabilities.scene_import: false`, so it is
+never offered as an import target, and registers under its own process id, so
+it and a Cinema 4D with the plugin on the same machine are two instances.
+
+`c4dpy` starts with a reduced environment: no Python variables and no credentials,
+but with Maxon's `g_*` variables (`g_prefsPath`, `g_tempPath`, ...) and the
+Windows profile variables (`APPDATA`, `USERNAME`, ...). `MESHY_DCC_C4D_PREFS_PATH`
+and `MESHY_DCC_C4D_TEMP_PATH` set `g_prefsPath` and `g_tempPath` for it. A
+`c4dpy` start takes up to a minute, so `get_status` waits 300 seconds by
+default, document and modeling tools 600 and renders 1200; pass `timeout_secs`
+to change it. A call that runs out of time fails with a message that starts
+with `Timed out`.
+
+### Uninstall the headless service
 
 1. Stop the service: `meshy-dcc stop-instance --operation-id <id>`.
 2. For each folder, run the package's
@@ -48,7 +133,7 @@ retrying it.
    (`~/Library/Application Support/meshy-dcc/` on macOS,
    `%APPDATA%\meshy-dcc\` on Windows, or `MESHY_DCC_DATA_DIR`).
 
-## Capabilities
+## Headless capabilities
 
 - Discover and report the real Cinema 4D, Python, and API versions.
 - Create, inspect, validate, and atomically copy `.c4d` documents.
@@ -80,14 +165,19 @@ format-specific error.
 
 | Side | Interpreter | Floor | Runs |
 | --- | --- | --- | --- |
-| Service | the Python the adapter is installed into | 3.9 | MCP server, `install`/`doctor`/`verify`, path and timeout policy, bridge |
+| Service | the Python the adapter is installed into | 3.9 | MCP server, sidecar, `install`/`doctor`/`verify`, path and timeout policy, bridge |
 | Host | the Python **inside `c4dpy`** | 3 | the packaged driver, which imports `c4d` and touches the document |
+| GUI | the Python **inside Cinema 4D** | 3 | the plugin: loopback bridge, sidecar start, merge on the main thread |
 
 ## Host versions and read-back
 
 Declared support lives in `src/meshy_dcc_c4d/compat_matrix.json`, keyed on the
-integer from `c4d.GetC4DVersion()`. `doctor` and `verify` embed the verdict as
-`host_matrix`; a build outside the matrix is rejected explicitly.
+integer from `c4d.GetC4DVersion()`; it covers R23 to 2027. `doctor`, `verify`,
+`get_status` and every tool check the build Cinema 4D reports. A build older
+than the matrix, between its ranges, unrecognised, or with a Python 2 `c4dpy`
+is refused. A build newer than the matrix still runs, and its results carry a
+`host_warning` (`host_not_verified` for imports), because Cinema 4D's API may
+have moved. `doctor` and `verify` embed the verdict as `host_matrix`.
 
 Every mutating tool reads its change back before reporting success: document mutations
 against the reopened document, exports against their format signature, renders against the

@@ -1,14 +1,18 @@
 """Build the Meshy DCC Cinema 4D package: the adapter with its own Python.
 
-The service runs outside Cinema 4D and starts the licensed ``c4dpy`` once per
-operation, so the package carries a relocatable CPython (python-build-standalone,
-pinned below) with ``meshy_dcc_core`` and this adapter in its site-packages::
+The services run outside Cinema 4D (the headless one starts the licensed
+``c4dpy`` once per operation; the GUI sidecar talks to the plugin inside
+Cinema 4D), so the package carries a relocatable CPython
+(python-build-standalone, pinned below) with ``meshy_dcc_core`` and this
+adapter, the Cinema 4D plugin (``meshy_dcc_c4d/c4d_plugin/meshy_dcc_c4d.pyp``)
+included, in its site-packages::
 
     python/                    CPython 3.11 and its site-packages
     bin/meshy-dcc-c4d          runs ``python -I -m meshy_dcc_c4d`` (``.cmd`` on Windows)
 
 ``meshy-dcc install --dcc-type c4d --project <folder>`` extracts the zip and runs
-``bin/meshy-dcc-c4d install --project <folder> --c4dpy <c4dpy> --yes --json``.
+``bin/meshy-dcc-c4d install --project <folder> --c4dpy <c4dpy> --yes --json``;
+``bin/meshy-dcc-c4d install --gui --yes --json`` installs the plugin.
 
 Usage::
 
@@ -108,7 +112,8 @@ def build(core_wheel: Path, platform: str, output_dir: Path, python_archive: Pat
             urllib.request.urlretrieve(target["python_url"], python_archive)
         digest = hashlib.sha256(python_archive.read_bytes()).hexdigest()
         if digest != target["python_sha256"]:
-            raise SystemExit(f"{python_archive}: sha256 {digest}, expected {target['python_sha256']}")
+            expected = target["python_sha256"]
+            raise SystemExit(f"{python_archive}: sha256 {digest}, expected {expected}")
         with tarfile.open(python_archive) as archive:
             archive.extractall(work / "cpython", filter="data")
 

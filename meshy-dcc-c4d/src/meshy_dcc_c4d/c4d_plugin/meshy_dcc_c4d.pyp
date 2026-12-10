@@ -1,0 +1,835 @@
+"""Meshy DCC bridge for the Cinema 4D GUI.
+
+Cinema 4D loads this file from a plugin folder. It only uses the Python
+standard library and the ``c4d`` module, so one file serves every release from
+R23 on.
+
+What it does, all inside the running Cinema 4D:
+
+1. After Cinema 4D has started, binds an ephemeral ``127.0.0.1`` port, makes a
+   random token and starts the Meshy DCC sidecar (``meshy-dcc-c4d serve --mode
+   gui-bridge``) named in ``sidecar.json`` next to this file. The sidecar
+   registers this Cinema 4D with Meshy DCC Core; the plugin restarts it if it
+   exits and stops it when Cinema 4D quits.
+2. Answers the sidecar's newline-delimited JSON requests. Only the methods in
+   ``METHODS`` exist; every request must carry the token. A request is queued
+   and ``c4d.SpecialEventAdd`` wakes ``CoreMessage`` on Cinema 4D's main
+   thread, which runs it. A request whose deadline passed before the main
+   thread got to it is dropped, never run late.
+3. ``scene.import`` merges a file into the active document without importer
+   dialogs, keeps the document's frame rate and time settings, finds the new
+   top-level objects, materials and layers by comparing the document before
+   and after, and makes them one undo step.
+
+The plugin never evaluates source text and never touches a file other than the
+one it was asked to merge.
+"""
+
+import hmac
+import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+import c4d
+from c4d import documents, plugins
+
+# Maxon reserves 1000001-1000010 for development. Replace this with the
+# registered plugin id before a public release.
+PLUGIN_ID = 1000001
+PLUGIN_NAME = "Meshy DCC Bridge"
+PLUGIN_VERSION = "0.1.0"
+PROTOCOL = 1
+
+SIDECAR_FILE = "sidecar.json"
+MAX_MESSAGE_BYTES = 1024 * 1024
+MAX_CONNECTIONS = 8
+READ_TIMEOUT_SECS = 5.0
+MAX_REQUEST_SECS = 600.0
+MAX_SIDECAR_RESTARTS = 5
+RESTART_WINDOW_SECS = 600.0
+SIDECAR_STOP_SECS = 5.0
+METHODS = ("bridge.health", "scene.inspect", "scene.import", "session.quit")
+# Command id of File > Quit.
+QUIT_COMMAND = 12104
+_DISABLED = ("0", "off", "false", "no", "disabled")
+_NOT_GUI_NAMES = ("agent", "commandline", "team render", "teamrender", "c4dpy")
+_NOT_GUI_TYPES = (
+    "VERSIONTYPE_COMMANDLINE",
+    "VERSIONTYPE_TEAMRENDER_CLIENT",
+    "VERSIONTYPE_TEAMRENDER_SERVER",
+    "VERSIONTYPE_CINEWARE",
+    "VERSIONTYPE_C4DPY",
+)
+_MAX_LISTED = 2000
+
+
+class BridgeFailure(Exception):
+    """A refusal or failure reported to the sidecar with a stable code."""
+
+    def __init__(self, code, message, data=None):
+        Exception.__init__(self, message)
+        self.code = code
+        self.message = message
+        self.data = data or {}
+
+
+# Per Cinema 4D process: the sidecar's output, and the plugin's own lines. They
+# are separate files because the sidecar's inherited handle does not append on
+# Windows and would write over the plugin's lines.
+SIDECAR_LOG_FILE = os.path.join(tempfile.gettempdir(), "meshy-dcc-c4d-%d.log" % os.getpid())
+LOG_FILE = os.path.join(tempfile.gettempdir(), "meshy-dcc-c4d-%d-plugin.log" % os.getpid())
+
+
+def _log(message):
+    print("[Meshy DCC] %s" % message)
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as handle:
+            handle.write("%s [plugin] %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), message))
+    except (OSError, ValueError):
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Host detection
+# ---------------------------------------------------------------------------
+
+
+def runs_in_gui():
+    """Whether this is the interactive Cinema 4D, not c4dpy, Commandline or Team Render."""
+    if os.environ.get("MESHY_DCC_C4D_PLUGIN", "").strip().lower() in _DISABLED:
+        return False
+    try:
+        application = str(c4d.storage.GeGetStartupApplication() or "")
+    except Exception:  # noqa: BLE001 - an unknown host is not the GUI
+        return False
+    name = os.path.basename(application.rstrip("/\\")).lower()
+    if not name.startswith("cinema 4d") or any(part in name for part in _NOT_GUI_NAMES):
+        return False
+    try:
+        version_type = c4d.GeGetVersionType()
+    except Exception:  # noqa: BLE001
+        return True
+    for constant in _NOT_GUI_TYPES:
+        if hasattr(c4d, constant) and version_type == getattr(c4d, constant):
+            return False
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Main-thread work
+# ---------------------------------------------------------------------------
+
+
+def _siblings(first):
+    items = []
+    node = first
+    while node is not None and len(items) < 100000:
+        items.append(node)
+        node = node.GetNext()
+    return items
+
+
+def _top_objects(doc):
+    return _siblings(doc.GetFirstObject())
+
+
+def _materials(doc):
+    return _siblings(doc.GetFirstMaterial())
+
+
+def _layers(doc):
+    root = doc.GetLayerObjectRoot()
+    return _siblings(root.GetDown()) if root is not None else []
+
+
+def _contains(items, candidate):
+    """Identity membership: Cinema 4D hands out a new wrapper per lookup, so ``==`` compares the
+    objects underneath and ``id()`` would not."""
+    for item in items:
+        if item == candidate:
+            return True
+    return False
+
+
+def _new(before, after):
+    return [item for item in after if not _contains(before, item)]
+
+
+def _is_empty_null(obj):
+    return (
+        obj.GetType() == getattr(c4d, "Onull", 5140)
+        and obj.GetDown() is None
+        and _count_tracks([obj]) == 0
+    )
+
+
+def _hierarchy(obj):
+    """*obj* and everything below it, bounded."""
+    nodes = [obj]
+    stack = [obj.GetDown()]
+    while stack and len(nodes) < 100000:
+        node = stack.pop()
+        while node is not None and len(nodes) < 100000:
+            nodes.append(node)
+            down = node.GetDown()
+            if down is not None:
+                stack.append(down)
+            node = node.GetNext()
+    return nodes
+
+
+def _count_tracks(nodes):
+    """Animation tracks on *nodes*: how much animation an import brought."""
+    count = 0
+    for node in nodes:
+        tracks = getattr(node, "GetCTracks", None)
+        if tracks is not None:
+            try:
+                count += len(tracks() or [])
+            except Exception:  # noqa: BLE001 - a count only
+                pass
+    return count
+
+
+def _object_info(obj):
+    nodes = _hierarchy(obj)
+    return {
+        "name": obj.GetName(),
+        "type": obj.GetTypeName(),
+        "descendants": len(nodes) - 1,
+        "tracks": _count_tracks(nodes),
+    }
+
+
+def _document_state(doc):
+    """The document settings an import must leave as they were."""
+    state = {"fps": int(doc.GetFps())}
+    for key, getter in (
+        ("min_time", "GetMinTime"),
+        ("max_time", "GetMaxTime"),
+        ("loop_min_time", "GetLoopMinTime"),
+        ("loop_max_time", "GetLoopMaxTime"),
+        ("time", "GetTime"),
+    ):
+        method = getattr(doc, getter, None)
+        if method is not None:
+            state[key] = method()
+    return state
+
+
+def _time_text(value, fps):
+    try:
+        return "frame %s" % value.GetFrame(fps)
+    except Exception:  # noqa: BLE001
+        return str(value)
+
+
+def _restore_document_state(doc, before):
+    """Put back what the importer changed; return what had changed."""
+    after = _document_state(doc)
+    fps = before["fps"]
+    changed = []
+    if after["fps"] != fps:
+        doc.SetFps(fps)
+        changed.append({"setting": "fps", "importer_set": after["fps"], "kept": fps})
+    for key, setter in (
+        ("min_time", "SetMinTime"),
+        ("max_time", "SetMaxTime"),
+        ("loop_min_time", "SetLoopMinTime"),
+        ("loop_max_time", "SetLoopMaxTime"),
+        ("time", "SetTime"),
+    ):
+        if key not in before or key not in after:
+            continue
+        if before[key] != after[key]:
+            getattr(doc, setter)(before[key])
+            changed.append(
+                {
+                    "setting": key,
+                    "importer_set": _time_text(after[key], after["fps"]),
+                    "kept": _time_text(before[key], fps),
+                }
+            )
+    return changed
+
+
+def _texture_assets(doc):
+    """Every texture file the document uses, classic and node materials alike.
+
+    ``GetAllAssetsNew`` runs without dialogs; each entry says whether the file exists.
+    """
+    assets = []
+    try:
+        documents.GetAllAssetsNew(
+            doc, False, "", getattr(c4d, "ASSETDATA_FLAG_TEXTURESONLY", 0), assets
+        )
+    except Exception as error:  # noqa: BLE001 - only a report
+        _log("texture list unavailable: %s" % error)
+        return []
+    textures = []
+    for item in assets[: _MAX_LISTED * 4]:
+        owner = item.get("owner")
+        name = str(item.get("assetname") or item.get("filename") or "")
+        filename = str(item.get("filename") or "")
+        entry = {"owner": owner.GetName() if owner is not None else "", "file": name}
+        if item.get("exists") and filename:
+            # "ramdisk://..." is a texture held in memory (embedded in a glTF file).
+            entry["resolved"] = filename if "://" in filename else os.path.abspath(filename)
+        textures.append(entry)
+    return textures
+
+
+def _texture_report(textures, before=()):
+    """Split *textures* not in *before* into found and missing files."""
+    seen = {(item["owner"], item["file"]) for item in before}
+    new = [item for item in textures if (item["owner"], item["file"]) not in seen]
+    used = [item for item in new if "resolved" in item]
+    missing = [item for item in new if "resolved" not in item]
+    return used[:_MAX_LISTED], missing[:_MAX_LISTED]
+
+
+def _document_info(doc):
+    return {
+        "name": str(doc.GetDocumentName() or ""),
+        "folder": str(doc.GetDocumentPath() or ""),
+        "changed": bool(doc.GetChanged()),
+        "fps": int(doc.GetFps()),
+    }
+
+
+def _open_documents():
+    items = []
+    doc = documents.GetFirstDocument()
+    while doc is not None and len(items) < 256:
+        items.append(doc)
+        doc = doc.GetNext()
+    return items
+
+
+def health(_params):
+    doc = documents.GetActiveDocument()
+    return {
+        "protocol": PROTOCOL,
+        "plugin_version": PLUGIN_VERSION,
+        "plugin_id": PLUGIN_ID,
+        "cinema4d_version": int(c4d.GetC4DVersion()),
+        "python_version": sys.version.split()[0],
+        "pid": os.getpid(),
+        "document": _document_info(doc) if doc is not None else None,
+        "open_documents": len(_open_documents()),
+    }
+
+
+def inspect_scene(_params):
+    doc = documents.GetActiveDocument()
+    if doc is None:
+        raise BridgeFailure("no_document", "Cinema 4D has no active document")
+    objects = [_object_info(obj) for obj in _top_objects(doc)[:_MAX_LISTED]]
+    materials = _materials(doc)
+    used, missing = _texture_report(_texture_assets(doc))
+    return {
+        "document": _document_info(doc),
+        "objects": objects,
+        "object_count": len(_top_objects(doc)),
+        "materials": [material.GetName() for material in materials[:_MAX_LISTED]],
+        "layers": [layer.GetName() for layer in _layers(doc)[:_MAX_LISTED]],
+        "textures": used,
+        "missing_textures": missing,
+    }
+
+
+def import_file(params):
+    path = params.get("path")
+    if not isinstance(path, str) or not os.path.isabs(path) or not os.path.isfile(path):
+        raise BridgeFailure("invalid_path", "path must be an absolute path to an existing file")
+    doc = documents.GetActiveDocument()
+    if doc is None:
+        raise BridgeFailure("no_document", "Cinema 4D has no active document")
+    flags = c4d.SCENEFILTER_OBJECTS | c4d.SCENEFILTER_MERGESCENE | c4d.SCENEFILTER_NOUNDO
+    if params.get("materials", True):
+        flags |= c4d.SCENEFILTER_MATERIALS
+    objects_before = _top_objects(doc)
+    materials_before = _materials(doc)
+    layers_before = _layers(doc)
+    state_before = _document_state(doc)
+    textures_before = _texture_assets(doc)
+    started = time.monotonic()
+    # No SCENEFILTER_DIALOGSALLOWED: importers run with their saved settings and never ask.
+    merged = bool(documents.MergeDocument(doc, path, flags, None))
+    duration = time.monotonic() - started
+    new_objects = _new(objects_before, _top_objects(doc))
+    new_materials = _new(materials_before, _materials(doc))
+    new_layers = _new(layers_before, _layers(doc))
+    if new_objects and not new_materials and all(_is_empty_null(obj) for obj in new_objects):
+        # The glTF importer adds its scene root even when the file holds nothing.
+        for obj in new_objects:
+            obj.Remove()
+        new_objects = []
+    restored = _restore_document_state(doc, state_before)
+    added = new_objects + new_materials + new_layers
+    if added:
+        # The merge ran without undo; these entries make the whole import one undo step.
+        doc.StartUndo()
+        try:
+            for item in added:
+                doc.AddUndo(c4d.UNDOTYPE_NEWOBJ, item)
+        finally:
+            doc.EndUndo()
+    c4d.EventAdd()
+    if not merged and not added:
+        raise BridgeFailure(
+            "merge_failed",
+            "Cinema 4D could not merge %s; its importer may be missing or the file unreadable"
+            % os.path.basename(path),
+            {"restored_settings": restored},
+        )
+    used, missing = _texture_report(_texture_assets(doc), textures_before)
+    return {
+        "merged": merged,
+        "objects": [_object_info(obj) for obj in new_objects[:_MAX_LISTED]],
+        "materials": [material.GetName() for material in new_materials[:_MAX_LISTED]],
+        "layers": [layer.GetName() for layer in new_layers[:_MAX_LISTED]],
+        "undo_step": bool(added),
+        "restored_settings": restored,
+        "textures": used,
+        "missing_textures": missing,
+        "merge_secs": round(duration, 3),
+        "document": _document_info(doc),
+    }
+
+
+def _changed_documents():
+    return [doc for doc in _open_documents() if doc.GetChanged()]
+
+
+def _document_names(docs):
+    return [str(doc.GetDocumentName() or "") for doc in docs][:64]
+
+
+def _discard_changes():
+    """Close every modified document without saving and return their names.
+
+    A blank document is opened and made active first. Killing the active
+    document makes Cinema 4D open a new one from its startup scene, and that one
+    can already count as modified (seen on Cinema 4D 2027), so quitting would
+    still ask to save.
+    """
+    changed = _changed_documents()
+    if not changed:
+        return []
+    names = _document_names(changed)
+    blank = documents.BaseDocument()
+    documents.InsertBaseDocument(blank)
+    documents.SetActiveDocument(blank)
+    for doc in changed:
+        documents.KillDocument(doc)
+    c4d.EventAdd()
+    return names
+
+
+def request_quit(params):
+    changed = _changed_documents()
+    if changed and params.get("discard_unsaved") is not True:
+        raise BridgeFailure(
+            "unsaved_changes",
+            "Cinema 4D has unsaved changes",
+            {"documents": _document_names(changed)},
+        )
+    discarded = _discard_changes()
+    still = _changed_documents()
+    if still:
+        raise BridgeFailure(
+            "discard_failed",
+            "Cinema 4D still has unsaved changes after discarding them",
+            {"documents": _document_names(still)},
+        )
+    if discarded:
+        _log("discarded unsaved changes in %s" % ", ".join(discarded))
+    return {"quitting": True, "discarded": discarded}
+
+
+HANDLERS = {
+    "bridge.health": health,
+    "scene.inspect": inspect_scene,
+    "scene.import": import_file,
+    "session.quit": request_quit,
+}
+
+
+# ---------------------------------------------------------------------------
+# Bridge: loopback listener, main-thread queue, sidecar
+# ---------------------------------------------------------------------------
+
+
+class _Pending(object):
+    def __init__(self, method, params, deadline):
+        self.method = method
+        self.params = params
+        self.deadline = deadline
+        self.done = threading.Event()
+        self.state = "queued"
+        self.result = None
+        self.error = None
+
+
+def _read_line(connection):
+    data = bytearray()
+    while len(data) <= MAX_MESSAGE_BYTES:
+        chunk = connection.recv(65536)
+        if not chunk:
+            break
+        newline = chunk.find(b"\n")
+        if newline >= 0:
+            data.extend(chunk[:newline])
+            return bytes(data)
+        data.extend(chunk)
+    if len(data) > MAX_MESSAGE_BYTES:
+        raise ValueError("request exceeds 1 MiB")
+    return bytes(data)
+
+
+def sidecar_argv(plugin_dir):
+    """The sidecar command the installer recorded in ``sidecar.json``."""
+    path = os.path.join(plugin_dir, SIDECAR_FILE)
+    with open(path, "r", encoding="utf-8") as stream:
+        payload = json.load(stream)
+    argv = payload.get("argv") if isinstance(payload, dict) else None
+    if (
+        not isinstance(argv, list)
+        or not argv
+        or len(argv) > 32
+        or not all(isinstance(item, str) and item for item in argv)
+    ):
+        raise ValueError("%s is invalid; reinstall the plugin" % SIDECAR_FILE)
+    if not os.path.isabs(argv[0]) or not os.path.isfile(argv[0]):
+        raise ValueError("%s names a missing program; reinstall the plugin" % SIDECAR_FILE)
+    return argv
+
+
+def sidecar_environment(base, port, token, version):
+    """Cinema 4D's environment minus its Python settings, plus the bridge address."""
+    environment = {
+        key: value for key, value in base.items() if not key.upper().startswith("PYTHON")
+    }
+    environment.update(
+        {
+            "MESHY_DCC_C4D_BRIDGE_HOST": "127.0.0.1",
+            "MESHY_DCC_C4D_BRIDGE_PORT": str(port),
+            "MESHY_DCC_C4D_BRIDGE_TOKEN": token,
+            "MESHY_DCC_C4D_HOST_PID": str(os.getpid()),
+            "MESHY_DCC_C4D_HOST_VERSION": version,
+            "MESHY_DCC_C4D_PLUGIN_VERSION": PLUGIN_VERSION,
+        }
+    )
+    return environment
+
+
+def host_version_label(build):
+    """``2027.1.0`` from ``2027100``; ``R25.117`` from ``25117``."""
+    build = int(build)
+    if build >= 2000000:
+        return "%d.%d.%d" % (build // 1000, (build % 1000) // 100, build % 100)
+    return "R%d.%03d" % (build // 1000, build % 1000)
+
+
+class Bridge(object):
+    def __init__(self, plugin_dir):
+        self.plugin_dir = plugin_dir
+        self.token = secrets.token_hex(32)
+        self.lock = threading.Lock()
+        self.queue = []
+        self.stopping = threading.Event()
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self.listener = None
+        self.port = None
+        self.process = None
+        self.lifeline = None
+        self.log_path = SIDECAR_LOG_FILE
+        self.restarts = []
+        self.quit_after_reply = None
+        self.sidecar_lock = threading.Lock()
+
+    # -- lifecycle ----------------------------------------------------------
+
+    def start(self):
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(MAX_CONNECTIONS)
+        listener.settimeout(0.5)
+        self.listener = listener
+        self.port = listener.getsockname()[1]
+        threading.Thread(target=self._accept_loop, name="meshy-dcc-accept", daemon=True).start()
+        self._launch_sidecar()
+        threading.Thread(target=self._watch_sidecar, name="meshy-dcc-watch", daemon=True).start()
+        _log("bridge listening on 127.0.0.1:%d" % self.port)
+
+    def stop(self):
+        self.stopping.set()
+        self._stop_sidecar()
+        listener, self.listener = self.listener, None
+        if listener is not None:
+            try:
+                listener.close()
+            except OSError:
+                pass
+        with self.lock:
+            pending, self.queue = self.queue, []
+        for item in pending:
+            item.state = "dropped"
+            item.error = BridgeFailure("host_stopping", "Cinema 4D is shutting down")
+            item.done.set()
+
+    # -- sidecar ------------------------------------------------------------
+
+    def _launch_sidecar(self):
+        argv = sidecar_argv(self.plugin_dir)
+        version = host_version_label(c4d.GetC4DVersion())
+        environment = sidecar_environment(dict(os.environ), self.port, self.token, version)
+        options = {
+            "stdin": subprocess.PIPE,
+            "stdout": None,
+            "stderr": subprocess.STDOUT,
+            "env": environment,
+            "close_fds": True,
+        }
+        if os.name == "nt":
+            options["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+        log = open(self.log_path, "ab")
+        options["stdout"] = log
+        try:
+            self.process = subprocess.Popen(argv + ["serve", "--mode", "gui-bridge"], **options)
+        finally:
+            log.close()
+        _log("sidecar started (pid %d), log %s" % (self.process.pid, self.log_path))
+
+    def _watch_sidecar(self):
+        while not self.stopping.wait(2.0):
+            with self.sidecar_lock:
+                # stop() sets stopping before it takes this lock: no restart after it.
+                if self.stopping.is_set():
+                    return
+                self._restart_exited_sidecar()
+
+    def _restart_exited_sidecar(self):
+        process = self.process
+        if process is None or process.poll() is None:
+            return
+        now = time.monotonic()
+        self.restarts = [item for item in self.restarts if now - item < RESTART_WINDOW_SECS]
+        if len(self.restarts) >= MAX_SIDECAR_RESTARTS:
+            _log("sidecar keeps exiting (code %s); see %s" % (process.returncode, self.log_path))
+            self.process = None
+            return
+        self.restarts.append(now)
+        _log("sidecar exited with code %s; restarting" % process.returncode)
+        try:
+            self._launch_sidecar()
+        except Exception as error:  # noqa: BLE001 - keep Cinema 4D running
+            _log("could not restart the sidecar: %s" % error)
+            self.process = None
+
+    def _stop_sidecar(self):
+        with self.sidecar_lock:
+            process, self.process = self.process, None
+        if process is None or process.poll() is not None:
+            return
+        # Closing stdin asks the sidecar to unregister and exit.
+        try:
+            process.stdin.close()
+        except OSError:
+            pass
+        deadline = time.monotonic() + SIDECAR_STOP_SECS
+        while process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if process.poll() is None:
+            process.kill()
+
+    # -- network side -------------------------------------------------------
+
+    def _accept_loop(self):
+        while not self.stopping.is_set():
+            listener = self.listener
+            if listener is None:
+                return
+            try:
+                connection, _address = listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            if not self.slots.acquire(False):
+                connection.close()
+                continue
+            threading.Thread(
+                target=self._serve, args=(connection,), name="meshy-dcc-request", daemon=True
+            ).start()
+
+    def _serve(self, connection):
+        request_id = None
+        quit_requested = None
+        try:
+            connection.settimeout(READ_TIMEOUT_SECS)
+            envelope = json.loads(_read_line(connection).decode("utf-8"))
+            if not isinstance(envelope, dict):
+                raise ValueError("request must be an object")
+            request_id = envelope.get("id")
+            token = envelope.get("token")
+            if not isinstance(token, str) or not hmac.compare_digest(token, self.token):
+                raise PermissionError("invalid token")
+            method = envelope.get("method")
+            params = envelope.get("params")
+            if method not in METHODS or not isinstance(params, dict):
+                raise ValueError("unknown method or parameters")
+            deadline = time.monotonic() + MAX_REQUEST_SECS
+            deadline_ms = envelope.get("deadline_unix_ms")
+            if isinstance(deadline_ms, (int, float)) and not isinstance(deadline_ms, bool):
+                deadline = min(deadline, time.monotonic() + (deadline_ms / 1000.0 - time.time()))
+            pending = _Pending(method, params, deadline)
+            with self.lock:
+                self.queue.append(pending)
+            c4d.SpecialEventAdd(PLUGIN_ID)
+            pending.done.wait(max(0.0, deadline - time.monotonic()))
+            with self.lock:
+                finished = pending.done.is_set()
+                if not finished and pending.state == "queued":
+                    # The main thread skips it now; it never runs late.
+                    pending.state = "expired"
+            if not finished or pending.state == "expired":
+                # "timeout": never ran. "timeout_running": still running, outcome unknown.
+                code = "timeout" if pending.state == "expired" else "timeout_running"
+                response = {
+                    "error": {
+                        "code": code,
+                        "message": "Cinema 4D did not answer %s before the deadline" % method,
+                    }
+                }
+            elif pending.error is not None:
+                error = pending.error
+                response = {
+                    "error": {
+                        "code": getattr(error, "code", "host_error"),
+                        "message": getattr(error, "message", str(error)),
+                        "data": getattr(error, "data", {}),
+                    }
+                }
+            else:
+                response = {"result": pending.result}
+                if method == "session.quit":
+                    quit_requested = pending.params.get("discard_unsaved") is True
+        except PermissionError:
+            response = {"error": {"code": "unauthorized", "message": "invalid token"}}
+        except Exception as error:  # noqa: BLE001 - every request gets an answer
+            response = {"error": {"code": "bad_request", "message": str(error)[:500]}}
+        try:
+            response["jsonrpc"] = "2.0"
+            response["id"] = request_id
+            payload = json.dumps(response, separators=(",", ":"), default=str).encode("utf-8")
+            connection.sendall(payload + b"\n")
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            try:
+                connection.close()
+            except OSError:
+                pass
+            self.slots.release()
+        if quit_requested is not None:
+            # Quit only after the answer has left.
+            self.quit_after_reply = quit_requested
+            c4d.SpecialEventAdd(PLUGIN_ID)
+
+    # -- main thread --------------------------------------------------------
+
+    def drain(self):
+        """Run queued requests; called from ``CoreMessage`` on the main thread."""
+        while True:
+            with self.lock:
+                if not self.queue:
+                    break
+                pending = self.queue.pop(0)
+                if pending.state != "queued":
+                    continue
+                if time.monotonic() >= pending.deadline:
+                    pending.state = "expired"
+                    pending.done.set()
+                    continue
+                pending.state = "running"
+            try:
+                pending.result = HANDLERS[pending.method](pending.params)
+            except BridgeFailure as error:
+                pending.error = error
+            except Exception as error:  # noqa: BLE001 - reported to the caller
+                pending.error = BridgeFailure(
+                    "host_error", "%s: %s" % (type(error).__name__, error)
+                )
+            with self.lock:
+                # Under the lock, so the waiting side never sees "done" without the result.
+                pending.state = "done"
+                pending.done.set()
+        discard, self.quit_after_reply = self.quit_after_reply, None
+        if discard is not None:
+            self._quit(discard)
+
+    def _quit(self, discard):
+        # A document can change between the answer and this event.
+        if discard:
+            _discard_changes()
+        if _changed_documents():
+            _log("quit cancelled: a document has unsaved changes")
+            return
+        _log("quitting Cinema 4D")
+        self.stop()
+        c4d.CallCommand(QUIT_COMMAND)
+
+
+_BRIDGE = None
+
+
+class MeshyDccBridgeMessage(plugins.MessageData):
+    def CoreMessage(self, id, bc):  # noqa: A002, N802 - Cinema 4D's signature
+        if id == PLUGIN_ID and _BRIDGE is not None:
+            _BRIDGE.drain()
+        return True
+
+
+def _start_bridge():
+    global _BRIDGE
+    if _BRIDGE is not None or not runs_in_gui():
+        return
+    bridge = Bridge(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        bridge.start()
+    except Exception as error:  # noqa: BLE001 - Cinema 4D must keep starting
+        _log("bridge not started: %s" % error)
+        bridge.stop()
+        return
+    _BRIDGE = bridge
+
+
+def _stop_bridge():
+    global _BRIDGE
+    bridge, _BRIDGE = _BRIDGE, None
+    if bridge is not None:
+        bridge.stop()
+
+
+def PluginMessage(id, data):  # noqa: A002, N802 - Cinema 4D's entry point
+    if id == c4d.C4DPL_PROGRAM_STARTED:
+        _start_bridge()
+        return True
+    if id in (c4d.C4DPL_ENDACTIVITY, getattr(c4d, "C4DPL_ENDPROGRAM", -1)):
+        _stop_bridge()
+        return True
+    return False
+
+
+if __name__ == "__main__":
+    plugins.RegisterMessagePlugin(
+        id=PLUGIN_ID, str=PLUGIN_NAME, info=0, dat=MeshyDccBridgeMessage()
+    )

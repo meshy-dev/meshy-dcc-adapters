@@ -185,17 +185,28 @@ def test_doctor_reports_the_actual_host_version_and_support_verdict(
     assert result["_exit_code"] == 0
 
 
-def test_doctor_rejects_a_host_outside_the_matrix(tmp_path: Path, monkeypatch) -> None:
+def test_doctor_rejects_a_host_below_the_matrix(tmp_path: Path, monkeypatch) -> None:
     result = _run_doctor_with_runtime(
-        {"cinema4d_version": 2027000, "python_version": "3.11.4"}, monkeypatch, tmp_path
+        {"cinema4d_version": 20000, "python_version": "3.9.7"}, monkeypatch, tmp_path
     )
 
     assert result["verify"]["directly_usable"] is False
     assert result["verify"]["failure_stage"] == "host_version"
-    assert result["host_matrix"]["status"] == "too_new"
+    assert result["host_matrix"]["status"] == "too_old"
     assert result["host_matrix"]["supported_ranges"]
     assert result["next_steps"]
     assert result["_exit_code"] == 40
+
+
+def test_doctor_accepts_a_newer_host_with_a_warning(tmp_path: Path, monkeypatch) -> None:
+    result = _run_doctor_with_runtime(
+        {"cinema4d_version": 2028000, "python_version": "3.11.4"}, monkeypatch, tmp_path
+    )
+
+    assert result["verify"]["directly_usable"] is True
+    assert result["host_matrix"]["status"] == "too_new"
+    assert "runs on it unverified" in result["host_warning"]
+    assert result["_exit_code"] == 0
 
 
 def test_doctor_rejects_a_host_whose_c4dpy_cannot_run_the_driver(

@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "host": "cinema4d",
-  "matrix_version": "2026-10-17",
-  "notes": "Single source of truth for Cinema 4D host support. Read by meshy_dcc_c4d.compat on the service side. A build outside `supported_ranges` is rejected explicitly; it is never silently downgraded.",
+  "matrix_version": "2026-12-10",
+  "notes": "Single source of truth for Cinema 4D host support. Read by meshy_dcc_c4d.compat on the service side and by the Cinema 4D GUI tools. A build below, between, or inside a Python 2 range is rejected explicitly. A build newer than the highest range still runs, and every result carries a host_not_verified warning; it is never reported as supported.",
   "version_source": {
     "field": "c4d.GetC4DVersion()",
     "type": "integer_build",
@@ -126,7 +126,19 @@
       "c4dpy_python_major": 3,
       "confidence": "declared_not_executed",
       "driver_compatible": true,
-      "notes": "Highest release line this matrix declares. A newer build is reported as too_new, not assumed compatible."
+      "notes": ""
+    },
+    {
+      "id": "2027",
+      "label": "Cinema 4D 2027",
+      "min_build": 2027000,
+      "max_build": 2027999,
+      "status": "declared",
+      "c4dpy_python": "3.11",
+      "c4dpy_python_major": 3,
+      "confidence": "declared_not_executed",
+      "driver_compatible": true,
+      "notes": "A manual, non-CI run of Cinema 4D 2027.1.0 on Windows reported build 2027100 and Python 3.11.4. Highest release line this matrix declares: a newer build is reported as too_new and runs with a host_not_verified warning."
     }
   ],
   "breaking_changes": [],

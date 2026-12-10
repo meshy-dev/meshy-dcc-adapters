@@ -34,8 +34,9 @@ from .__version__ import __version__
 from ._process import isolated_environment, run_owned_command, validate_timeout
 from .bridge import BridgeError, BridgeTimeoutError, Cinema4dBridge
 from .compat import (
-    SUPPORTED,
+    TOO_NEW,
     classify_host,
+    host_allowed,
     remediation_steps,
     unsupported_reason,
 )
@@ -529,7 +530,9 @@ def _inspect_python(selected: Optional[Path]) -> PythonIdentity:
     parsed = _version_tuple(core)
     floor = _version_tuple(MINIMUM_CORE_VERSION)
     if parsed is None or floor is None or parsed < floor:
-        raise LifecycleFailure("core_version", f"meshy-dcc-core>={MINIMUM_CORE_VERSION} is required.")
+        raise LifecycleFailure(
+            "core_version", f"meshy-dcc-core>={MINIMUM_CORE_VERSION} is required."
+        )
     adapter_module = _module_file("meshy_dcc_c4d")
     core_module = _module_file("meshy_dcc_core")
     adapter, adapter_digest = _require_distribution_file(
@@ -1161,7 +1164,7 @@ def _verify_runtime(context: InstallContext, deadline: float) -> dict[str, Any]:
             "failure_reason": "Cinema 4D runtime identity was not verified.",
         }
     verdict = classify_host(runtime.get("cinema4d_version"), runtime.get("python_version") or None)
-    if verdict["status"] != SUPPORTED:
+    if not host_allowed(verdict):
         return {
             "directly_usable": False,
             "failure_stage": "host_version",
@@ -1188,6 +1191,7 @@ def _verify_runtime(context: InstallContext, deadline: float) -> dict[str, Any]:
             None if receipt_identity is None else receipt_identity.rsplit("sha256:", 1)[-1]
         ),
         "host_matrix": verdict,
+        "host_warning": unsupported_reason(verdict) if verdict["status"] == TOO_NEW else None,
     }
 
 
@@ -1247,6 +1251,7 @@ def _public_result(
             "project_identity",
             "receipt_identity",
             "host_matrix",
+            "host_warning",
         ):
             if key in verify:
                 result[key] = verify[key]

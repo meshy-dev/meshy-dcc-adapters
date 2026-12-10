@@ -7,8 +7,12 @@ report read one single source of truth.
 Two design points matter, and both come from this adapter having no real-host
 CI (a licensed ``c4dpy`` cannot be provisioned on GitHub-hosted runners):
 
-1. **A build outside the declared ranges is rejected explicitly.** It is never
-   silently treated as "close enough".
+1. **A build the matrix rules out is rejected explicitly.** Older builds,
+   builds between declared ranges, unrecognised builds and Python 2 c4dpy
+   lines are refused. A build *newer* than the highest declared range is
+   classified ``too_new`` and still runs, with a ``host_not_verified`` warning
+   on every result (:func:`host_allowed`): a new Cinema 4D release should not
+   stop working the day it ships, but it is never reported as supported.
 
 2. **The support decision does not rest on the declared interpreter mapping.**
    That mapping is ``declared_not_executed`` — it records what the adapter
@@ -244,6 +248,11 @@ def is_supported(
     return classify_host(build, python_version, matrix)["status"] == SUPPORTED
 
 
+def host_allowed(verdict: Dict[str, Any]) -> bool:
+    """Whether the adapter runs on the classified host: supported, or newer than the matrix."""
+    return verdict.get("status") in (SUPPORTED, TOO_NEW)
+
+
 def unsupported_reason(verdict: Dict[str, Any]) -> str:
     """Build the human- and agent-readable rejection sentence for a verdict."""
     ranges = verdict.get("supported_ranges") or ()
@@ -259,8 +268,8 @@ def unsupported_reason(verdict: Dict[str, Any]) -> str:
     if status == TOO_NEW:
         return (
             "Cinema 4D build %s is newer than the declared compatibility matrix "
-            "(declared: %s); the host API may have moved, so the adapter refuses to "
-            "run unverified" % (label, covered)
+            "(declared: %s); the adapter runs on it unverified (host_not_verified) "
+            "and the host API may have moved" % (label, covered)
         )
     if status == UNLISTED:
         return (
