@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import shutil
+import struct
 import sys
 import threading
 import types
@@ -94,12 +95,21 @@ def _connector_imports(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv(scene_import.IMPORT_DIR_ENV, str(tmp_path / "connector-imports"))
 
 
+def _glb(document: Optional[dict[str, Any]] = None, text: Optional[bytes] = None) -> bytes:
+    """A glTF 2.0 binary holding *document* (or the JSON *text*) and no binary chunk."""
+    if text is None:
+        text = json.dumps(document or {"asset": {"version": "2.0"}}).encode("utf-8")
+    text += b" " * (-len(text) % 4)
+    chunk = struct.pack("<II", len(text), 0x4E4F534A) + text
+    return struct.pack("<4sII", b"glTF", 2, 12 + len(chunk)) + chunk
+
+
 @pytest.fixture
 def download(tmp_path: Path) -> Path:
     """A download folder like the one Core deletes after the import."""
     folder = tmp_path / "downloads" / "job-1"
     folder.mkdir(parents=True)
-    (folder / "chair.glb").write_bytes(b"glTF\x02\x00\x00\x00")
+    (folder / "chair.glb").write_bytes(_glb())
     return folder
 
 
@@ -266,7 +276,7 @@ def test_a_refused_import_removes_the_copy_but_an_unknown_outcome_keeps_it(downl
 )
 def test_variant_choice_prefers_the_flagged_one_else_glb(download, tmp_path, variants, expected):
     for name, _preferred in variants:
-        (download / name).write_bytes(b"data")
+        (download / name).write_bytes(_glb() if name.endswith(".glb") else b"data")
     transport = FakeTransport(folder=str(tmp_path))
     request = _request(download / "chair.glb")
     request["descriptor"]["variants"] = [
@@ -1588,3 +1598,431 @@ def test_an_error_after_the_merge_does_not_ask_to_import_again(download, tmp_pat
     assert "Import again" not in json.dumps(result)
     assert "check the scene" in result["message"].lower()
     assert list((tmp_path / "tex" / "meshy_imports").iterdir())
+
+
+# ---------------------------------------------------------------------------
+# Files a GLB or FBX names inside itself
+# ---------------------------------------------------------------------------
+
+_BINARY_FBX = b"Kaydara FBX Binary  \x00\x1a\x00"
+
+
+def _fbx_string(value: bytes) -> bytes:
+    """A binary FBX string property: type code, length, bytes."""
+    return b"S" + len(value).to_bytes(4, "little") + value
+
+
+def _fbx_node(name: bytes, value: bytes) -> bytes:
+    """A binary FBX node name (after its length byte) and its one string property."""
+    return bytes([len(name)]) + name + _fbx_string(value)
+
+
+def _fbx_property(name: bytes, flag: bytes, value: bytes, kind: bytes = b"KString") -> bytes:
+    """A binary FBX P entry: name, type, flag, label, value (FBX 6 has no flag)."""
+    parts = (name, kind, flag, b"", value) if flag else (name, kind, b"", value)
+    return b"\x01P" + b"".join(_fbx_string(part) for part in parts)
+
+
+def _import_fbx(download: Path, tmp_path: Path, body: bytes) -> tuple[dict, FakeTransport]:
+    (download / "chair.glb").unlink(missing_ok=True)
+    (download / "chair.fbx").write_bytes(body)
+    transport = FakeTransport(folder=str(tmp_path))
+    return scene_import.import_model(transport, **_request(download / "chair.fbx")), transport
+
+
+def _assert_refused_before_cinema4d(
+    result: dict, transport: FakeTransport, tmp_path: Path, code: str
+) -> None:
+    assert result["success"] is False
+    assert result["error"] == code
+    assert result["context"]["success"] is False
+    assert "Traceback" not in json.dumps(result)
+    assert transport.imports == []
+    assert not list((tmp_path / "tex" / "meshy_imports").iterdir())
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _BINARY_FBX + _fbx_node(b"RelativeFilename", b"\\\\attacker.invalid\\share\\base.png"),
+        _BINARY_FBX + _fbx_node(b"FileName", b"//attacker.invalid/share/base.png"),
+        _BINARY_FBX + _fbx_node(b"Filename", b"file://attacker.invalid/share/base.png"),
+        _BINARY_FBX + _fbx_node(b"FileName", b"file:\\\\attacker.invalid\\share\\base.png"),
+        _BINARY_FBX + _fbx_node(b"FileName", b"smb://attacker.invalid/share/base.png"),
+        _BINARY_FBX + _fbx_node(b"FileName", b"\\\\?\\UNC\\attacker.invalid\\share\\base.png"),
+        _BINARY_FBX + _fbx_node(b"FileName", b"\\??\\UNC\\attacker.invalid\\share\\base.png"),
+        # A name that is not UTF-8 still reaches the host.
+        _BINARY_FBX + _fbx_node(b"RelativeFilename", b"\\\\attacker.invalid\\s\\\xe9t\xe9.png"),
+        # Whatever the extension, or none.
+        _BINARY_FBX + _fbx_node(b"FileName", b"\\\\attacker.invalid\\share\\base"),
+        # A video's Path property.
+        _BINARY_FBX + _fbx_property(b"Path", b"XRefUrl", b"\\\\attacker.invalid\\share\\base.png"),
+        b"; FBX 7.4.0 project file\n"
+        b'Texture: {\n\t\tFileName: "//attacker.invalid/share/base.png"\n}\n',
+        b'Video: {\n\t\tP: "Path", "KString", "XRefUrl", "", '
+        b'"\\\\attacker.invalid\\share\\b.png"\n}\n',
+        # Several nodes on one line, and a semicolon inside a string before the path.
+        b'Texture: "Texture::a;b", "" { FileName : "\\\\attacker.invalid\\share\\base.png" }\n',
+        # FBX 6 keeps a video's Path as a charptr property.
+        b'Video: {\n\t\tProperty: "Path", "charptr", "", "//attacker.invalid/share/base.png"\n}\n',
+        _BINARY_FBX
+        + _fbx_property(b"Path", b"", b"\\\\attacker.invalid\\share\\base.png", kind=b"charptr"),
+        # However many local names come first.
+        _BINARY_FBX
+        + b"".join(
+            _fbx_node(b"RelativeFilename", b"texture_%d.png" % number) for number in range(1500)
+        )
+        + _fbx_node(b"RelativeFilename", b"//attacker.invalid/share/base.png"),
+    ],
+    ids=[
+        "unc",
+        "forward-slash-unc",
+        "file-url",
+        "file-url-backslashes",
+        "smb-url",
+        "extended-unc",
+        "nt-unc",
+        "not-utf-8",
+        "no-image-extension",
+        "video-path",
+        "ascii-file-name",
+        "ascii-video-path",
+        "ascii-one-line",
+        "fbx6-ascii-path",
+        "fbx6-binary-path",
+        "after-many-names",
+    ],
+)
+def test_an_fbx_naming_a_texture_on_another_host_is_refused_before_cinema4d_opens_it(
+    download, tmp_path, monkeypatch, body
+):
+    spy = FileSystemSpy(monkeypatch)
+
+    result, transport = _import_fbx(download, tmp_path, body)
+
+    _assert_refused_before_cinema4d(result, transport, tmp_path, "external_reference")
+    assert spy.saw("attacker.invalid") == []
+
+
+def test_an_fbx_naming_a_texture_on_a_mapped_network_drive_is_refused(
+    download, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(scene_import, "_remote_drive", lambda text: text[:2].upper() == "Z:")
+
+    result, transport = _import_fbx(
+        download, tmp_path, _BINARY_FBX + _fbx_node(b"FileName", b"Z:\\textures\\base.png")
+    )
+
+    _assert_refused_before_cinema4d(result, transport, tmp_path, "external_reference")
+
+
+@pytest.mark.parametrize("chunk", [7, 16, 64])
+def test_a_remote_fbx_path_cut_by_a_read_boundary_is_still_found(tmp_path, monkeypatch, chunk):
+    monkeypatch.setattr(scene_import, "_FBX_CHUNK", chunk)
+    for index, path in enumerate(
+        (
+            _fbx_node(b"RelativeFilename", b"//attacker.invalid/share/base.png"),
+            _fbx_property(b"Path", b"XRefUrl", b"//attacker.invalid/share/base.png"),
+            b'\n\t\tFileName: "//attacker.invalid/share/base.png"\n',
+        )
+    ):
+        model = tmp_path / ("model_%d.fbx" % index)
+        model.write_bytes(_BINARY_FBX + b"x" * 5 + path + b"y" * 5)
+
+        with pytest.raises(scene_import.ImportRefused) as raised:
+            scene_import.check_references(model)
+
+        assert raised.value.code == "external_reference"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        b"\t\tFileName:" + b" " * 9000 + b'"//attacker.invalid/share/base.png"',
+        b'\t\tP: "Path",' + b" " * 9000 + b'"KString", "XRefUrl", "", "//attacker.invalid/s/b.png"',
+    ],
+    ids=["after-the-key", "before-the-key"],
+)
+def test_an_ascii_fbx_line_too_long_to_check_is_refused(download, tmp_path, line):
+    result, transport = _import_fbx(
+        download, tmp_path, b"; FBX 7.4.0 project file\nTexture: {\n" + line + b"\n}\n"
+    )
+
+    _assert_refused_before_cinema4d(result, transport, tmp_path, "model_unreadable")
+
+
+def test_an_fbx_with_more_paths_than_can_be_checked_is_refused(download, tmp_path, monkeypatch):
+    monkeypatch.setattr(scene_import, "MAX_FBX_PATHS", 10)
+    body = _BINARY_FBX + b"".join(
+        _fbx_node(b"RelativeFilename", b"texture_%d.png" % number) for number in range(11)
+    )
+
+    result, transport = _import_fbx(download, tmp_path, body)
+
+    _assert_refused_before_cinema4d(result, transport, tmp_path, "model_unreadable")
+
+
+def test_the_fbx_is_read_in_pieces_not_memory_mapped(tmp_path, monkeypatch):
+    # A mapping of a file another process cuts short crashes Cinema 4D's process
+    # (SIGBUS) instead of raising; a plain read just comes back short.
+    import mmap
+
+    def mapped(*_args, **_kwargs):
+        raise AssertionError("the FBX was memory mapped")
+
+    monkeypatch.setattr(mmap, "mmap", mapped)
+    model = tmp_path / "model.fbx"
+    model.write_bytes(_BINARY_FBX + _fbx_node(b"RelativeFilename", b"albedo.png"))
+
+    scene_import.check_references(model)
+
+
+def _png_with_source(url: bytes) -> bytes:
+    """A PNG whose own text metadata names a URL."""
+    text = b"Source\x00" + url
+    chunk = len(text).to_bytes(4, "big") + b"tEXt" + text + b"\x00\x00\x00\x00"
+    return b"\x89PNG\r\n\x1a\n" + chunk
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _BINARY_FBX
+        + b"".join(
+            _fbx_node(b"RelativeFilename", name)
+            for name in (b"albedo.png", b"C:\\render\\a.png", b"/var/tmp/b.png", b"maps/c.png")
+        ),
+        b'; FBX 7.4.0 project file\n; Reference art: "https://example.invalid/albedo.png"\n'
+        b'Texture: {\n\t\tFileName: "albedo.png"\n\t\tRelativeFilename: "albedo.png"\n}\n',
+        _BINARY_FBX
+        + b"\x07ContentR"
+        + len(_png_with_source(b"https://example.invalid/albedo.png")).to_bytes(4, "little")
+        + _png_with_source(b"https://example.invalid/albedo.png")
+        + _fbx_node(b"RelativeFilename", b"albedo.png"),
+        # Where the scene file itself was saved, which Cinema 4D does not open.
+        _BINARY_FBX
+        + _fbx_property(b"DocumentUrl", b"Url", b"\\\\attacker.invalid\\share\\chair.fbx"),
+        _BINARY_FBX
+        + b"\x01P"
+        + b"".join(
+            _fbx_string(part)
+            for part in (b"Original|FileName", b"KString", b"", b"", b"//attacker.invalid/c.fbx")
+        ),
+        b'SceneInfo: {\n\t\tP: "Original|FileName", "KString", "", "", '
+        b'"//attacker.invalid/c.fbx"\n}\n',
+        # What older tests and real exporters may write before any texture.
+        b"Kaydara FBX Binary",
+    ],
+    ids=[
+        "local-names",
+        "ascii-comment",
+        "embedded-image-metadata",
+        "document-url",
+        "original-file-name",
+        "ascii-original-file-name",
+        "no-textures",
+    ],
+)
+def test_an_fbx_with_local_textures_or_a_url_outside_its_texture_paths_is_imported(
+    download, tmp_path, body
+):
+    result, transport = _import_fbx(download, tmp_path, body)
+
+    assert result["success"] is True
+    assert len(transport.imports) == 1
+
+
+EXTERNAL_URIS = [
+    "//attacker.invalid/share/base.png",
+    "\\\\attacker.invalid\\share\\base.png",
+    "%5C%5Cattacker.invalid%5Cshare%5Cbase.png",
+    "%2F%2Fattacker.invalid/share/base.png",
+    "file://attacker.invalid/share/base.png",
+    "file:///etc/passwd",
+    "https://attacker.invalid/base.png",
+    "smb://attacker.invalid/share/base.png",
+    "../../outside.png",
+    "textures/../../outside.png",
+    "%2E%2E/outside.png",
+    "/etc/passwd",
+    "C:/Users/artist/base.png",
+    "C:base.png",
+    "textures\\base.png",
+    "base\x00.png",
+]
+
+
+@pytest.mark.parametrize("section", ["images", "buffers"])
+@pytest.mark.parametrize("uri", EXTERNAL_URIS)
+def test_a_glb_naming_a_file_outside_its_folder_is_refused_before_cinema4d_opens_it(
+    download, tmp_path, monkeypatch, section, uri
+):
+    (download / "chair.glb").write_bytes(
+        _glb({"asset": {"version": "2.0"}, section: [{"byteLength": 4}, {"uri": uri}]})
+    )
+    transport = FakeTransport(folder=str(tmp_path))
+    spy = FileSystemSpy(monkeypatch)
+
+    result = scene_import.import_model(transport, **_request(download / "chair.glb"))
+
+    _assert_refused_before_cinema4d(result, transport, tmp_path, "external_reference")
+    assert spy.saw("attacker.invalid") == []
+
+
+def test_a_glb_with_embedded_data_or_a_name_in_its_folder_is_imported(download, tmp_path):
+    document = {
+        "asset": {"version": "2.0"},
+        "buffers": [
+            {"byteLength": 4},
+            {"uri": "data:application/octet-stream;base64,AAAA", "byteLength": 3},
+        ],
+        "images": [
+            {"bufferView": 0, "mimeType": "image/png"},
+            {"uri": "textures/base.png"},
+            {"uri": "My%20Base.png"},
+            {"uri": "textures/../base.png"},
+        ],
+    }
+    (download / "chair.glb").write_bytes(_glb(document))
+    transport = FakeTransport(folder=str(tmp_path))
+
+    result = scene_import.import_model(transport, **_request(download / "chair.glb"))
+
+    assert result["success"] is True
+    assert len(transport.imports) == 1
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"",
+        b"not a glb at all",
+        b"glTF\x02\x00\x00\x00",
+        _glb()[:-4],
+        struct.pack("<4sIIII", b"glTF", 1, 20, 0, 0x4E4F534A),
+        struct.pack("<4sIIII", b"glTF", 2, 20, 4, 0x004E4942) + b"\x00" * 4,
+        struct.pack("<4sIIII", b"glTF", 2, 20, 0xFFFFFFF0, 0x4E4F534A),
+        _glb(text=b"{not json"),
+        _glb(text=b'{"a": ' + b"[" * 200_000 + b"]" * 200_000 + b"}"),
+        _glb(text=b"\xff\xfe{}"),
+        _glb(text=b"[]"),
+        _glb(text=b'{"images": {"uri": "a.png"}}'),
+        _glb(text=b'{"images": [{"uri": 7}]}'),
+        # A key given twice: another reader may take the value this one does not.
+        _glb(text=b'{"images": [{"uri": "//attacker.invalid/a.png"}], "images": []}'),
+        _glb(text=b'{"images": [{"uri": "//attacker.invalid/a.png", "uri": "a.png"}]}'),
+    ],
+    ids=[
+        "empty",
+        "text",
+        "header-only",
+        "truncated",
+        "gltf-1",
+        "binary-chunk-first",
+        "oversized-json",
+        "bad-json",
+        "nested-too-deep",
+        "not-utf-8",
+        "not-an-object",
+        "images-not-a-list",
+        "uri-not-a-string",
+        "repeated-section",
+        "repeated-uri",
+    ],
+)
+def test_a_glb_that_cannot_be_read_whole_is_refused_before_cinema4d_sees_it(
+    download, tmp_path, payload
+):
+    (download / "chair.glb").write_bytes(payload)
+    transport = FakeTransport(folder=str(tmp_path))
+
+    result = scene_import.import_model(transport, **_request(download / "chair.glb"))
+
+    _assert_refused_before_cinema4d(result, transport, tmp_path, "model_unreadable")
+
+
+@pytest.mark.parametrize("name", ["gone.glb", "gone.fbx"])
+def test_a_model_that_cannot_be_opened_for_the_check_is_unreadable(tmp_path, name):
+    with pytest.raises(scene_import.ImportRefused) as raised:
+        scene_import.check_references(tmp_path / name)
+
+    assert raised.value.code == "model_unreadable"
+    assert "Traceback" not in raised.value.message
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_an_fbx_texture_behind_a_link_to_a_network_share_is_refused_without_following_it(
+    download, tmp_path, monkeypatch, relative
+):
+    _symlink(tmp_path / "remote", Path("//attacker.invalid/share"), directory=True)
+    # The copy Cinema 4D merges is tex/meshy_imports/<id>/chair.fbx under tmp_path.
+    name = "../../../remote/base.png" if relative else str(tmp_path / "remote" / "base.png")
+    spy = FileSystemSpy(monkeypatch)
+
+    result, transport = _import_fbx(
+        download, tmp_path, _BINARY_FBX + _fbx_node(b"RelativeFilename", name.encode())
+    )
+
+    _assert_refused_before_cinema4d(result, transport, tmp_path, "external_reference")
+    assert spy.saw("attacker.invalid") == []
+
+
+def test_a_binary_fbx_string_ending_in_nul_bytes_is_read_without_them(download, tmp_path):
+    result, transport = _import_fbx(
+        download, tmp_path, _BINARY_FBX + _fbx_node(b"RelativeFilename", b"textures/albedo.png\x00")
+    )
+
+    assert result["success"] is True
+    assert len(transport.imports) == 1
+
+
+@pytest.mark.parametrize(
+    ("path", "imported"),
+    [(b"tex.png", True), (b"//attacker.invalid/share/base.png", False)],
+)
+def test_an_ascii_fbx_with_carriage_return_line_ends_is_read_by_line(
+    download, tmp_path, path, imported
+):
+    lines = [b"; FBX 7.4.0 project file"] + [b"; padding line %d" % n for n in range(400)]
+    body = b"\r".join(lines + [b"Texture: {", b'\t\tFileName: "' + path + b'"', b"}", b""])
+
+    result, transport = _import_fbx(download, tmp_path, body)
+
+    if imported:
+        assert result["success"] is True
+        assert len(transport.imports) == 1
+    else:
+        _assert_refused_before_cinema4d(result, transport, tmp_path, "external_reference")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        b"\xef\xbb\xbf" + json.dumps({"asset": {"version": "2.0"}}).encode(),
+        json.dumps({"asset": {"version": "2.0"}}).encode() + b"\x00\x00\x00",
+    ],
+    ids=["utf-8-bom", "nul-padding"],
+)
+def test_a_glb_json_chunk_with_a_bom_or_nul_padding_is_read(download, tmp_path, text):
+    (download / "chair.glb").write_bytes(_glb(text=text))
+    transport = FakeTransport(folder=str(tmp_path))
+
+    result = scene_import.import_model(transport, **_request(download / "chair.glb"))
+
+    assert result["success"] is True
+    assert len(transport.imports) == 1
+
+
+def test_a_refused_fbx_still_reports_the_listed_textures_it_skipped(download, tmp_path):
+    (download / "chair.fbx").write_bytes(
+        _BINARY_FBX + _fbx_node(b"FileName", b"\\\\attacker.invalid\\share\\base.png")
+    )
+    request = _request(download / "chair.fbx")
+    request["descriptor"]["extra"] = {"textures": {"normal": "//attacker.invalid/share/n.png"}}
+    transport = FakeTransport(folder=str(tmp_path))
+
+    result = scene_import.import_model(transport, **request)
+
+    _assert_refused_before_cinema4d(result, transport, tmp_path, "external_reference")
+    codes = [warning["code"] for warning in result["context"]["warnings"]]
+    assert codes == ["missing_textures"]

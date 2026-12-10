@@ -35,6 +35,9 @@ Cinema 4D instance started with the Meshy DCC plugin (`meshy-dcc-c4d install --g
    connector's data folder and the result says so), then merges that copy into the
    active document. `imported_nodes` lists the new top-level objects; `extra` lists the
    materials, layers and the folder used. One Edit > Undo removes the whole import.
+   A GLB or FBX that names a file on a network share, another host or (GLB) outside
+   its folder fails with `external_reference`, and one that cannot be read whole with
+   `model_unreadable`; nothing is merged. Import the GLB Meshy produced instead.
 3. `get_scene` reads the document back.
 
 `placement`, `target_collection` and `skip_existing` are not applied and come back as

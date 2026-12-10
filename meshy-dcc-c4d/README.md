@@ -85,6 +85,21 @@ arrive within 5 seconds.
   Cinema 4D does not open them either, and the result warns about them. The
   folders beside the model are listed without following a link or junction,
   and an extra texture may not be a link.
+- A GLB or FBX keeps its file names inside the binary, so the copy is read
+  before Cinema 4D merges it. A GLB whose buffers or images name a file
+  outside its folder (`..`, an absolute or drive path, a backslash) or on
+  another host (a URL other than `data:`, a UNC path), and an FBX whose
+  texture or video paths name a network share, another host, a device path
+  or a place a link or junction leads to a share, are refused with
+  `external_reference`; nothing is merged. A GLB or FBX that cannot be read
+  whole (a GLB cut short, with JSON that does not parse or that gives a key
+  twice, an ASCII FBX line too long to check, more than 100,000 paths) is
+  refused with `model_unreadable`. Comments and embedded image data in an
+  FBX are not paths. A share mounted as an ordinary folder (such as under
+  `/Volumes` on macOS) cannot be told from a local folder by its path, so an
+  FBX path there is left to Cinema 4D. A GLB is copied on its own, so a
+  file it names inside its folder is not in the copy unless it is also
+  listed in `descriptor.extra.textures`.
 - Cinema 4D's FBX importer keeps a texture name as the file wrote it, often a
   bare `albedo.png`. After the merge, a texture of a new material whose file
   was copied is pointed at the copy: by a path from the document's folder for

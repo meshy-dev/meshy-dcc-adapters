@@ -36,19 +36,30 @@ already authenticates to the remote host). The copied OBJ and MTL keep no
 such reference, so Cinema 4D does not open it either. The folders beside the
 model are listed without following a link or junction, and a listed texture
 may not be a link.
+
+A GLB or FBX names its files inside a binary the connector does not rewrite,
+so the copy Cinema 4D will merge is read first: a GLB buffer or image outside
+the model's folder or on another host, or an FBX texture or video path on a
+network share or another host, refuses the import with ``external_reference``
+before Cinema 4D opens it; a GLB or FBX that cannot be read whole is
+``model_unreadable``.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import posixpath
 import re
 import shutil
+import struct
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
-from typing import Any, Mapping, Optional
+from typing import Any, BinaryIO, Iterator, Mapping, Optional
+from urllib.parse import unquote, urlsplit
 
 from meshy_dcc_core.asset_import import (
     AssetDescriptor,
@@ -659,6 +670,276 @@ def _listed_texture(value: str) -> Optional[Path]:
         return None
 
 
+# ---------------------------------------------------------------------------
+# Files a GLB or FBX names inside itself
+# ---------------------------------------------------------------------------
+
+MAX_GLB_JSON_BYTES = 64 * 1024 * 1024
+_GLB_HEADER = struct.Struct("<4sIIII")
+_GLB_JSON = 0x4E4F534A
+# Where an FBX keeps a path Cinema 4D opens: the FileName, Filename and
+# RelativeFilename of a texture or video, a KString property flagged XRefUrl
+# (FBX 7, such as a video's Path) and the charptr Path or RelPath of FBX 6.
+# Comments and embedded image data are not paths.
+_FBX_PATH_KEY = re.compile(rb"RelativeFilename|FileName|Filename|XRefUrl|charptr")
+_FBX_ASCII_PATH = re.compile(
+    rb'(?<![\w|])(?:RelativeFilename|FileName|Filename)\s*:\s*"([^"]*)"'
+    rb'|"[^"]*",\s*"KString",\s*"XRefUrl",\s*"[^"]*",\s*"([^"]*)"'
+    rb'|"(?:Rel)?Path",\s*"charptr",\s*"[^"]*",\s*"([^"]*)"'
+)
+# What comes before the key in a binary FBX property: the type before XRefUrl,
+# the name before charptr (each a string property: S, a 4-byte length, bytes).
+_FBX_BINARY_BEFORE = {b"XRefUrl": b"KStringS\x07\x00\x00\x00", b"charptr": b"PathS\x07\x00\x00\x00"}
+_FBX_CHUNK = 8 * 1024 * 1024
+_FBX_PATH_BYTES = 4096
+# Bytes no ASCII FBX line has; a window with one is binary.
+_FBX_BINARY_BYTES = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+MAX_FBX_PATHS = 100_000
+_ELSEWHERE_PROMPT = (
+    "Import the GLB Meshy produced, which embeds its textures, or copy the textures next to "
+    "the model and name them there."
+)
+_UNREADABLE_PROMPT = "Download the model again and import the new file."
+
+
+def _other_host(name: str) -> bool:
+    """Whether a file name a model gives is on a network share or another host, or no valid path.
+
+    What `_unsafe` refuses, and a URL written with backslashes
+    (``file:\\\\server\\share``). Read from the text alone.
+    """
+    if _unsafe(name):
+        return True
+    try:
+        return bool(urlsplit(name.strip().replace("\\", "/")).netloc)
+    except ValueError:
+        return True
+
+
+def _unreadable(model: Path, reason: str) -> ImportRefused:
+    return ImportRefused("model_unreadable", "%s %s" % (model.name, reason), _UNREADABLE_PROMPT)
+
+
+def _single_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object, refused when it gives a key twice: readers differ on which one counts."""
+    document: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in document:
+            raise ValueError("the key %r is given twice" % key)
+        document[key] = value
+    return document
+
+
+def _glb_document(model: Path) -> Any:
+    """The JSON a GLB holds, read whole."""
+    with model.open("rb") as stream:
+        header = stream.read(_GLB_HEADER.size)
+        if len(header) < _GLB_HEADER.size:
+            raise _unreadable(model, "is not a GLB file")
+        magic, version, _length, size, kind = _GLB_HEADER.unpack(header)
+        if magic != b"glTF" or version != 2 or kind != _GLB_JSON:
+            raise _unreadable(model, "is not a glTF 2.0 binary (GLB) file")
+        if size > MAX_GLB_JSON_BYTES:
+            raise _unreadable(model, "has a JSON chunk larger than this connector reads")
+        text = stream.read(size)
+    if len(text) != size:
+        raise _unreadable(model, "is cut short")
+    try:
+        # Some writers pad the chunk with NUL bytes or start it with a BOM.
+        return json.loads(text.rstrip(b"\x00").decode("utf-8-sig"), object_pairs_hook=_single_keys)
+    except (ValueError, RecursionError) as exc:
+        raise _unreadable(model, "has JSON that cannot be read (%s)" % exc) from None
+
+
+def _outside_uri(uri: str) -> bool:
+    """Whether a glTF URI names a file outside the model's folder, on a share or another host.
+
+    A glTF URI is relative and separates with ``/`` only; Cinema 4D reads it
+    from the folder of the copy it merges.
+    """
+    relative = unquote(uri)
+    if "\\" in relative or _other_host(uri) or _other_host(relative):
+        return True
+    try:
+        if urlsplit(uri).scheme or urlsplit(relative).scheme:
+            return True
+    except ValueError:
+        return True
+    if relative.startswith("/") or PureWindowsPath(relative).drive:
+        return True
+    normal = posixpath.normpath(relative)
+    return normal == ".." or normal.startswith("../")
+
+
+def _check_glb(model: Path) -> None:
+    document = _glb_document(model)
+    if not isinstance(document, dict):
+        raise _unreadable(model, "has no glTF JSON object")
+    for section in ("buffers", "images"):
+        items = document.get(section)
+        if items is None:
+            continue
+        if not isinstance(items, list):
+            raise _unreadable(model, "gives %s that are not a list" % section)
+        for item in items:
+            uri = item.get("uri") if isinstance(item, dict) else None
+            if uri is None:
+                continue
+            if not isinstance(uri, str):
+                raise _unreadable(model, "gives a %s uri that is not a string" % section)
+            if not uri.startswith("data:") and _outside_uri(uri):
+                raise ImportRefused(
+                    "external_reference",
+                    "%s names %r, outside the model's folder or on another host"
+                    % (model.name, uri[:200]),
+                    _ELSEWHERE_PROMPT,
+                )
+
+
+def _read_at(stream: BinaryIO, at: int, size: int) -> bytes:
+    stream.seek(at)
+    return stream.read(size)
+
+
+def _binary_string(stream: BinaryIO, at: int) -> Optional[tuple[bytes, int]]:
+    """The binary FBX string property at *at* and the offset after it.
+
+    A string property is ``S``, a 4-byte length, then the bytes.
+    """
+    head = _read_at(stream, at, 5)
+    if len(head) < 5 or head[:1] != b"S":
+        return None
+    length = int.from_bytes(head[1:], "little")
+    return stream.read(min(length, _FBX_PATH_BYTES)), at + 5 + length
+
+
+def _uncommented(line: bytes) -> bytes:
+    """An ASCII FBX line up to its ``;`` comment, if it has one outside quotes."""
+    if b";" not in line:
+        return line
+    quoted = False
+    for index, byte in enumerate(line):
+        if byte == 0x22:
+            quoted = not quoted
+        elif byte == 0x3B and not quoted:
+            return line[:index]
+    return line
+
+
+def _fbx_paths_at(stream: BinaryIO, at: int, key: bytes) -> list[bytes]:
+    """The paths the FBX gives where *key* starts at *at*, read as binary and as ASCII.
+
+    In a binary FBX a node name follows its length byte and comes before its
+    string property, and a property is a run of string properties (name,
+    type, flag, label, value). In an ASCII FBX the whole line is read without
+    its comment; a line of text longer than what is read is refused rather
+    than left unchecked.
+    """
+    begin = max(0, at - _FBX_PATH_BYTES)
+    before = _read_at(stream, begin, at - begin)
+    end = at + len(key)
+    if key in _FBX_BINARY_BEFORE:
+        label = _binary_string(stream, end) if before.endswith(_FBX_BINARY_BEFORE[key]) else None
+        value = _binary_string(stream, label[1]) if label is not None else None
+    else:
+        value = _binary_string(stream, end) if before[-1:] == bytes([len(key)]) else None
+    paths = [] if value is None else [value[0]]
+    after = _read_at(stream, at, 2 * _FBX_PATH_BYTES)
+    window = before + after
+    # A line ends at "\n", "\r\n" or a lone "\r".
+    line_start = max(window.rfind(b"\n", 0, len(before)), window.rfind(b"\r", 0, len(before))) + 1
+    ends = (window.find(b"\n", len(before)), window.find(b"\r", len(before)))
+    line_end = min((index for index in ends if index >= 0), default=-1)
+    line = window[line_start : len(window) if line_end < 0 else line_end]
+    cut = (begin > 0 and not line_start) or (line_end < 0 and len(after) == 2 * _FBX_PATH_BYTES)
+    if value is None and cut and not _FBX_BINARY_BYTES.search(line):
+        raise ValueError("has a line too long to check for texture paths")
+    for match in _FBX_ASCII_PATH.finditer(_uncommented(line)):
+        paths.append(next(group for group in match.groups() if group is not None))
+    return paths
+
+
+def _fbx_paths(stream: BinaryIO) -> Iterator[bytes]:
+    """Each path an FBX (binary or ASCII) gives Cinema 4D to open, as written; read in pieces.
+
+    The file is read, never memory mapped: a mapping of a file another process
+    cuts short crashes the reading process instead of raising.
+    """
+    offset, tail, keys = 0, b"", 0
+    while True:
+        stream.seek(offset + len(tail))
+        chunk = stream.read(_FBX_CHUNK)
+        if not chunk:
+            return
+        data = tail + chunk
+        for match in _FBX_PATH_KEY.finditer(data):
+            # A key that ends inside the tail was found with the previous piece.
+            if match.end() <= len(tail):
+                continue
+            keys += 1
+            if keys > MAX_FBX_PATHS:
+                raise ValueError("gives more than %d paths to check" % MAX_FBX_PATHS)
+            yield from _fbx_paths_at(stream, offset + match.start(), match.group())
+        # A key cut by the end of this piece is found whole with the next one.
+        keep = min(len(data), len(b"RelativeFilename") - 1)
+        offset, tail = offset + len(data) - keep, data[len(data) - keep :]
+
+
+def _link_to_network(model: Path, name: str) -> bool:
+    """Whether a link or junction on the way to the file *name* leads to a network path.
+
+    *name* is read as Cinema 4D reads it, from the model's folder when it is
+    relative. Each link is read with ``os.readlink``; what it points at is
+    never opened.
+    """
+    text = name.strip().strip('"')
+    if not text:
+        return False
+    written = Path(text if _WINDOWS else text.replace("\\", "/"))
+    return _links_to_network(written if written.is_absolute() else model.parent / written)
+
+
+def _check_fbx(model: Path) -> None:
+    """Every path the FBX gives is read; a file that cannot be read whole is refused."""
+    checked: set[str] = set()
+    try:
+        with model.open("rb") as stream:
+            for raw in _fbx_paths(stream):
+                # A path that is not UTF-8 still reaches the host. A NUL that ends the
+                # string ends the path too.
+                name = raw.rstrip(b"\x00").decode("utf-8", "replace")
+                if name in checked:
+                    continue
+                checked.add(name)
+                if _other_host(name) or _link_to_network(model, name):
+                    raise ImportRefused(
+                        "external_reference",
+                        "%s names a texture on a network share or another host (or behind a "
+                        "link to one), or by a device path: %r" % (model.name, name[:200]),
+                        _ELSEWHERE_PROMPT,
+                    )
+    except ValueError as exc:
+        raise _unreadable(model, str(exc)) from None
+
+
+def check_references(model: Path) -> None:
+    """Refuse a GLB or FBX that names a file Cinema 4D would open from elsewhere.
+
+    Raises `ImportRefused`: ``external_reference`` for a GLB buffer or image
+    outside the model's folder or on another host, or an FBX texture or video
+    path on a network share or another host; ``model_unreadable`` when the
+    file cannot be read whole. Only *model* itself is opened.
+    """
+    suffix = model.suffix.lower()
+    try:
+        if suffix == ".glb":
+            _check_glb(model)
+        elif suffix == ".fbx":
+            _check_fbx(model)
+    except OSError as exc:
+        raise _unreadable(model, "could not be read (%s)" % type(exc).__name__) from None
+
+
 def _files_beside(model: Path, source_root: Path, root: Path) -> list[tuple[Path, Path]]:
     """Pictures and MTLs beside *model* and in its texture folders, as (file, path in the copy).
 
@@ -1043,6 +1324,12 @@ def _import_model(
             "Free disk space or save the document in a writable folder, then import again.",
             warnings,
         )
+    try:
+        # The copy is what Cinema 4D merges, so the copy is what is checked.
+        check_references(persisted.model)
+    except ImportRefused as exc:
+        shutil.rmtree(persisted.folder, ignore_errors=True)
+        return _failure(exc.code, exc.message, exc.prompt, warnings + persisted.warnings)
     warnings.extend(where_warnings)
     warnings.extend(persisted.warnings)
     if persisted.textures:

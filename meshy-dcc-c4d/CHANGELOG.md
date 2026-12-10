@@ -40,7 +40,10 @@ adapter this one was forked from.
   one another; MTL map paths are rewritten from the OBJ's folder, where
   Cinema 4D reads them; nothing on a network share is opened and no link is
   followed; an FBX's texture names, node-material ports included, are
-  pointed at the copies after the merge), merge without dialogs on the main
+  pointed at the copies after the merge; a GLB that names a file outside its
+  folder or on another host, or an FBX whose texture paths name a network
+  share or another host, is refused with `external_reference` before Cinema
+  4D opens it, and one that cannot be read whole with `model_unreadable`), merge without dialogs on the main
   thread, keep the frame rate and time range, and make the import one undo step; a merge that fails or
   adds no object with content is taken back out of the scene. An import answers within
   Core's 120 seconds, and a merge Cinema 4D could not start in time never
