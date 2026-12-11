@@ -172,23 +172,42 @@ To use it:
    `MESHY_DCC_C4D_MCP_TOKEN=<token>`.
 3. Run `bin/meshy-dcc-c4d serve --mode maxon-mcp` and leave it running.
 
-The URL must be `http://` on `127.0.0.1` or `[::1]` with a port; any other
-host, `https`, a user name or a query is refused. The adapter takes the token
-only from that variable. It never reads Cinema 4D's preference folder or any
-other Maxon file, and the token appears in no log line, error or result. The
-adapter sends it only after checking that the process listening on the port
-is the Cinema 4D GUI, not c4dpy, Commandline, Team Render or another program.
+The URL must be `http://` on `127.0.0.1` or `[::1]` with a port from 1 to
+65535, in visible ASCII; any other host, `https`, a user name, a space or
+control character, a query or a fragment (even an empty `?` or `#`) is
+refused. The adapter takes the token only from that variable. It never reads
+Cinema 4D's preference folder or any other Maxon file, and the token appears
+in no log line, error or result; an error page that repeats it, or any other
+`Bearer` credential, is redacted before it is shortened. The adapter sends the
+token only after checking that the process listening on the port (for
+`127.0.0.1`, an IPv4 listener; for `[::1]`, an IPv6 one) is the Cinema 4D GUI,
+not c4dpy, Commandline, Team Render or another program, and checks that
+again before its requests (at most once a second). It does not follow
+redirects. After the server refuses the token (401) or the client (403), it
+sends nothing more to it.
 
 Every 30 seconds the service looks at the server and registers that Cinema 4D
 as a `c4d` instance under its process id, with the `cinema4d-scene` skill and
 `capabilities.scene_import`. A Cinema 4D is never two instances. If the
 plugin is loaded in it (Cinema 4D lists "Meshy DCC Bridge" among its
 plugins), or another `c4d` instance in the registry already serves that
-process, this service does not register, and it steps back if one appears
-later. It unregisters within about 5 seconds of Cinema 4D quitting and
-registers again when Cinema 4D comes back. It does not register while the server cannot be reached,
-refuses the token, or lacks a tool the import needs because a tool group is
-switched off. The log names the reason each time.
+process (counted from the moment it registers), this service does not
+register, and it steps back if one appears later. A plugin that is loaded
+but has registered no instance of its own after 60 seconds (its bridge is
+switched off or failed to start) does not keep that Cinema 4D without one:
+the service then registers it, and still steps back once the plugin's
+instance appears. Only one `serve --mode maxon-mcp` serves one Cinema 4D: it
+holds a lock file for that process in Meshy DCC Core's registry folder, and
+a second one waits. While registered, it looks every 5 seconds whether
+Cinema 4D still runs and still listens on the port, and whether the server
+still takes the token. It unregisters within about 5 to 10 seconds when
+Cinema 4D quits, its MCP server stops or moves to another port, another
+program takes the port, or the server refuses the token, and registers again
+when the server is back. It does not register while the server cannot be
+reached, refuses the token, or lacks a tool the import needs because a tool
+group is switched off. A token the server refused is not offered to that
+Cinema 4D again; start the service with the right token. The log names the
+reason each time.
 
 `import_model` takes the same request and keeps the same copy of the model
 and textures as with the plugin. The same network-path and reference checks
@@ -200,14 +219,25 @@ path. What differs:
   added. `extra.objects[].id` tells apart objects with the same name, and a
   name shared with another top-level object is reported as `names_collided`.
 - The frame rate, frame range and current frame are read before and after
-  the merge. A change is put back and reported, as with the plugin.
-- With `exec_python` allowed (Preferences > MCP > Security, on by default),
-  the adapter then sends the plugin's own scene code through it. A merge that
-  added only empty objects is deleted again (`nothing_imported`), textures of
-  the new materials are pointed at the kept copies, and the result reports
-  textures, descendants and animation tracks as the plugin does. Cinema 4D's
-  call log keeps the code it ran. That code holds the copy's path and the ids
-  of the new objects, never the token.
+  the merge. A change is put back and reported, as with the plugin. Since
+  setting the frame rate rescales the frame range in Cinema 4D, the frame
+  range and current frame are written back after it, and the result is read
+  again to check.
+- Whether the adapter runs Python in Cinema 4D follows Cinema 4D's own
+  preference, Allow exec_python Command (Preferences > MCP > Security, on by
+  default); the adapter has no switch of its own. When it is allowed, the
+  adapter sends the plugin's own scene code through `exec_python`. A merge
+  that added only empty objects is deleted again (`nothing_imported`),
+  textures of the new materials are pointed at the kept copies, and the
+  result reports textures, descendants and animation tracks as the plugin
+  does. Cinema 4D's call log keeps the code it ran. That code holds the
+  copy's path and the ids of the new objects, never the token.
+- Cinema 4D keeps `exec_python` in its tool list when the preference is off.
+  So before the scene code is first sent, the adapter asks with a one-line
+  script (`pass`). When Cinema 4D refuses, the adapter remembers it and does
+  not ask again on every import: it asks again after 60 seconds, or at once
+  when Cinema 4D's server restarts (which applies a changed preference) or
+  its tool list changes.
 - With `exec_python` switched off, that follow-up is skipped and `warnings`
   say so. For FBX and OBJ, a `missing_textures` warning with detail
   `textures_unchecked` says the textures were neither pointed at the copies
@@ -217,6 +247,13 @@ path. What differs:
   inside the file. An empty merge is only recognized when every new object
   is a null without animation. `get_scene` lists top-level objects,
   materials and layers without textures.
+- Once the merge has succeeded, a failure in what follows (reading back,
+  the follow-up through `exec_python`, too little time left to check what the
+  merge added) does not count as "not imported": the import fails with a
+  message that the file was merged and its outcome is unknown, the kept copy
+  stays, and the scene should be checked before importing again.
+  `nothing_imported` means the merge added no object and everything it left
+  was deleted again.
 - The merge is one undo step, as with the plugin; redoing it keeps the
   relinked textures (seen on Cinema 4D 2027.1).
 - The merge tool always brings materials. With `material_mode`
@@ -227,18 +264,19 @@ path. What differs:
   when it is allowed; otherwise the copy goes to the connector's data folder
   with the unsaved-document warning.
 - Cinema 4D's own Request Timeout (Preferences > MCP, 30 seconds by default)
-  bounds each call, the merge included. The whole import still answers
-  within Core's 120 seconds.
-- There is no safe stop: `meshy-dcc stop-instance` is refused with
-  `not_supported`, and Cinema 4D is quit from its own window.
+  bounds each call, the merge included. All requests of one import share one
+  deadline, so the whole import still answers within Core's 120 seconds.
+- There is no safe stop: the instance advertises none, `meshy-dcc
+  stop-instance` is refused with `not_supported`, and Cinema 4D is quit from
+  its own window.
 
 Allowing Cinema 4D's MCP server lets any program that has the token read and
 change the open scenes. With `exec_python` or Python-bearing operations
 allowed, it can also run Python inside Cinema 4D with your permissions. Keep
 the token private and leave the server's remote access off; this adapter
-never connects to anything but this machine. Switch `exec_python` off if you
-do not need the texture handling above, and turn the server off when you are
-not using it.
+never connects to anything but this machine. Switch Allow exec_python Command
+off if you do not need the texture handling above (imports then work with the
+warnings described there), and turn the server off when you are not using it.
 
 ### Headless service
 

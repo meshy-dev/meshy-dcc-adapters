@@ -669,10 +669,11 @@ def _creator_id(item):
 def _by_creator_id(items, ids):
     """The items among *items* with the ids *ids*, in that order; an id not found is left out."""
     wanted = [str(value).lower() for value in ids]
+    looked_for = set(wanted)
     found = {}
     for item in items:
         key = _creator_id(item)
-        if key in wanted and key not in found:
+        if key in looked_for and key not in found:
             found[key] = item
     return [found[key] for key in wanted if key in found]
 
@@ -709,8 +710,15 @@ def follow_merge(params):
     doc = documents.GetActiveDocument()
     if doc is None:
         raise BridgeFailure("no_document", "Cinema 4D has no active document")
-    object_ids = [str(value) for value in params.get("object_ids") or []][:_MAX_LISTED]
-    material_ids = [str(value) for value in params.get("material_ids") or []][:_MAX_LISTED]
+    object_ids = [str(value) for value in params.get("object_ids") or []]
+    material_ids = [str(value) for value in params.get("material_ids") or []]
+    if len(object_ids) > _MAX_LISTED or len(material_ids) > _MAX_LISTED:
+        # Checking only some of them could take a merge with content for an empty one.
+        raise BridgeFailure(
+            "too_many",
+            "The merge added %d objects and %d materials, more than the %d this checks"
+            % (len(object_ids), len(material_ids), _MAX_LISTED),
+        )
     new_objects = _by_creator_id(_top_objects(doc), object_ids)
     new_materials = _by_creator_id(_materials(doc), material_ids)
     if len(new_objects) != len(object_ids):

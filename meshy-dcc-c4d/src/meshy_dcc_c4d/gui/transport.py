@@ -60,6 +60,8 @@ class SceneTransport(abc.ABC):
 
     #: Short label stored in the registry entry and returned by ``get_status``.
     kind: str = "unknown"
+    #: Whether ``request_quit`` can work, so a safe stop is worth offering.
+    supports_safe_stop: bool = True
 
     @abc.abstractmethod
     def health(self) -> dict[str, Any]:
@@ -89,8 +91,13 @@ class SceneTransport(abc.ABC):
     def request_quit(self, discard_unsaved: bool) -> dict[str, Any]:
         """Ask Cinema 4D to quit; refused with ``unsaved_changes`` unless discarding."""
 
-    def import_document(self, health: Mapping[str, Any]) -> Optional[Mapping[str, Any]]:
-        """The active document an import goes into, from a ``health`` answer."""
+    def import_document(
+        self, health: Mapping[str, Any], deadline: Optional[float] = None
+    ) -> Optional[Mapping[str, Any]]:
+        """The active document an import goes into, from a ``health`` answer.
+
+        *deadline* (``time.monotonic()``) is when the import's time runs out.
+        """
         document = health.get("document")
         return document if isinstance(document, Mapping) else None
 

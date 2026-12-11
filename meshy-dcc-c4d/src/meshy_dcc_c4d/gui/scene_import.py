@@ -1412,7 +1412,7 @@ def _import_model(
         return _failure(exc.code, exc.message, exc.prompt, warnings)
 
     try:
-        document = transport.import_document(host_health or transport.health())
+        document = transport.import_document(host_health or transport.health(), deadline)
     except TransportError as exc:
         return _failure(
             "host_unavailable",
@@ -1483,12 +1483,15 @@ def _import_model(
         if not exc.outcome_unknown:
             shutil.rmtree(persisted.folder, ignore_errors=True)
             details.pop("import_folder")
-        message = "Cinema 4D did not import %s: %s" % (model.name, exc)
         if exc.outcome_unknown:
-            message += (
-                ". The import may still finish in Cinema 4D; check the scene before importing "
-                "again"
+            # It may be in the scene: never "did not import", and the copy it may use stays.
+            message = (
+                "Cinema 4D may have imported %s; its outcome is unknown: %s. The import may "
+                "still finish in Cinema 4D; check the scene before importing again"
+                % (model.name, exc)
             )
+        else:
+            message = "Cinema 4D did not import %s: %s" % (model.name, exc)
         return _failure(
             exc.code if exc.code != "host_error" else "import_failed",
             message,

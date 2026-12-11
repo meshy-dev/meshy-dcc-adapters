@@ -36,6 +36,7 @@ class StubMcpServer:
     ) -> None:
         self.tools: dict[str, Callable[[dict[str, Any]], Any]] = dict(tools or {})
         self.schemas: dict[str, dict[str, Any]] = {}
+        self.descriptions: dict[str, str] = {}
         self.token = token
         self.sse = sse
         self.session = session
@@ -46,6 +47,20 @@ class StubMcpServer:
         self.status_override: Optional[int] = None
         #: Body sent with ``status_override``; gets the request's Authorization header.
         self.status_body: Callable[[str], bytes] = lambda _auth: b'{"error":"refused"}'
+        #: Extra headers sent with ``status_override`` (a Location, another session id).
+        self.status_headers: dict[str, str] = {}
+        #: A request that names a session other than ``session`` gets 404, as after a restart.
+        self.require_session = False
+        #: Notifications answered with HTTP 500, one fewer each time.
+        self.fail_notifications = 0
+        #: The Content-Type of an event stream answer.
+        self.sse_content_type = "text/event-stream"
+        #: Sent before the answer's event: keep-alive comments, empty events.
+        self.sse_prelude = ""
+        #: Seconds an event stream stays open after the answer (no Content-Length).
+        self.sse_hold = 0.0
+        #: Tools per ``tools/list`` page; None lists all at once.
+        self.page_size: Optional[int] = None
         self._httpd: Optional[ThreadingHTTPServer] = None
 
     # -- lifecycle ---------------------------------------------------------
@@ -99,17 +114,29 @@ class StubMcpServer:
                 "authorization": request.headers.get("Authorization"),
                 "session": request.headers.get("Mcp-Session-Id"),
                 "protocol": request.headers.get("MCP-Protocol-Version"),
+                "name": (message.get("params") or {}).get("name"),
             }
         )
         if self.status_override is not None:
             body = self.status_body(request.headers.get("Authorization") or "")
-            self._send(request, self.status_override, body)
+            self._send(request, self.status_override, body, headers=self.status_headers)
             return
         if request.headers.get("Authorization") != "Bearer " + self.token:
             self._send(request, 401, b'{"error":"invalid_token"}')
             return
         method = message.get("method")
+        if (
+            self.require_session
+            and method != "initialize"
+            and request.headers.get("Mcp-Session-Id") != self.session
+        ):
+            self._send(request, 404, b"")
+            return
         if "id" not in message:
+            if self.fail_notifications:
+                self.fail_notifications -= 1
+                self._send(request, 500, b'{"error":"busy"}')
+                return
             self._send(request, 202, b"")
             return
         if method == "initialize":
@@ -119,16 +146,21 @@ class StubMcpServer:
                 "serverInfo": self.server_info,
             }
         elif method == "tools/list":
+            names = list(self.tools)
+            start = int((message.get("params") or {}).get("cursor") or 0)
+            end = len(names) if self.page_size is None else start + self.page_size
             result = {
                 "tools": [
                     {
                         "name": name,
-                        "description": name,
+                        "description": self.descriptions.get(name, name),
                         "inputSchema": self.schemas.get(name, {"type": "object"}),
                     }
-                    for name in self.tools
+                    for name in names[start:end]
                 ]
             }
+            if end < len(names):
+                result["nextCursor"] = str(end)
         elif method == "tools/call":
             params = message.get("params") or {}
             name = params.get("name")
@@ -174,11 +206,25 @@ class StubMcpServer:
 
     def _reply(self, request: BaseHTTPRequestHandler, message: dict[str, Any]) -> None:
         payload = json.dumps(message)
-        if self.sse:
-            body = ("event: message\ndata: %s\n\n" % payload).encode("utf-8")
-            self._send(request, 200, body, "text/event-stream")
-        else:
+        if not self.sse:
             self._send(request, 200, payload.encode("utf-8"), "application/json")
+            return
+        body = (self.sse_prelude + "event: message\ndata: %s\n\n" % payload).encode("utf-8")
+        if not self.sse_hold:
+            self._send(request, 200, body, self.sse_content_type)
+            return
+        # The stream stays open after the answer, as MCP allows: no Content-Length.
+        try:
+            request.send_response(200)
+            request.send_header("Content-Type", self.sse_content_type)
+            if self.session:
+                request.send_header("Mcp-Session-Id", self.session)
+            request.end_headers()
+            request.wfile.write(body)
+            request.wfile.flush()
+            time.sleep(self.sse_hold)
+        except OSError:
+            pass
 
     def _send(
         self,
@@ -186,13 +232,17 @@ class StubMcpServer:
         status: int,
         body: bytes,
         content_type: str = "application/json",
+        headers: Optional[dict[str, str]] = None,
     ) -> None:
         try:
             request.send_response(status)
             request.send_header("Content-Type", content_type)
             request.send_header("Content-Length", str(len(body)))
-            if self.session:
+            extra = dict(headers or {})
+            if self.session and "Mcp-Session-Id" not in extra:
                 request.send_header("Mcp-Session-Id", self.session)
+            for key, value in extra.items():
+                request.send_header(key, value)
             request.end_headers()
             request.wfile.write(body)
         except OSError:

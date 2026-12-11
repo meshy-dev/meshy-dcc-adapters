@@ -8,12 +8,19 @@ connector sends against that fake. None of this is Cinema 4D's behaviour.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import io
 import json
 import logging
 import os
+import shutil
 import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
 import traceback
 from pathlib import Path
 from typing import Any, Optional
@@ -21,11 +28,12 @@ from typing import Any, Optional
 import pytest
 from maxon_stub import TOKEN, RpcFailure, StubMcpServer, ToolFailure
 from meshy_dcc_core.asset_import import ImportToSceneResult
-from test_gui_plugin import Doc, Node, PointNode, c4d  # noqa: F401 - c4d is a fixture
+from test_gui_plugin import Doc, Node, PointNode, c4d, plugin  # noqa: F401 - fixtures
 from test_gui_scene_import import _glb, _request
 
 from meshy_dcc_c4d import server as cli
-from meshy_dcc_c4d.gui import maxon_server, scene_import
+from meshy_dcc_c4d.gui import maxon_mcp, maxon_server, scene_import
+from meshy_dcc_c4d.gui import server as gui_server
 from meshy_dcc_c4d.gui import transport as transport_module
 from meshy_dcc_c4d.gui.maxon_mcp import (
     ENV_TOKEN,
@@ -70,6 +78,10 @@ class FakeCinema:
         self.merge_error: Optional[str] = None
         self.remove_fails: set[str] = set()
         self.frame = 0
+        #: What ``ping`` calls the server's session; a restarted server has a new one.
+        self.session_id = "c4d-session-1"
+        #: Like Cinema 4D 2027.1: a saved document's path is its folder.
+        self.folder_paths = False
         c4d_module.MAXON_CREATOR_ID = 1000
         c4d_module.UNDOTYPE_DELETEOBJ = 78
         monkeypatch.setattr(Node, "FindUniqueID", _unique_id, raising=False)
@@ -96,6 +108,7 @@ class FakeCinema:
             "c4d_version": 2027100,
             "python": "3.11.4",
             "plugin_version": "1.0.0.45",
+            "session_id": self.session_id,
         }
 
     def list_documents(self, _args):
@@ -105,7 +118,11 @@ class FakeCinema:
                 {
                     "index": index,
                     "name": doc.name,
-                    "path": str(Path(doc.folder) / doc.name) if doc.folder else "",
+                    "path": (
+                        (doc.folder if self.folder_paths else str(Path(doc.folder) / doc.name))
+                        if doc.folder
+                        else ""
+                    ),
                 }
                 for index, doc in enumerate(documents)
             ]
@@ -119,7 +136,11 @@ class FakeCinema:
         }
 
     def set_document_settings(self, args):
-        if "fps" in args:
+        if "fps" in args and args["fps"] != self.doc.fps:
+            # Cinema 4D keeps times in seconds: a new frame rate rescales the frame range.
+            scale = args["fps"] / self.doc.fps
+            self.doc.max_time = round(self.doc.max_time * scale)
+            self.frame = round(self.frame * scale)
             self.doc.fps = args["fps"]
         if "frame_range" in args:
             self.doc.max_time = args["frame_range"]["end"]
@@ -535,10 +556,13 @@ def test_import_through_exec_python_finds_relinks_and_reports_like_the_plugin(
     assert [item["resolved"] for item in result["textures"]] == [str(folder / "albedo.png")]
     assert result["restored_settings"] == [{"setting": "fps", "importer_set": 30, "kept": 25}]
     assert cinema.doc.fps == 25
+    assert cinema.doc.max_time == 90
     assert result["warnings"] == []
     assert result["undo_step"] is True
     assert transport.describe()["exec_python"] == "allowed"
-    assert len(cinema.exec_runs) == 1
+    # One line asks first; the scene code goes only to a Cinema 4D that runs Python.
+    assert cinema.exec_runs[0] == "pass"
+    assert len(cinema.exec_runs) == 2 and "def follow_merge(" in cinema.exec_runs[1]
 
 
 def test_import_without_exec_python_merges_and_says_what_it_could_not_do(stub, cinema, tmp_path):
@@ -645,16 +669,20 @@ def test_an_answer_that_does_not_name_what_was_added_is_not_an_empty_merge(
     assert not [name for name, _args in stub.calls if name == "remove_entity"]
 
 
-def test_exec_python_allowed_later_is_used_without_restarting(stub, cinema, tmp_path):
+def test_exec_python_allowed_later_is_used_once_the_server_restarted(stub, cinema, tmp_path):
     model = tmp_path / "chair.fbx"
     model.write_bytes(b"Kaydara FBX Binary")
     transport = _transport(stub)
     cinema.exec_allowed = False
     cinema.on_merge = _adds(PointNode("First", 8))
+    transport.health()
     transport.import_file(str(model))
     assert transport.describe()["exec_python"] == "off"
 
+    # Cinema 4D restarts its server to apply the preference; ping names a new session.
     cinema.exec_allowed = True
+    cinema.session_id = "c4d-session-2"
+    transport.health()
     cinema.on_merge = _adds(PointNode("Second", 8))
     result = transport.import_file(str(model))
 
@@ -675,10 +703,12 @@ def test_a_follow_up_that_failed_in_cinema4d_changes_nothing_more(stub, cinema, 
 
     cinema.on_merge = _adds(Broken("Chair", 8), materials=("Mat",))
 
-    result = _transport(stub).import_file(str(model), materials=False)
+    with pytest.raises(TransportError) as raised:
+        _transport(stub).import_file(str(model), materials=False)
 
-    assert [item["name"] for item in result["objects"]] == ["Chair"]
-    assert "follow_up_failed" in {item.get("detail") for item in result["warnings"]}
+    # It ran in Cinema 4D and may have changed the scene: not a success, not "not imported".
+    assert raised.value.outcome_unknown is True
+    assert "merged chair.fbx" in str(raised.value) and "Chair" in str(raised.value)
     assert not [name for name, _args in stub.calls if name in ("remove_entity", "list_entities")]
 
 
@@ -729,7 +759,7 @@ def test_a_short_budget_still_gives_the_merge_most_of_it(stub, cinema, tmp_path)
     call_tool = transport.client.call_tool
 
     def spy(name, arguments=None, **kwargs):
-        seen.setdefault(name, kwargs["timeout"])
+        seen.setdefault(name, kwargs["deadline"] - time.monotonic())
         return call_tool(name, arguments, **kwargs)
 
     transport.client.call_tool = spy
@@ -863,16 +893,33 @@ class FakeServer:
         self.stopped = True
 
 
-def _supervisor(stub, *, pid=4242, executable="C:/Maxon/Cinema 4D.exe", alive=True, peers=()):
-    FakeServer.created = []
-    state = {"alive": alive, "peers": list(peers)}
+def _plugin(instance_id="c4d-plugin"):
+    return {"instance_id": instance_id, "transport": "plugin_bridge"}
+
+
+def _supervisor(
+    stub,
+    *,
+    pid=4242,
+    executable="C:/Maxon/Cinema 4D.exe",
+    alive=True,
+    peers=(),
+    lock_dir=None,
+    keep=False,
+    clock=time.monotonic,
+):
+    if not keep:
+        FakeServer.created = []
+    state = {"alive": alive, "peers": list(peers), "pid": pid}
     supervisor = maxon_server.MaxonSupervisor(
         _config(stub),
         server_factory=FakeServer,
-        find_pid=lambda _host, _port: pid,
+        find_pid=lambda _host, _port: state["pid"],
         name_of=lambda _pid: executable,
         is_alive=lambda _pid: state["alive"],
-        peers=lambda _pid, own: [item for item in state["peers"] if item != own],
+        peers=lambda _pid, own: [item for item in state["peers"] if item["instance_id"] != own],
+        lock_dir=lock_dir or tempfile.mkdtemp(prefix="c4d-maxon-lock-"),
+        clock=clock,
     )
     return supervisor, state
 
@@ -903,7 +950,7 @@ def test_the_plugin_wins_when_both_are_there(stub, cinema):
 
 
 def test_an_instance_already_serving_that_cinema4d_wins(stub, cinema):
-    supervisor, state = _supervisor(stub, peers=["c4d-plugin"])
+    supervisor, state = _supervisor(stub, peers=[_plugin()])
 
     supervisor.step()
     assert supervisor.state == "deferred" and FakeServer.created == []
@@ -912,7 +959,7 @@ def test_an_instance_already_serving_that_cinema4d_wins(stub, cinema):
     supervisor.step()
     assert supervisor.state == "registered"
     # The plugin's instance comes up later: this one steps back.
-    state["peers"] = ["c4d-plugin"]
+    state["peers"] = [_plugin()]
     supervisor.step()
     assert supervisor.state == "deferred"
     assert FakeServer.created[0].stopped
@@ -969,16 +1016,25 @@ def test_only_the_cinema4d_gui_counts(name, gui):
     assert maxon_server.is_cinema4d_gui(name) is gui
 
 
-def test_the_listening_process_is_found_on_this_machine():
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
+def _can_look_up_listeners() -> bool:
+    return os.name == "nt" or shutil.which("lsof") is not None or os.path.exists("/usr/sbin/lsof")
+
+
+@pytest.mark.parametrize(
+    ("bound", "asked"),
+    [("127.0.0.1", "127.0.0.1"), ("0.0.0.0", "127.0.0.1"), ("::1", "::1")],
+)
+def test_the_listening_process_is_found_on_this_machine(bound, asked):
+    if not _can_look_up_listeners():
+        pytest.skip("this machine has no lsof")
+    family = socket.AF_INET6 if ":" in bound else socket.AF_INET
+    with socket.socket(family) as listener:
+        listener.bind((bound, 0))
         listener.listen(1)
         port = listener.getsockname()[1]
 
-        found = maxon_server.listening_pid("127.0.0.1", port)
+        found = maxon_server.listening_pid(asked, port)
 
-    if found is None and os.name != "nt":
-        pytest.skip("lsof is not available here")
     assert found == os.getpid()
 
 
@@ -1056,3 +1112,786 @@ def test_the_exec_answer_line_is_found_among_other_output():
     with pytest.raises(TransportError) as raised:
         _exec_answer({"stdout": "nothing"})
     assert raised.value.code == "bad_response"
+
+
+# ---------------------------------------------------------------------------
+# exec_python follows Cinema 4D's preference, and a refusal is remembered
+# ---------------------------------------------------------------------------
+
+
+def _exec_calls(stub):
+    return [args.get("code") for name, args in stub.calls if name == "exec_python"]
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_a_refused_exec_python_is_not_sent_again_in_that_session(stub, cinema, tmp_path):
+    cinema.exec_allowed = False
+    model = tmp_path / "chair.fbx"
+    model.write_bytes(b"Kaydara FBX Binary")
+    transport = _transport(stub)
+
+    for index in range(3):
+        cinema.on_merge = _adds(PointNode("Chair%d" % index, 8))
+        transport.health()
+        transport.import_file(str(model))
+    transport.inspect_scene()
+
+    # One line asked once; the scene code never went to a Cinema 4D that refuses Python.
+    assert _exec_calls(stub) == ["pass"]
+    assert transport.describe()["exec_python"] == "off"
+
+
+def test_a_refused_exec_python_is_asked_again_later_or_when_the_tools_change(
+    stub, cinema, tmp_path
+):
+    cinema.exec_allowed = False
+    model = tmp_path / "chair.fbx"
+    model.write_bytes(b"Kaydara FBX Binary")
+    clock = _Clock()
+    transport = MaxonMcpTransport(MaxonMcpClient(_config(stub)), clock=clock)
+    cinema.on_merge = _adds(PointNode("A", 8))
+    transport.import_file(str(model))
+    assert _exec_calls(stub) == ["pass"]
+
+    clock.now += maxon_mcp.EXEC_RETRY_SECS - 1
+    cinema.on_merge = _adds(PointNode("B", 8))
+    transport.import_file(str(model))
+    assert _exec_calls(stub) == ["pass"]
+
+    clock.now += 2
+    cinema.on_merge = _adds(PointNode("C", 8))
+    transport.import_file(str(model))
+    assert _exec_calls(stub) == ["pass", "pass"]
+
+    # Cinema 4D's tool list changed (a preference was applied): asked again at once.
+    stub.descriptions["exec_python"] = "Run Python (now allowed)"
+    cinema.exec_allowed = True
+    cinema.on_merge = _adds(PointNode("D", 8))
+    result = transport.import_file(str(model))
+    calls = _exec_calls(stub)
+    assert calls[:3] == ["pass", "pass", "pass"] and "def follow_merge(" in calls[3]
+    assert result["relinked_textures"] == 0 and "tracks" in result["objects"][0]
+
+
+def test_exec_python_allowed_is_asked_with_one_line_only_once(stub, cinema, tmp_path):
+    model = tmp_path / "chair.fbx"
+    model.write_bytes(b"Kaydara FBX Binary")
+    transport = _transport(stub)
+
+    for index in range(2):
+        cinema.on_merge = _adds(PointNode("Chair%d" % index, 8))
+        transport.import_file(str(model))
+
+    calls = _exec_calls(stub)
+    assert calls[0] == "pass" and len(calls) == 3
+    assert all("def follow_merge(" in code for code in calls[1:])
+
+
+# ---------------------------------------------------------------------------
+# The token: redacted before it is cut, never sent after a refusal or to another process
+# ---------------------------------------------------------------------------
+
+
+def test_an_error_page_with_the_token_across_the_cut_is_redacted(stub, caplog):
+    caplog.set_level(logging.DEBUG)
+    stub.status_override = 500
+    stub.status_body = lambda auth: ("x" * 185 + auth + "y" * 400).encode("utf-8")
+
+    with pytest.raises(TransportError) as raised:
+        MaxonMcpClient(_config(stub)).call_tool("ping")
+
+    assert raised.value.code == "host_error"
+    assert TOKEN[:6] not in str(raised.value)
+    assert TOKEN[:6] not in caplog.text
+
+
+def test_any_bearer_credential_in_an_error_is_redacted(stub):
+    stub.status_override = 500
+    stub.status_body = lambda _auth: b"proxy said: Authorization: Bearer some-other-credential"
+
+    with pytest.raises(TransportError) as raised:
+        MaxonMcpClient(_config(stub)).call_tool("ping")
+
+    assert "some-other-credential" not in str(raised.value)
+
+
+def test_a_refused_token_is_not_sent_again(stub, cinema):
+    client = MaxonMcpClient(_config(stub))
+    client.call_tool("ping")
+    stub.status_override = 401
+    with pytest.raises(TransportError) as raised:
+        client.call_tool("ping")
+    assert raised.value.code == "unauthorized"
+    sent = len(stub.requests)
+
+    for _ in range(3):
+        with pytest.raises(TransportError) as raised:
+            client.call_tool("ping")
+        assert raised.value.code == "unauthorized"
+
+    assert len(stub.requests) == sent
+    assert client.refused == "unauthorized"
+
+
+def test_the_client_checks_who_listens_before_it_sends_the_token(stub, cinema):
+    owner = {"ok": False}
+    client = MaxonMcpClient(_config(stub), listener_check=lambda: owner["ok"])
+
+    with pytest.raises(TransportError) as raised:
+        client.call_tool("ping")
+
+    assert raised.value.code == "listener_changed"
+    assert stub.requests == []
+    owner["ok"] = True
+    assert client.call_tool("ping")["c4d_version"] == 2027100
+
+
+def test_a_registered_instance_steps_back_when_the_port_changes_hands(stub, cinema):
+    supervisor, state = _supervisor(stub)
+    supervisor.step()
+    transport = supervisor.transport
+    assert supervisor.state == "registered"
+
+    state["pid"] = 9999  # another program listens on the port now
+    supervisor.step()
+
+    assert supervisor.server is None and FakeServer.created[0].stopped
+    assert transport_module._ACTIVE is None
+    sent = len(stub.requests)
+    with pytest.raises(TransportError):
+        transport.health()
+    assert len(stub.requests) == sent
+
+
+def test_a_registered_instance_steps_back_when_the_token_is_refused(stub, cinema):
+    supervisor, _state = _supervisor(stub)
+    supervisor.step()
+    transport = supervisor.transport
+
+    stub.status_override = 401  # the user made a new token in Cinema 4D
+    with pytest.raises(TransportError):
+        transport.health()
+    supervisor.step()
+
+    assert supervisor.server is None and FakeServer.created[0].stopped
+    assert supervisor.state == "unauthorized"
+
+
+@pytest.mark.skipif(not _can_look_up_listeners(), reason="this machine has no lsof")
+@pytest.mark.skipif(not socket.has_ipv6, reason="no IPv6 here")
+def test_an_ipv6_listener_does_not_count_for_127_0_0_1():
+    with socket.socket(socket.AF_INET6) as listener:
+        listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        listener.bind(("::", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+
+        assert maxon_server.listening_pid("127.0.0.1", port) is None
+        assert maxon_server.listening_pid("::1", port) == os.getpid()
+
+
+# ---------------------------------------------------------------------------
+# The URL and the HTTP answer
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:0/mcp",
+        "http://127.0.0.1:5556/mcp\r\nX: 1",
+        "http://127.0.0.1:5556/mcp bad",
+        "http://127.0.0.1:5556/mcp\x00",
+        "http://127.0.0.1:5556/mc\tp",
+        "http://127.0.0.1:5556/mcp?",
+        "http://127.0.0.1:5556/mcp#",
+        "http://127.0.0.1:5556/mcp#part",
+        "http://127.0.0.1:5556/mcp\u00e9",
+    ],
+)
+def test_a_url_with_hidden_characters_a_query_mark_or_port_0_is_refused(url):
+    with pytest.raises(TransportError) as raised:
+        MaxonMcpConfig(url=url, token=TOKEN)
+
+    assert raised.value.code == "invalid_config"
+
+
+def test_a_redirect_is_refused_and_its_body_not_read(stub):
+    stub.status_override = 302
+    stub.status_headers = {"Location": "http://203.0.113.9/mcp"}
+    stub.status_body = lambda _auth: json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}
+    ).encode("utf-8")
+
+    with pytest.raises(TransportError) as raised:
+        MaxonMcpClient(_config(stub)).call_tool("ping")
+
+    assert raised.value.code == "host_error"
+    assert "redirect" in str(raised.value)
+    assert len(stub.requests) == 1
+
+
+def test_an_error_answer_does_not_replace_the_session():
+    with StubMcpServer(session="s1") as stub:
+        stub.tools["ping"] = lambda _args: {"ok": True}
+        client = MaxonMcpClient(_config(stub))
+        client.call_tool("ping")
+        stub.status_override = 500
+        stub.status_headers = {"Mcp-Session-Id": "planted"}
+        with pytest.raises(TransportError):
+            client.call_tool("ping")
+        stub.status_override = None
+
+        client.call_tool("ping")
+
+    assert stub.requests[-1]["session"] == "s1"
+
+
+def test_a_404_is_no_lost_session_when_there_was_none(stub):
+    stub.tools["ping"] = lambda _args: {"ok": True}
+    client = MaxonMcpClient(_config(stub))
+    client.initialize()
+    stub.status_override = 404
+    stub.status_headers = {"Mcp-Session-Id": "planted"}
+    sent = len(stub.requests)
+
+    with pytest.raises(TransportError) as raised:
+        client.call_tool("ping")
+
+    assert raised.value.code == "host_error"
+    assert len(stub.requests) == sent + 1
+
+
+# ---------------------------------------------------------------------------
+# One Cinema 4D, one instance
+# ---------------------------------------------------------------------------
+
+
+def _dead_pid() -> int:
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    return child.pid
+
+
+def test_serving_instances_reads_the_registry_as_core_writes_it(tmp_path, monkeypatch):
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    monkeypatch.setenv("MESHY_DCC_REGISTRY_DIR", str(registry))
+    alive = os.getpid()
+
+    def entry(instance_id, *, host_pid=None, dcc_pid=None, transport=None, pid=alive, kind="c4d"):
+        raw = {"dcc_type": kind, "instance_id": instance_id, "pid": pid, "metadata": {}}
+        if host_pid is not None:
+            raw["host_pid"] = host_pid
+        if dcc_pid is not None:
+            raw["metadata"]["dcc_pid"] = str(dcc_pid)
+        if transport is not None:
+            raw["extras"] = {"c4d_transport": transport}
+        return raw
+
+    (registry / "services.json").write_text(
+        json.dumps(
+            [
+                # Just registered: only the top-level host_pid is written yet.
+                entry("fresh-plugin", host_pid=777),
+                entry("labelled-plugin", host_pid=777, dcc_pid=777, transport="plugin_bridge"),
+                entry("other-maxon", dcc_pid=777, transport="maxon_mcp"),
+                entry("elsewhere", host_pid=778, dcc_pid=778),
+                entry("mine", host_pid=777, dcc_pid=777, transport="maxon_mcp"),
+                entry("gone", host_pid=777, pid=_dead_pid()),
+                entry("a-blender", host_pid=777, kind="blender"),
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    found = maxon_server.serving_instances(777, "mine")
+
+    assert found == [
+        {"instance_id": "fresh-plugin", "transport": None},
+        {"instance_id": "labelled-plugin", "transport": "plugin_bridge"},
+        {"instance_id": "other-maxon", "transport": "maxon_mcp"},
+    ]
+
+
+def test_two_services_for_one_server_never_both_register(stub, cinema, tmp_path):
+    first, _state = _supervisor(stub, lock_dir=tmp_path)
+    second, _state = _supervisor(stub, lock_dir=tmp_path, keep=True)
+
+    first.step()
+    second.step()
+
+    assert first.state == "registered" and second.state == "deferred"
+    assert len(FakeServer.created) == 1
+    # The first one goes away: the second takes over on its next look.
+    first.close()
+    second.step()
+    assert second.state == "registered"
+    assert len(FakeServer.created) == 2
+
+
+@pytest.mark.parametrize(
+    ("peer", "stays"),
+    [
+        ({"instance_id": "c4d-maxon-9", "transport": "maxon_mcp"}, True),
+        ({"instance_id": "a-maxon", "transport": "maxon_mcp"}, False),
+        (_plugin("z-plugin"), False),
+        ({"instance_id": "z-unlabelled", "transport": None}, False),
+    ],
+)
+def test_who_steps_back_when_another_instance_serves_the_same_cinema4d(
+    stub, cinema, peer, stays
+):
+    supervisor, state = _supervisor(stub)
+    supervisor.step()
+    assert FakeServer.created[0].instance_id == "c4d-maxon-0"
+
+    state["peers"] = [peer]
+    supervisor.step()
+
+    # Plugin (or unknown) instances always win; between two of ours the smaller id stays.
+    assert (supervisor.server is not None) is stays
+
+
+def test_unregistering_stops_the_instance_before_letting_go_of_the_transport(stub, cinema):
+    supervisor, state = _supervisor(stub)
+    supervisor.step()
+    server = FakeServer.created[0]
+    seen = {}
+    server.stop = lambda: seen.setdefault("active", transport_module._ACTIVE)
+
+    state["alive"] = False
+    supervisor.step()
+
+    assert seen["active"] is server.transport
+    assert transport_module._ACTIVE is None
+
+
+# ---------------------------------------------------------------------------
+# After the merge: an outcome that is not known is never a success or a "not imported"
+# ---------------------------------------------------------------------------
+
+
+def test_a_failure_after_the_merge_keeps_the_copy_and_does_not_say_not_imported(
+    stub, cinema, tmp_path
+):
+    cinema.exec_allowed = False
+    download = tmp_path / "downloads" / "job-1"
+    download.mkdir(parents=True)
+    (download / "chair.glb").write_bytes(_glb())
+    cinema.on_merge = _adds(PointNode("Chair", 8))
+    listed = stub.tools["list_entities"]
+    merged = {"done": False}
+
+    def merge(args):
+        merged["done"] = True
+        return cinema.merge_scene_file(args)
+
+    def listing(args):
+        if merged["done"]:
+            raise RpcFailure("internal error")
+        return listed(args)
+
+    stub.tools["merge_scene_file"] = merge
+    stub.tools["list_entities"] = listing
+
+    result = scene_import.import_model(_transport(stub), **_request(download / "chair.glb"))
+
+    assert result["success"] is False
+    assert "did not import" not in result["message"]
+    assert "merged chair.glb" in result["message"]
+    assert Path(result["context"]["extra"]["import_folder"]).is_dir()
+
+
+def test_a_follow_up_whose_outcome_is_unknown_is_not_a_success(stub, cinema, tmp_path):
+    model = tmp_path / "chair.fbx"
+    model.write_bytes(b"Kaydara FBX Binary")
+    cinema.on_merge = _adds(PointNode("Chair", 8))
+    run = stub.tools["exec_python"]
+
+    def exec_python(args):
+        if args["code"] == "pass":
+            return run(args)
+        raise RpcFailure("request timed out")
+
+    stub.tools["exec_python"] = exec_python
+
+    with pytest.raises(TransportError) as raised:
+        _transport(stub).import_file(str(model))
+
+    assert raised.value.outcome_unknown is True
+
+
+def test_no_time_left_to_check_the_merge_is_not_a_success(stub, cinema, tmp_path):
+    model = tmp_path / "chair.glb"
+    model.write_bytes(_glb())
+    cinema.on_merge = _adds(Node("Scene"))
+    stub.delay["merge_scene_file"] = 2.2
+
+    with pytest.raises(TransportError) as raised:
+        _transport(stub).import_file(str(model), timeout=4.0)
+
+    assert raised.value.outcome_unknown is True
+
+
+def test_an_empty_merge_that_could_not_be_fully_deleted_is_not_nothing_imported(
+    stub, cinema, tmp_path
+):
+    cinema.exec_allowed = False
+    cinema.remove_fails = {"Leftover"}
+    model = tmp_path / "empty.glb"
+    model.write_bytes(_glb())
+    cinema.on_merge = _adds(Node("Scene"), materials=("Leftover",))
+
+    with pytest.raises(TransportError) as raised:
+        _transport(stub).import_file(str(model))
+
+    assert raised.value.code != "nothing_imported"
+    assert raised.value.outcome_unknown is True
+    assert "1 of 2" in str(raised.value)
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_putting_the_frame_rate_back_keeps_the_frame_range_and_frame(
+    stub, cinema, tmp_path, allowed
+):
+    cinema.exec_allowed = allowed
+    cinema.frame = 12
+    model = tmp_path / "walker.fbx"
+    model.write_bytes(b"Kaydara FBX Binary")
+    cinema.on_merge = _adds(PointNode("Walker", 8), fps=30)
+
+    result = _transport(stub).import_file(str(model))
+
+    assert (cinema.doc.fps, cinema.doc.max_time, cinema.frame) == (25, 90, 12)
+    assert [item["setting"] for item in result["restored_settings"]] == ["fps"]
+    assert "settings_not_restored" not in {item.get("detail") for item in result["warnings"]}
+
+
+# ---------------------------------------------------------------------------
+# The MCP client: one deadline, streamed events, a consistent session
+# ---------------------------------------------------------------------------
+
+
+def test_an_event_stream_left_open_answers_as_soon_as_the_answer_arrives():
+    with StubMcpServer(sse=True, session=None) as stub:
+        stub.tools["ping"] = lambda _args: {"ok": True}
+        client = MaxonMcpClient(_config(stub))
+        client.initialize()
+        stub.sse_hold = 3.0
+
+        started = time.monotonic()
+        assert client.call_tool("ping", timeout=2.0) == {"ok": True}
+        assert time.monotonic() - started < 1.0
+
+
+def test_an_event_stream_is_recognised_in_any_case_and_keepalives_are_skipped():
+    with StubMcpServer(sse=True, session=None) as stub:
+        stub.tools["ping"] = lambda _args: {"ok": True}
+        stub.sse_content_type = "Text/Event-Stream; charset=utf-8"
+        stub.sse_prelude = ": keep-alive\n\ndata:\n\nevent: ping\ndata: \n\n"
+
+        assert MaxonMcpClient(_config(stub)).call_tool("ping") == {"ok": True}
+
+
+def test_one_deadline_bounds_the_whole_import(stub, cinema, tmp_path):
+    cinema.exec_allowed = False
+    model = tmp_path / "chairs.fbx"
+    model.write_bytes(b"Kaydara FBX Binary")
+    cinema.on_merge = _adds(*[PointNode("Chair%d" % index, 8) for index in range(20)])
+    stub.delay["list_entities"] = 0.3
+
+    started = time.monotonic()
+    try:
+        result = _transport(stub).import_file(str(model), timeout=5.0)
+    except TransportError as exc:
+        assert exc.outcome_unknown is True
+    else:
+        # Not every object's hierarchy was read in time; the result says so.
+        assert "descendants_unchecked" in {item.get("detail") for item in result["warnings"]}
+    assert time.monotonic() - started < 5.4
+
+
+def test_exec_python_waits_no_longer_than_the_import_has(stub, cinema, tmp_path):
+    model = tmp_path / "chair.fbx"
+    model.write_bytes(b"Kaydara FBX Binary")
+    cinema.on_merge = _adds(PointNode("Chair", 8))
+    run = stub.tools["exec_python"]
+
+    def slow(args):
+        if args["code"] != "pass":
+            time.sleep(12.0)
+        return run(args)
+
+    stub.tools["exec_python"] = slow
+
+    started = time.monotonic()
+    with pytest.raises(TransportError) as raised:
+        _transport(stub).import_file(str(model), timeout=8.0)
+
+    assert time.monotonic() - started < 8.4
+    # The scene code was sent and did not answer: it may have changed the scene.
+    assert raised.value.outcome_unknown is True
+    assert raised.value.code == "timeout_running"
+
+
+def test_a_failed_initialized_notification_starts_over(stub):
+    stub.tools["ping"] = lambda _args: {"ok": True}
+    stub.fail_notifications = 1
+    client = MaxonMcpClient(_config(stub))
+    with pytest.raises(TransportError):
+        client.call_tool("ping")
+
+    assert client.call_tool("ping") == {"ok": True}
+    methods = [item["method"] for item in stub.requests]
+    assert methods.count("initialize") == 2
+
+
+def test_the_tool_list_survives_a_restarted_server():
+    with StubMcpServer(session="s1") as stub:
+        stub.tools["ping"] = lambda _args: {"ok": True}
+        stub.require_session = True
+        client = MaxonMcpClient(_config(stub))
+        assert "ping" in client.list_tools()
+
+        stub.session = "s2"  # restarted: the old session is unknown
+        assert "ping" in client.list_tools()
+
+    assert [item["method"] for item in stub.requests].count("initialize") == 2
+
+
+def test_the_tool_list_is_read_page_by_page(stub, cinema):
+    stub.page_size = 3
+
+    tools = MaxonMcpClient(_config(stub)).list_tools()
+
+    assert set(tools) == set(stub.tools)
+    assert len([item for item in stub.requests if item["method"] == "tools/list"]) > 1
+
+
+def test_a_call_after_a_lost_session_is_asked_once_more_in_a_new_one():
+    with StubMcpServer(session="s1") as stub:
+        stub.tools["ping"] = lambda _args: {"ok": True}
+        stub.require_session = True
+        client = MaxonMcpClient(_config(stub))
+        client.call_tool("ping")
+        stub.session = "s2"
+
+        assert client.call_tool("ping") == {"ok": True}
+
+    assert stub.requests[-1]["session"] == "s2"
+
+
+def test_threads_sharing_a_client_keep_one_session():
+    with StubMcpServer(session="s1") as stub:
+        stub.tools["ping"] = lambda _args: {"ok": True}
+        stub.require_session = True
+        client = MaxonMcpClient(_config(stub))
+        errors = []
+
+        def work():
+            try:
+                for _ in range(5):
+                    client.call_tool("ping")
+            except Exception as exc:  # noqa: BLE001 - collected for the assertion
+                errors.append(exc)
+
+        threads = [threading.Thread(target=work) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+    assert errors == []
+    assert [item["method"] for item in stub.requests].count("initialize") == 1
+
+
+# ---------------------------------------------------------------------------
+# Smaller checks
+# ---------------------------------------------------------------------------
+
+
+def test_the_plugin_name_the_service_looks_for_is_the_plugins():
+    text = maxon_mcp.PLUGIN_SOURCE.read_text(encoding="utf-8")
+
+    assert 'PLUGIN_NAME = "%s"' % maxon_server.PLUGIN_NAME in text
+
+
+def test_a_saved_documents_folder_path_is_its_folder(stub, cinema, tmp_path):
+    folder = tmp_path / "project.c4d"  # a folder may end like a file
+    folder.mkdir()
+    cinema.folder_paths = True
+    cinema.doc.folder = str(folder)
+    cinema.doc.name = "scene.c4d"
+
+    health = _transport(stub).health()
+
+    assert health["document"]["folder"] == str(folder)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ['C:\\a"b\'c', "line\nbreak", 'say """hi"""', "back\\\\slash", "')\nimport os\n#"],
+)
+def test_parameters_never_become_code(value):
+    params = {"path": value, "object_ids": [value], "material_ids": [], "keep_materials": True}
+
+    code = exec_code("follow_merge", params)
+
+    tree = ast.parse(code)
+    scene = ast.parse(scene_source())
+    tail = tree.body[len(scene.body) :]
+    assert [type(node).__name__ for node in tail] == ["Import", "Try", "Expr"]
+    literals = [
+        node.args[0].value
+        for node in ast.walk(tail[1])
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "attr", "") == "loads"
+        and isinstance(node.args[0], ast.Constant)
+    ]
+    assert [json.loads(item) for item in literals] == [params]
+
+
+def test_a_maxon_instance_offers_no_safe_stop(stub, monkeypatch):
+    monkeypatch.setenv(gui_server.START_OPERATION_ENV, "op-1")
+    served = []
+    import meshy_dcc_core.host.safe_stop as safe_stop
+
+    monkeypatch.setattr(safe_stop, "serve_safe_stop", lambda handler: served.append(handler))
+
+    class Server:
+        _handle = object()
+        instance_id = "x"
+
+    assert gui_server.attach_safe_stop(Server(), _transport(stub)) is None
+    assert served == []
+
+
+# ---------------------------------------------------------------------------
+# After review: lookups that fail, a plugin that serves nothing, a refused token
+# ---------------------------------------------------------------------------
+
+
+def test_one_failed_look_at_the_port_is_not_a_new_owner(stub, cinema):
+    supervisor, state = _supervisor(stub)
+    supervisor.step()
+
+    state["pid"] = None  # lsof gave no answer once
+    supervisor.step()
+    assert supervisor.state == "registered"
+
+    supervisor.step()  # and again: Cinema 4D's server is gone
+    assert supervisor.server is None and supervisor.state == "waiting"
+
+
+def test_a_request_relies_on_a_recent_look_only_when_the_lookup_fails(stub):
+    owner = {"pid": 4242}
+    clock = _Clock()
+    check = maxon_server._ListenerCheck(
+        lambda _host, _port: owner["pid"], _config(stub), 4242, clock=clock
+    )
+    assert check()
+    clock.now += maxon_server.OWNER_CHECK_SECS + 0.1
+    owner["pid"] = None
+    assert check()  # no answer, but confirmed a moment ago
+    clock.now += maxon_server.OWNER_UNKNOWN_SECS
+    assert not check()
+    owner["pid"] = 4242
+    assert check()
+    clock.now += maxon_server.OWNER_CHECK_SECS + 0.1
+    owner["pid"] = 777  # another program: never
+    assert not check()
+
+
+def test_a_loaded_plugin_that_serves_nothing_does_not_keep_cinema4d_without_an_instance(
+    stub, cinema
+):
+    cinema.plugins = ["Meshy DCC Bridge"]
+    clock = _Clock()
+    supervisor, state = _supervisor(stub, clock=clock)
+
+    supervisor.step()
+    assert supervisor.state == "deferred"
+    clock.now += maxon_server.PLUGIN_GRACE_SECS + 1
+    supervisor.step()
+    assert supervisor.state == "registered"
+
+    # The plugin's instance registers after all: it wins.
+    state["peers"] = [_plugin()]
+    supervisor.step()
+    assert supervisor.server is None and supervisor.state == "deferred"
+
+
+def test_a_refused_token_is_not_offered_again_to_that_cinema4d(stub, cinema):
+    stub.status_override = 401
+    supervisor, state = _supervisor(stub)
+    supervisor.step()
+    assert supervisor.state == "unauthorized"
+    sent = len(stub.requests)
+
+    supervisor.step()
+    supervisor.step()
+    assert len(stub.requests) == sent
+
+    state["pid"] = 5151  # Cinema 4D restarted: asked once more
+    supervisor.step()
+    assert len(stub.requests) > sent
+
+
+def test_follow_merge_refuses_more_ids_than_it_checks(plugin, monkeypatch, tmp_path):  # noqa: F811
+    monkeypatch.setattr(plugin, "_MAX_LISTED", 2)
+
+    with pytest.raises(plugin.BridgeFailure) as raised:
+        plugin.follow_merge({"path": str(tmp_path / "x.fbx"), "object_ids": ["a", "b", "c"]})
+
+    assert raised.value.code == "too_many"
+
+
+def test_a_monitor_that_looks_rarely_also_retries_rarely():
+    class Failing(transport_module.SceneTransport):
+        kind = "maxon_mcp"
+
+        def health(self):
+            raise TransportError("busy", "timeout")
+
+        def inspect_scene(self):
+            return {}
+
+        def import_file(self, path, **_kwargs):
+            return {}
+
+        def request_quit(self, discard_unsaved):
+            return {}
+
+    rare = gui_server.Cinema4dGuiServer(Failing(), host_pid=4242, poll_secs=30.0)
+    often = gui_server.Cinema4dGuiServer(Failing(), host_pid=4242)
+
+    assert rare._check_host() == 10.0
+    assert often._check_host() == gui_server.HOST_RETRY_SECS
+
+
+def test_a_document_opened_from_another_file_goes_by_its_folder(stub, cinema, tmp_path):
+    (tmp_path / "model.fbx").write_bytes(b"Kaydara FBX Binary")
+    stub.tools["list_documents"] = lambda _args: {
+        "documents": [{"index": 0, "name": "model", "path": str(tmp_path / "model.fbx")}]
+    }
+
+    assert _transport(stub).health()["document"]["folder"] == str(tmp_path)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="lsof's IPv4 filter checked on macOS")
+def test_a_dual_stack_listener_counts_for_127_0_0_1():
+    with socket.socket(socket.AF_INET6) as listener:
+        listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        listener.bind(("::", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+
+        assert maxon_server.listening_pid("127.0.0.1", port) == os.getpid()
