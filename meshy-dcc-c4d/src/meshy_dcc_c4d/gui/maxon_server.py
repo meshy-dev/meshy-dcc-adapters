@@ -497,7 +497,8 @@ class MaxonSupervisor:
                 self._refusal = (pid, exc.code, _refusal_note(exc.code, config))
             self._note(exc.code, str(exc))
             return RETRY_SECS if exc.code in ("unreachable", "timeout") else POLL_SECS
-        if transport.plugin_loaded(PLUGIN_NAME):
+        plugin = transport.plugin_loaded(PLUGIN_NAME)
+        if plugin:
             first = self._plugin_seen.setdefault(pid, self._clock())
             if self._clock() - first < PLUGIN_GRACE_SECS:
                 self._note(
@@ -506,14 +507,6 @@ class MaxonSupervisor:
                     "instance serves the scene" % pid,
                 )
                 return POLL_SECS
-            # Loaded, but its bridge is off or failed: no instance of its own came. A plugin
-            # instance that registers later still wins (see _watch).
-            logger.warning(
-                "The Meshy DCC plugin is loaded in this Cinema 4D (process %d) but served no "
-                "instance for %d seconds; serving it through its MCP server",
-                pid,
-                PLUGIN_GRACE_SECS,
-            )
         else:
             self._plugin_seen.pop(pid, None)
         others = makes_way_for(None, self._peers(pid, None))
@@ -524,6 +517,15 @@ class MaxonSupervisor:
                 % (", ".join(others), pid),
             )
             return POLL_SECS
+        if plugin:
+            # Loaded, but its bridge is off or failed: no instance of its own came. A plugin
+            # instance that registers later still wins (see _watch).
+            logger.warning(
+                "The Meshy DCC plugin is loaded in this Cinema 4D (process %d) but served no "
+                "instance for %d seconds; serving it through its MCP server",
+                pid,
+                PLUGIN_GRACE_SECS,
+            )
         version = host_version_label(ping.get("c4d_version"))
         use_transport(transport)
         server = self._server_factory(transport, pid, version, poll_secs=POLL_SECS)

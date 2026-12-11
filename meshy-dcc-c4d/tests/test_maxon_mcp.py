@@ -1831,6 +1831,27 @@ def test_a_loaded_plugin_that_serves_nothing_does_not_keep_cinema4d_without_an_i
     assert supervisor.server is None and supervisor.state == "deferred"
 
 
+def test_after_the_grace_a_plugin_instance_is_waited_for_without_claiming_to_serve(
+    stub, cinema, caplog
+):
+    # Seen on Cinema 4D 2027.1: the plugin's instance is there, so the service steps back
+    # and must not log every poll that it serves Cinema 4D itself.
+    cinema.plugins = ["Meshy DCC Bridge"]
+    clock = _Clock()
+    supervisor, _state = _supervisor(stub, peers=[_plugin()], clock=clock)
+
+    supervisor.step()
+    clock.now += maxon_server.PLUGIN_GRACE_SECS + 1
+    with caplog.at_level(logging.WARNING, logger=maxon_server.logger.name):
+        supervisor.step()
+        supervisor.step()
+
+    assert supervisor.server is None and supervisor.state == "deferred"
+    messages = [record.getMessage() for record in caplog.records]
+    assert not [text for text in messages if "served no instance" in text]
+    assert len([text for text in messages if "c4d-plugin" in text]) == 1
+
+
 def test_a_refused_token_is_not_offered_again_to_that_cinema4d(stub, cinema):
     stub.status_override = 401
     supervisor, state = _supervisor(stub)
