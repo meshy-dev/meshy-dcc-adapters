@@ -15,7 +15,7 @@ tools:
       additionalProperties: false
 
   - name: import_model
-    description: Import one Meshy GLB, glTF or FBX from disk into /Game/Meshy/<name> (saved), place its static mesh in the open project level through undo, and read it back. For an FBX, the Meshy texture set next to it (or textures) becomes one PBR material on every slot. Refuses a folder that already holds assets and never replaces any. One-shot; never repeat on an unknown outcome, inspect instead. The level is left unsaved.
+    description: Kept for one release; use unreal_assets__import_asset with a descriptor instead. Import one Meshy GLB, glTF or FBX from disk into /Game/Meshy/<name> (saved; a number is added when that folder already holds assets, and no asset is ever replaced), place its meshes in the open level through undo, and read the meshes and the first actor back (meshes, actor, as before). For an FBX, the Meshy texture set next to it (or textures) becomes one PBR material on every slot; a set without base_color leaves the FBX's own materials. Returns the actor labels in imported_nodes. One-shot; never repeat on an unknown outcome, inspect instead. The level is left unsaved.
     source_file: scripts/import_model.py
     execution: sync
     affinity: main

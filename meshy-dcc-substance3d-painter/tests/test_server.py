@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import socket
 import time
 from urllib.parse import urlparse
@@ -76,16 +77,24 @@ def test_start_server_resolves_ephemeral_env_and_explicit_ports(monkeypatch):
     assert ports == [0, 9123, 0]
 
 
+LEGACY_PORT = 8765
+
+
 def test_default_server_starts_when_legacy_port_is_occupied(monkeypatch, tmp_path):
     monkeypatch.delenv("MESHY_DCC_SUBSTANCE3D_PAINTER_PORT", raising=False)
     registry_dir = _isolate_runtime(monkeypatch, tmp_path)
 
-    with socket.create_server(("127.0.0.1", 8765)):
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(socket.create_server(("127.0.0.1", LEGACY_PORT)))
+        except OSError:
+            # Another process holds the port already, which is what this test needs.
+            pass
         instance = server.start_server(object())
         try:
             port = urlparse(instance.mcp_url).port
             assert instance.is_running
-            assert port not in (None, 0, 8765)
+            assert port not in (None, 0, LEGACY_PORT)
             _assert_reachable(port)
         finally:
             server.stop_server()

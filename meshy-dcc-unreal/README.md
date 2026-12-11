@@ -58,6 +58,18 @@ The `meshy-unreal` skill hands Meshy models over: import a GLB or FBX into
 the model in the level through undo, read back meshes, materials and texture
 settings, and render a capture of it.
 
+`unreal-assets` `import_asset` is the scene import tool the adapter declares
+to Meshy DCC Core (`glb`, `fbx`, with animation). With a standard scene import
+request it copies the model and the files it reads (local files only) to a
+work folder, refuses a model that names a file on another host or cannot be
+read whole, imports the copies into a new `/Game/Imports/<name>` folder and saves
+the assets (each names the file it was copied from, for Reimport), turns `descriptor.extra.textures` into one PBR material, places
+each mesh in the open level with its base at the origin, numbers the folder
+and the actor when the name is taken, and returns `imported_nodes` (the actor
+labels) and `warnings`. The level is left unsaved and project settings such as
+the frame rate are not changed. `meshy-unreal`'s `import_model` is kept for
+one release and runs the same import.
+
 ## Building the C++ module
 
 The build needs the machine's toolchain: Visual Studio with the engine's MSVC

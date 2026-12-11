@@ -14,12 +14,56 @@ metadata:
     version: "0.1.0"
     layer: domain
     stage: interchange
-    search-hint: "unreal content browser asset registry import export delete fbx texture package"
+    search-hint: "unreal content browser asset registry import export delete fbx glb texture package place level"
     tags: "unreal, assets, content-browser, import, export, pipeline"
     tools: tools.yaml
 ---
 
 # Unreal Assets
+
+## Importing a model into the open level
+
+`import_asset` also takes a standard scene import request instead of
+`source_path`: `descriptor` (with `asset_id` and absolute
+`variants[].local_path`), `material_mode`, `placement`, `target_collection`,
+`skip_existing` and `extra`. For a `.glb`, `.gltf` or `.fbx` variant:
+
+- The model and the files it reads (a glTF's buffers and images, the images an
+  FBX names beside it and its `.fbm` folder, the textures in
+  `descriptor.extra.textures`) are copied to a work folder and Unreal imports
+  the copies. Only local files are copied (a glTF's buffers whatever their
+  names, images for everything else): nothing on a network share, no link
+  that leads out of the model's folder, and a listed texture elsewhere only
+  when no link or junction is on its way. A glTF that refers outside its
+  folder and an FBX that names a file on a network share or another host (any
+  URL) are refused with `external_reference`; a model that cannot be read
+  whole (a GLB cut short, broken JSON, a key given twice) with
+  `model_unreadable`.
+- The assets go into a new `/Game/Imports/<name>` folder (`extra.content_root`
+  picks another folder below `/Game`), with `_2`, `_3`... added when the
+  folder already holds assets, and are saved. The project keeps them after
+  the originals are deleted. Each asset names the file it was copied from as
+  its source, so Unreal's Reimport reads that file, not the deleted copy.
+- With `extra.animation: true` an FBX is imported as a skeletal mesh with its
+  animation; an FBX without a skin falls back to a static mesh with an
+  `animation_stripped` warning. A GLB brings its skeleton and animation along.
+- With `material_mode: as_authored` and a `base_color` texture, the listed
+  textures become one material `M_<name>` on every slot: sRGB base colour and
+  emission, a normal map with its green channel flipped, linear metallic and
+  roughness, or a packed `metallic_roughness` map read by channel (G
+  roughness, B metallic). Without `base_color` the model keeps its own
+  materials. A height map is reported as unused.
+- Each mesh is placed in the open level as one actor named after
+  `descriptor.extra.display_name` or `asset_id` (`_2`... when an actor has the
+  name), through one undo transaction, with the model's base at
+  `placement.translate` (default the world origin); `placement.rotate` and
+  `scale` apply too, and `target_collection` is the World Outliner folder.
+  With an engine map open, or `extra.place: false`, nothing is placed.
+- The result has `success`, `imported_nodes` (the actor labels, or the mesh
+  asset names when nothing was placed) and `warnings`. A model without a mesh
+  is refused with `nothing_imported` and its folder removed. A step after the
+  import that fails (material, placement) is a warning. The level is not
+  saved, and project settings such as the frame rate are not changed.
 
 ## Detailed import verification
 

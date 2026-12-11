@@ -1,4 +1,9 @@
-"""Import a file (FBX, PNG, WAV, …) into the Unreal Engine Content Browser."""
+"""Import a file (FBX, PNG, WAV, …) into the Unreal Engine Content Browser.
+
+With a standard scene import request (``descriptor`` ...) instead of
+``source_path``, the model is imported into ``/Game/Imports/<name>`` and placed
+in the open level; see :mod:`meshy_dcc_unreal.scene_import`.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +14,7 @@ from meshy_dcc_core.skill import skill_entry, skill_error, skill_success
 
 from meshy_dcc_unreal.import_persistence import import_snapshot, persist_import
 from meshy_dcc_unreal.plugin_preflight import require_plugins
+from meshy_dcc_unreal.scene_import import STANDARD_KEYS, failed, import_to_scene
 
 
 @skill_entry
@@ -60,6 +66,29 @@ def import_asset(
     Returns:
         dict: ActionResultModel with the imported asset's object path.
     """
+    if any(key in kwargs for key in STANDARD_KEYS):
+        given = {
+            "source_path": source_path,
+            "destination_path": destination_path != "/Game/Imports",
+            "asset_name": asset_name,
+            "replace_existing": replace_existing,
+            "combine_meshes": not combine_meshes,
+            "import_materials": not import_materials,
+            "import_textures": not import_textures,
+            "import_as_skeletal": import_as_skeletal,
+            "import_animations": not import_animations,
+            "import_as_geometry_cache": import_as_geometry_cache,
+            "source_color_space": source_color_space,
+            "non_color_texture": non_color_texture,
+        }
+        mixed = sorted(name for name, value in given.items() if value)
+        if mixed:
+            return failed(
+                f"Pass either descriptor or {', '.join(mixed)}, not both; host options for a descriptor go in extra",
+                "invalid_arguments",
+            )
+        return import_to_scene(kwargs)
+
     import unreal  # noqa: PLC0415
 
     # --- validation ---
@@ -191,6 +220,8 @@ def import_asset(
     return skill_success(
         f"Imported '{asset_name}' to {destination_path}",
         prompt=f"Use get_asset_info to inspect the imported asset at '{object_path}'.",
+        imported_nodes=[object_path.rsplit("/", 1)[-1].split(".", 1)[0]],
+        warnings=[],
         asset_name=asset_name,
         object_path=object_path,
         destination_path=destination_path,

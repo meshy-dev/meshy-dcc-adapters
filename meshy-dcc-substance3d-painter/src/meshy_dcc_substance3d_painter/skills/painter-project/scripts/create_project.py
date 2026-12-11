@@ -1,4 +1,8 @@
-"""Create a Substance 3D Painter project from a mesh."""
+"""Create a Substance 3D Painter project from a mesh.
+
+With a standard scene import request (``descriptor`` ...) instead of
+``mesh_path``, see :mod:`meshy_dcc_substance3d_painter.scene_import`.
+"""
 
 from __future__ import annotations
 
@@ -15,7 +19,19 @@ _WORKFLOW_MEMBERS = {
 
 
 @skill_entry
-def main(
+def main(**arguments):
+    from meshy_dcc_substance3d_painter.scene_import import STANDARD_KEYS, import_to_scene
+
+    if any(key in arguments for key in STANDARD_KEYS):
+        return import_to_scene(arguments)
+    if not arguments.get("mesh_path") or not arguments.get("project_path"):
+        return skill_error(
+            "mesh_path and project_path are required", "invalid_arguments", prompt="Pass both, or a descriptor instead"
+        )
+    return _create(**arguments)
+
+
+def _create(
     mesh_path: str,
     project_path: str,
     resolution: int = 1024,
