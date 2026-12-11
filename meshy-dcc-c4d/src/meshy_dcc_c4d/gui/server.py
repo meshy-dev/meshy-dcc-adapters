@@ -72,10 +72,14 @@ class Cinema4dGuiServer(DccServerBase):
         host_pid: int,
         host_version: Optional[str] = None,
         port: Optional[int] = None,
+        poll_secs: float = SCENE_POLL_SECS,
     ) -> None:
         if host_pid <= 0:
             raise ValueError("A live Cinema 4D process id is required")
         self._transport = transport
+        self._poll_secs = poll_secs
+        # After a failed look: soon, but not much more often than a third of the usual pace.
+        self._retry_secs = min(poll_secs, max(HOST_RETRY_SECS, poll_secs / 3.0))
         self._host_pid = host_pid
         self._host_version = host_version or "unknown"
         self._host_dispatcher = QueueDispatcher()
@@ -158,6 +162,7 @@ class Cinema4dGuiServer(DccServerBase):
                     "dcc_pid": str(self._host_pid),
                     "dcc_version": self._host_version,
                     "adapter_version": __version__,
+                    "c4d_transport": self._transport.kind,
                 }
             )
         self._readiness.mark_dispatcher_ready(
@@ -178,21 +183,23 @@ class Cinema4dGuiServer(DccServerBase):
         try:
             health = self._transport.health()
         except TransportError as exc:
-            if exc.code == "unreachable":
+            # A busy Cinema 4D only answers late; these mean it will not answer at all.
+            if exc.code in ("unreachable", "unauthorized", "forbidden", "listener_changed"):
                 self._unreachable += 1
                 if self.ready and self._unreachable >= UNREACHABLE_LIMIT:
                     logger.warning(
-                        "The Meshy DCC plugin in Cinema 4D stopped answering (%s); "
+                        "Cinema 4D stopped answering through %s (%s); "
                         "the instance is not ready until it answers again",
+                        self._transport.kind,
                         exc,
                     )
                     self._set_ready(False)
-            return HOST_RETRY_SECS
+            return self._retry_secs
         self._unreachable = 0
         if not self.ready:
             self._set_ready(True)
         self._label_scene(health)
-        return SCENE_POLL_SECS
+        return self._poll_secs
 
     def _label_scene(self, health: Mapping[str, Any]) -> None:
         document = health.get("document") or {}
@@ -232,8 +239,14 @@ def handle_stop_request(body: Mapping[str, Any], instance_id: Any, transport: Sc
 
 
 def attach_safe_stop(server: Any, transport: SceneTransport) -> Optional[str]:
-    """Serve and advertise ``safe_stop_url`` when start-instance launched this Cinema 4D."""
+    """Serve and advertise ``safe_stop_url`` when start-instance launched this Cinema 4D.
+
+    Not for a transport that cannot quit Cinema 4D (its own MCP server): the
+    stop would only ever be refused.
+    """
     if not os.environ.get(START_OPERATION_ENV):
+        return None
+    if not getattr(transport, "supports_safe_stop", True):
         return None
     handle = getattr(server, "_handle", None)
     if handle is None:

@@ -3,8 +3,9 @@
 The sidecar only needs four things from Cinema 4D: its status, the active
 scene, a merge of one file into the active document, and a quit. ``SceneTransport``
 names those. ``PluginBridgeTransport`` reaches the Meshy DCC plugin
-(``c4d_plugin/meshy_dcc_c4d.pyp``) over its authenticated loopback socket; a
-transport for Cinema 4D's own MCP server can implement the same interface.
+(``c4d_plugin/meshy_dcc_c4d.pyp``) over its authenticated loopback socket;
+``maxon_mcp.MaxonMcpTransport`` reaches Cinema 4D's own MCP server when the
+plugin is not loaded.
 """
 
 from __future__ import annotations
@@ -59,6 +60,8 @@ class SceneTransport(abc.ABC):
 
     #: Short label stored in the registry entry and returned by ``get_status``.
     kind: str = "unknown"
+    #: Whether ``request_quit`` can work, so a safe stop is worth offering.
+    supports_safe_stop: bool = True
 
     @abc.abstractmethod
     def health(self) -> dict[str, Any]:
@@ -87,6 +90,16 @@ class SceneTransport(abc.ABC):
     @abc.abstractmethod
     def request_quit(self, discard_unsaved: bool) -> dict[str, Any]:
         """Ask Cinema 4D to quit; refused with ``unsaved_changes`` unless discarding."""
+
+    def import_document(
+        self, health: Mapping[str, Any], deadline: Optional[float] = None
+    ) -> Optional[Mapping[str, Any]]:
+        """The active document an import goes into, from a ``health`` answer.
+
+        *deadline* (``time.monotonic()``) is when the import's time runs out.
+        """
+        document = health.get("document")
+        return document if isinstance(document, Mapping) else None
 
     def describe(self) -> dict[str, Any]:
         return {"transport": self.kind}
@@ -251,6 +264,21 @@ def _read_line(connection: Any, deadline: Optional[float] = None) -> bytes:
     return bytes(data)
 
 
+_ACTIVE: Optional[SceneTransport] = None
+
+
+def use_transport(transport: Optional[SceneTransport]) -> None:
+    """Make *transport* the one the skill's tools use in this process."""
+    global _ACTIVE
+    _ACTIVE = transport
+
+
 def transport_from_env(environ: Optional[Mapping[str, str]] = None) -> SceneTransport:
-    """The transport this sidecar was started with."""
+    """The transport this sidecar was started with.
+
+    ``serve --mode maxon-mcp`` sets its transport with ``use_transport``; the
+    plugin's sidecar reaches the plugin named in its environment.
+    """
+    if environ is None and _ACTIVE is not None:
+        return _ACTIVE
     return PluginBridgeTransport.from_env(environ)

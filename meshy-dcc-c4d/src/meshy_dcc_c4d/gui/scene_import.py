@@ -252,7 +252,9 @@ def destination_root(
 ) -> tuple[Path, str, list[ImportWarning]]:
     """The folder that keeps imported files, where it is, and why when it is not the document's."""
     folder = str((document or {}).get("folder") or "").strip()
-    if folder and Path(folder).is_dir():
+    if (document or {}).get("active_unknown"):
+        reason = "Cinema 4D did not say which of its open documents is active"
+    elif folder and Path(folder).is_dir():
         root = Path(folder) / DOCUMENT_SUBFOLDER
         try:
             root.mkdir(parents=True, exist_ok=True)
@@ -1316,6 +1318,19 @@ def _texture_warnings(
     return warnings
 
 
+def _transport_warnings(items: Any) -> list[ImportWarning]:
+    """Warnings the transport sends with its answer: what it could not do."""
+    return [
+        ImportWarning(
+            code=str(item.get("code") or ImportWarningCode.UNKNOWN),
+            message=str(item.get("message") or ""),
+            detail=str(item["detail"]) if item.get("detail") else None,
+        )
+        for item in (items if isinstance(items, list) else [])
+        if isinstance(item, Mapping) and item.get("message")
+    ]
+
+
 def _failure(
     code: str,
     message: str,
@@ -1397,12 +1412,13 @@ def _import_model(
         return _failure(exc.code, exc.message, exc.prompt, warnings)
 
     try:
-        document = (host_health or transport.health()).get("document")
+        document = transport.import_document(host_health or transport.health(), deadline)
     except TransportError as exc:
         return _failure(
             "host_unavailable",
             "Cinema 4D is not reachable: %s" % exc,
-            "Check that Cinema 4D is running with the Meshy DCC plugin loaded.",
+            "Check that Cinema 4D is running with the Meshy DCC plugin loaded, or with its "
+            "own MCP server allowed when the connector uses that.",
             warnings,
         )
     if not document:
@@ -1467,12 +1483,15 @@ def _import_model(
         if not exc.outcome_unknown:
             shutil.rmtree(persisted.folder, ignore_errors=True)
             details.pop("import_folder")
-        message = "Cinema 4D did not import %s: %s" % (model.name, exc)
         if exc.outcome_unknown:
-            message += (
-                ". The import may still finish in Cinema 4D; check the scene before importing "
-                "again"
+            # It may be in the scene: never "did not import", and the copy it may use stays.
+            message = (
+                "Cinema 4D may have imported %s; its outcome is unknown: %s. The import may "
+                "still finish in Cinema 4D; check the scene before importing again"
+                % (model.name, exc)
             )
+        else:
+            message = "Cinema 4D did not import %s: %s" % (model.name, exc)
         return _failure(
             exc.code if exc.code != "host_error" else "import_failed",
             message,
@@ -1514,6 +1533,7 @@ def _merged(
     ]
     warnings.extend(_settings_warnings(result.get("restored_settings")))
     warnings.extend(_texture_warnings(result, model.parent, root))
+    warnings.extend(_transport_warnings(result.get("warnings")))
     details.update(
         {
             "objects": objects,

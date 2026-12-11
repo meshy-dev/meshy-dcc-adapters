@@ -288,10 +288,11 @@ def _restore_document_state(doc, before):
     return changed
 
 
-def _texture_assets(doc):
+def _texture_assets(doc, materials=None):
     """Every texture file the document uses, classic and node materials alike.
 
-    ``GetAllAssetsNew`` runs without dialogs; each entry says whether the file exists.
+    ``GetAllAssetsNew`` runs without dialogs; each entry says whether the file
+    exists. With *materials*, only the textures of those materials.
     """
     assets = []
     try:
@@ -305,6 +306,8 @@ def _texture_assets(doc):
     # All of them: an import compares the lists before and after; only the report is trimmed.
     for item in assets:
         owner = item.get("owner")
+        if materials is not None and (owner is None or _material_of(owner, materials) is None):
+            continue
         name = str(item.get("assetname") or item.get("filename") or "")
         filename = str(item.get("filename") or "")
         entry = {"owner": owner.GetName() if owner is not None else "", "file": name}
@@ -650,6 +653,121 @@ def import_file(params):
         "missing_textures": missing,
         "relinked_textures": relinked,
         "merge_secs": round(duration, 3),
+        "document": _document_info(doc),
+    }
+
+
+def _creator_id(item):
+    """The id Cinema 4D's own MCP server names *item* by: its ``MAXON_CREATOR_ID``, in hex."""
+    try:
+        value = item.FindUniqueID(c4d.MAXON_CREATOR_ID)
+    except Exception:  # noqa: BLE001 - an item without one is never a match
+        return None
+    return bytes(value).hex() if value is not None else None
+
+
+def _by_creator_id(items, ids):
+    """The items among *items* with the ids *ids*, in that order; an id not found is left out."""
+    wanted = [str(value).lower() for value in ids]
+    looked_for = set(wanted)
+    found = {}
+    for item in items:
+        key = _creator_id(item)
+        if key in looked_for and key not in found:
+            found[key] = item
+    return [found[key] for key in wanted if key in found]
+
+
+def _delete(doc, items):
+    """Delete *items* as one undo step, after a merge that made its own."""
+    if not items:
+        return
+    doc.StartUndo()
+    try:
+        for item in items:
+            doc.AddUndo(c4d.UNDOTYPE_DELETEOBJ, item)
+            item.Remove()
+    finally:
+        doc.EndUndo()
+
+
+def follow_merge(params):
+    """Finish a merge that Cinema 4D's own MCP server made.
+
+    Its ``merge_scene_file`` tool merges a file and answers with the new
+    top-level objects and materials, named by the id ``_creator_id`` reads.
+    It does not look at textures. Run through that server's ``exec_python``
+    (the connector's ``gui/maxon_mcp.py`` sends this file's scene functions),
+    this does what ``import_file`` does after its own merge: a merge that
+    added only empty objects is deleted again (``nothing_imported``), the
+    textures of the new materials are pointed at the kept copies, and the new
+    objects and textures are reported. ``keep_materials: false`` deletes the
+    new materials. Deleting is its own undo step, since the merge made one.
+    """
+    path = params.get("path")
+    if not isinstance(path, str) or not os.path.isabs(path):
+        raise BridgeFailure("invalid_path", "path must be an absolute path")
+    doc = documents.GetActiveDocument()
+    if doc is None:
+        raise BridgeFailure("no_document", "Cinema 4D has no active document")
+    object_ids = [str(value) for value in params.get("object_ids") or []]
+    material_ids = [str(value) for value in params.get("material_ids") or []]
+    if len(object_ids) > _MAX_LISTED or len(material_ids) > _MAX_LISTED:
+        # Checking only some of them could take a merge with content for an empty one.
+        raise BridgeFailure(
+            "too_many",
+            "The merge added %d objects and %d materials, more than the %d this checks"
+            % (len(object_ids), len(material_ids), _MAX_LISTED),
+        )
+    new_objects = _by_creator_id(_top_objects(doc), object_ids)
+    new_materials = _by_creator_id(_materials(doc), material_ids)
+    if len(new_objects) != len(object_ids):
+        raise BridgeFailure(
+            "not_found",
+            "%d of the %d merged objects are not at the top of the active document"
+            % (len(object_ids) - len(new_objects), len(object_ids)),
+        )
+    if len(new_materials) != len(material_ids):
+        # One left behind would stay in the scene after an empty merge or keep_materials: false.
+        raise BridgeFailure(
+            "not_found",
+            "%d of the %d merged materials are not in the active document"
+            % (len(material_ids) - len(new_materials), len(material_ids)),
+        )
+    if all(_is_empty(obj) for obj in new_objects):
+        _delete(doc, new_objects + new_materials)
+        c4d.EventAdd()
+        raise BridgeFailure(
+            "nothing_imported",
+            "Cinema 4D merged %s but it added no object" % os.path.basename(path),
+            {"removed": len(new_objects) + len(new_materials)},
+        )
+    removed_materials = 0
+    if params.get("keep_materials") is False:
+        _delete(doc, new_materials)
+        removed_materials, new_materials = len(new_materials), []
+    relinked = _relink_kept_textures(
+        doc,
+        new_materials,
+        os.path.dirname(os.path.abspath(path)),
+        os.path.splitext(os.path.basename(path))[0],
+    )
+    c4d.EventAdd()
+    used, missing = _texture_report(_texture_assets(doc, new_materials))
+    objects = []
+    for obj in new_objects:
+        info = _object_info(obj)
+        info["id"] = _creator_id(obj)
+        objects.append(info)
+    names = collections.Counter(obj.GetName() for obj in _top_objects(doc))
+    return {
+        "objects": objects,
+        "name_clashes": sorted({info["name"] for info in objects if names[info["name"]] > 1}),
+        "materials": [material.GetName() for material in new_materials],
+        "removed_materials": removed_materials,
+        "textures": used,
+        "missing_textures": missing,
+        "relinked_textures": relinked,
         "document": _document_info(doc),
     }
 

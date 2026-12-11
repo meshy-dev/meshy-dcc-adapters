@@ -127,9 +127,13 @@ def _build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--project", type=Path, help="Folder the service may read and write.")
     serve.add_argument(
         "--mode",
-        choices=("headless", "gui-bridge"),
+        choices=("headless", "gui-bridge", "maxon-mcp"),
         default="headless",
-        help="gui-bridge: the sidecar the Cinema 4D plugin starts (not run by hand).",
+        help=(
+            "gui-bridge: the sidecar the Cinema 4D plugin starts (not run by hand). "
+            "maxon-mcp: serve a Cinema 4D without the plugin through its own MCP server "
+            "(MESHY_DCC_C4D_MCP_URL, MESHY_DCC_C4D_MCP_TOKEN)."
+        ),
     )
     plan = subparsers.add_parser("plan", help="Plan an install, upgrade, or uninstall.")
     plan.add_argument("--target", choices=("install", "upgrade", "uninstall"), required=True)
@@ -267,13 +271,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         _print_doctor_result(outcome.result, json_output=True)
         return outcome.exit_code
     if args.command == "serve":
-        if args.mode == "gui-bridge":
+        if args.mode in ("gui-bridge", "maxon-mcp"):
             if args.project is not None:
                 _print_doctor_result(
                     failure_outcome("arguments", "arguments", INSTALL_EXIT_PREFLIGHT).result,
                     json_output=True,
                 )
                 return INSTALL_EXIT_PREFLIGHT
+            if args.mode == "maxon-mcp":
+                from .gui.maxon_server import run_maxon_mcp
+
+                return run_maxon_mcp()
             from .gui.server import run_gui_bridge
 
             return run_gui_bridge()
