@@ -181,10 +181,12 @@ in no log line, error or result; an error page that repeats it, or any other
 `Bearer` credential, is redacted before it is shortened. The adapter sends the
 token only after checking that the process listening on the port (for
 `127.0.0.1`, an IPv4 listener; for `[::1]`, an IPv6 one) is the Cinema 4D GUI,
-not c4dpy, Commandline, Team Render or another program, and checks that
-again before its requests (at most once a second). It does not follow
-redirects. After the server refuses the token (401) or the client (403), it
-sends nothing more to it.
+not c4dpy, Commandline, Team Render or another program, and that no other
+process listens there too. It checks that again before its requests (at most
+once a second); only when the check itself fails does the last confirmed
+answer hold, for up to 10 seconds. It does not follow redirects. After the
+server refuses the token (401) or the client (403), it sends nothing more to
+it.
 
 Every 30 seconds the service looks at the server and registers that Cinema 4D
 as a `c4d` instance under its process id, with the `cinema4d-scene` skill and
@@ -202,8 +204,8 @@ a second one waits. While registered, it looks every 5 seconds whether
 Cinema 4D still runs and still listens on the port, and whether the server
 still takes the token. It unregisters within about 5 to 10 seconds when
 Cinema 4D quits, its MCP server stops or moves to another port, another
-program takes the port, or the server refuses the token, and registers again
-when the server is back. It does not register while the server cannot be
+program takes the port or listens next to it, or the server refuses the
+token, and registers again when the server is back. It does not register while the server cannot be
 reached, refuses the token, or lacks a tool the import needs because a tool
 group is switched off. A token the server refused is not offered to that
 Cinema 4D again; start the service with the right token. The log names the
@@ -270,8 +272,8 @@ path. What differs:
   bounds each call, the merge included. All requests of one import share one
   deadline, so the whole import still answers within Core's 120 seconds.
 - There is no safe stop: the instance advertises none, `meshy-dcc
-  stop-instance` is refused with `not_supported`, and Cinema 4D is quit from
-  its own window.
+  stop-instance` is refused with `safe_stop_unavailable`, and Cinema 4D is
+  quit from its own window.
 
 Allowing Cinema 4D's MCP server lets any program that has the token read and
 change the open scenes. With `exec_python` or Python-bearing operations

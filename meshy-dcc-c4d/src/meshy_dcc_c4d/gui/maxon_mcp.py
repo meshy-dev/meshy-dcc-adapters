@@ -55,6 +55,8 @@ MAX_TOKEN_CHARS = 4096
 #: How much of an error page is read, and how much of it (once redacted) an error shows.
 ERROR_READ_BYTES = 64 * 1024
 ERROR_DETAIL_CHARS = 200
+#: Longest protocol version or session id taken from the server for a request header.
+MAX_HEADER_CHARS = 1024
 CLIENT_INFO = {"name": "meshy-dcc-c4d", "version": "0"}
 _LOOPBACK = (ipaddress.ip_address("127.0.0.1"), ipaddress.ip_address("::1"))
 _BEARER = re.compile(r"\bBearer\s+\S+", re.IGNORECASE)
@@ -308,7 +310,9 @@ class MaxonMcpClient:
         )
         if not isinstance(result, dict):
             raise TransportError("Cinema 4D's MCP server sent no initialize result", "bad_response")
-        protocol = str(result.get("protocolVersion") or PROTOCOL_VERSION)
+        protocol = _header_value(
+            result.get("protocolVersion") or PROTOCOL_VERSION, "protocol version"
+        )
         self._post(
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
             deadline,
@@ -330,7 +334,10 @@ class MaxonMcpClient:
             result = self._call("tools/list", params, deadline)
             if not isinstance(result, dict):
                 raise TransportError("Cinema 4D's MCP server sent no tool list", "bad_response")
-            for tool in result.get("tools") or []:
+            listed = result.get("tools")
+            if not isinstance(listed, list):
+                raise TransportError("Cinema 4D's MCP server sent no tool list", "bad_response")
+            for tool in listed:
                 if isinstance(tool, dict) and isinstance(tool.get("name"), str):
                     tools[tool["name"]] = tool
             cursor = result.get("nextCursor")
@@ -523,6 +530,8 @@ class MaxonMcpClient:
                 "bad_response",
             )
         named = response.getheader("mcp-session-id") or None
+        if named is not None:
+            _header_value(named, "session id")
         if status == 202 or request_id is None:
             return [], named
         kind = (response.getheader("content-type") or "").split(";", 1)[0].strip().lower()
@@ -538,8 +547,12 @@ class MaxonMcpClient:
             raw = _read_body(response, sock, deadline, limit=ERROR_READ_BYTES, cut=True)
         except Exception:  # noqa: BLE001 - the status says enough without the page
             return ""
-        text = " ".join(self._redact(raw.decode("utf-8", "replace")).split())
-        return text[:ERROR_DETAIL_CHARS]
+        text = self._redact(raw.decode("utf-8", "replace"))
+        if len(raw) >= ERROR_READ_BYTES:
+            # Cut short: the page may end in the start of the token, which redaction
+            # cannot match; that start goes too.
+            text = _without_token_start(text, self.config.token)
+        return " ".join(text.split())[:ERROR_DETAIL_CHARS]
 
     def _tool_result(self, name: str, result: Any, changes_scene: bool) -> Any:
         if not isinstance(result, dict):
@@ -575,6 +588,28 @@ def _refusal(code: str, endpoint: str) -> str:
     if code == "unauthorized":
         return "Cinema 4D's MCP server at %s refused the token (401). %s" % (endpoint, TOKEN_PROMPT)
     return "Cinema 4D's MCP server at %s refused this client (403)." % endpoint
+
+
+def _header_value(value: Any, what: str) -> str:
+    """*value*, from the server, as a request header: visible ASCII only, as MCP asks."""
+    if (
+        not isinstance(value, str)
+        or len(value) > MAX_HEADER_CHARS
+        or any(not 0x21 <= ord(char) <= 0x7E for char in value)
+    ):
+        raise TransportError(
+            "Cinema 4D's MCP server sent a %s that is too long or not visible ASCII" % what,
+            "bad_response",
+        )
+    return value
+
+
+def _without_token_start(text: str, token: str) -> str:
+    """*text* without the start of *token* it may end with."""
+    for size in range(min(len(token) - 1, len(text)), 0, -1):
+        if text.endswith(token[:size]):
+            return text[:-size]
+    return text
 
 
 def _exec_refused(text: str) -> bool:
@@ -1043,6 +1078,8 @@ class MaxonMcpTransport(SceneTransport):
                 "health", {}, deadline=_soon(deadline, HEALTH_TIMEOUT_SECS + EXEC_GRACE_SECS)
             )
         except TransportError as exc:
+            if exc.code in _FATAL:
+                raise
             logger.info("the active document is unknown: %s", exc)
             return document
         found = active.get("document") if isinstance(active, Mapping) else None

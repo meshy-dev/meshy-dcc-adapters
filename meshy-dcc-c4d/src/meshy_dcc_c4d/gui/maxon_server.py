@@ -8,8 +8,9 @@ registered, every 5 seconds at whether Cinema 4D still runs and still owns
 the port):
 
 * The process listening on the configured port must be the Cinema 4D GUI
-  (not c4dpy, Commandline, Team Render or the Agent); the token is not sent
-  to anything else. Every request checks that again (at most once a second).
+  (not c4dpy, Commandline, Team Render or the Agent), and the only process
+  listening for that address; the token is not sent to anything else. Every
+  request checks that again (at most once a second).
 * Only one such service serves one Cinema 4D: it holds a lock file for that
   process in Meshy DCC Core's registry folder.
 * The server must take the token and serve the tools an import needs.
@@ -66,8 +67,12 @@ WATCH_SECS = 5.0
 #: How long a request may rely on the last look at who listens on the port.
 OWNER_CHECK_SECS = 1.0
 #: When that look fails (lsof or the TCP table give no answer), how long the last
-#: confirmed answer still holds; a different process never gets the token.
+#: confirmed answer still holds. Any answer other than Cinema 4D alone is a no at once.
 OWNER_UNKNOWN_SECS = 10.0
+#: What ``listening_pid`` answers when it looked and found nobody listening for the
+#: address, or more than one process: neither is the Cinema 4D the token is for.
+NO_LISTENER = 0
+SEVERAL_LISTENERS = -1
 #: How long the plugin, once loaded, has to register its own instance before this
 #: service serves that Cinema 4D anyway (the plugin's bridge is off or failed).
 PLUGIN_GRACE_SECS = 60.0
@@ -82,7 +87,14 @@ _NOT_GUI_NAMES = ("agent", "commandline", "team render", "teamrender", "c4dpy")
 
 
 def listening_pid(host: str, port: int) -> Optional[int]:
-    """The process listening on *host*:*port* over TCP, or None."""
+    """Who listens for *host*:*port* over TCP.
+
+    The process id when exactly one process does. ``NO_LISTENER`` or
+    ``SEVERAL_LISTENERS`` when the look found nobody, or more than one process
+    (one on every address and another that took the loopback address next to
+    it, which then gets the loopback connections). None only when the look
+    itself failed: no lsof, an error, a timeout.
+    """
     try:
         if os.name == "nt":
             return _windows_listening_pid(host, port)
@@ -99,13 +111,17 @@ def _lsof_listening_pid(host: str, port: int) -> Optional[int]:
     six = ":" in host
     # Only sockets that take connections of the host's address family: an IPv6-only
     # socket on [::] (lsof names it ``*``) does not serve 127.0.0.1.
-    completed = subprocess.run(
-        [lsof, "-nP", "-i%sTCP:%d" % ("6" if six else "4", port), "-sTCP:LISTEN", "-Fpn"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
+    try:
+        completed = subprocess.run(
+            [lsof, "-nP", "-i%sTCP:%d" % ("6" if six else "4", port), "-sTCP:LISTEN", "-Fpn"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("lsof failed: %s", exc)
+        return None
     # The address itself, or every address of its family (``*``), as lsof names them.
     accepted = {"[%s]" % host, "*", "[::]"} if six else {host, "*", "0.0.0.0"}
     found = set()
@@ -116,7 +132,16 @@ def _lsof_listening_pid(host: str, port: int) -> Optional[int]:
         elif line.startswith("n") and pid is not None:
             if line[1:].rsplit(":", 1)[0] in accepted:
                 found.add(pid)
-    return found.pop() if len(found) == 1 else None
+    if not found and (completed.returncode not in (0, 1) or completed.stderr.strip()):
+        # lsof exits 1, silently, when nothing matches; anything else is a failed look.
+        return None
+    return _one_listener(found)
+
+
+def _one_listener(found: set[int]) -> int:
+    if len(found) == 1:
+        return found.pop()
+    return SEVERAL_LISTENERS if found else NO_LISTENER
 
 
 def _windows_listening_pid(host: str, port: int) -> Optional[int]:
@@ -170,7 +195,7 @@ def _windows_listening_pid(host: str, port: int) -> Optional[int]:
             continue
         if address == wanted or address == bytes(len(wanted)):
             found.add(int.from_bytes(pid, "little"))
-    return found.pop() if len(found) == 1 else None
+    return _one_listener(found)
 
 
 def process_name(pid: int) -> Optional[str]:
@@ -327,8 +352,9 @@ def lock_path(pid: int, folder: Union[str, Path, None] = None) -> Optional[Path]
 class _ListenerCheck:
     """Whether Cinema 4D *pid* still listens on the port, asked before each request.
 
-    A yes holds ``OWNER_CHECK_SECS``. When the look gives no answer, the last
-    yes holds ``OWNER_UNKNOWN_SECS``; another process listening is always no.
+    A yes holds ``OWNER_CHECK_SECS``. When the look fails, the last yes holds
+    ``OWNER_UNKNOWN_SECS``. Any answer but Cinema 4D alone (another process,
+    more than one, nobody) is a no at once.
     """
 
     def __init__(
@@ -423,13 +449,19 @@ class MaxonSupervisor:
             self._unregister("waiting", "Cinema 4D (process %d) quit; waiting for it" % self.pid)
             return RETRY_SECS
         owner = self._find_pid(config.host, config.port)
-        # No answer once can be a slow lookup; twice, or another process, ends it.
+        # A failed look once can be a slow lookup; twice ends it. Any answer but
+        # Cinema 4D alone (another process, more than one, nobody) ends it at once.
         self._owner_unknown = self._owner_unknown + 1 if owner is None else 0
         if (owner is not None and owner != self.pid) or self._owner_unknown >= 2:
+            if owner == SEVERAL_LISTENERS:
+                why = "Another process listens at %s next to Cinema 4D (process %d)" % (
+                    config.endpoint,
+                    self.pid,
+                )
+            else:
+                why = "Cinema 4D (process %d) no longer listens at %s" % (self.pid, config.endpoint)
             self._unregister(
-                "waiting",
-                "Cinema 4D (process %d) no longer listens at %s; the token is not sent there. "
-                "Waiting for its server" % (self.pid, config.endpoint),
+                "waiting", "%s; the token is not sent there. Waiting for its server" % why
             )
             return RETRY_SECS
         refused = self.transport.client.refused if self.transport is not None else None
@@ -454,8 +486,21 @@ class MaxonSupervisor:
         pid = self._find_pid(config.host, config.port)
         if pid is None:
             self._note(
+                "owner_unknown",
+                "Could not tell which process listens at %s; the token is not sent"
+                % config.endpoint,
+            )
+            return RETRY_SECS
+        if pid == NO_LISTENER:
+            self._note(
                 "unreachable",
                 "Nothing listens at %s. %s" % (config.endpoint, UNREACHABLE_PROMPT),
+            )
+            return RETRY_SECS
+        if pid == SEVERAL_LISTENERS:
+            self._note(
+                "not_cinema4d",
+                "More than one process listens at %s; the token is not sent" % config.endpoint,
             )
             return RETRY_SECS
         executable = self._name_of(pid)

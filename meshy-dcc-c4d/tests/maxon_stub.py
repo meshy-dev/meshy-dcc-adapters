@@ -61,6 +61,10 @@ class StubMcpServer:
         self.sse_hold = 0.0
         #: Tools per ``tools/list`` page; None lists all at once.
         self.page_size: Optional[int] = None
+        #: The ``protocolVersion`` that ``initialize`` answers with.
+        self.protocol_version: Any = "2025-06-18"
+        #: When set, ``tools/list`` answers with this result instead of the tools.
+        self.tools_result: Optional[Any] = None
         self._httpd: Optional[ThreadingHTTPServer] = None
 
     # -- lifecycle ---------------------------------------------------------
@@ -141,10 +145,12 @@ class StubMcpServer:
             return
         if method == "initialize":
             result: Any = {
-                "protocolVersion": "2025-06-18",
+                "protocolVersion": self.protocol_version,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": self.server_info,
             }
+        elif method == "tools/list" and self.tools_result is not None:
+            result = self.tools_result
         elif method == "tools/list":
             names = list(self.tools)
             start = int((message.get("params") or {}).get("cursor") or 0)

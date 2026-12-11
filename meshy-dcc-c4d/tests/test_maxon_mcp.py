@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import ctypes
 import io
 import json
 import logging
@@ -22,6 +23,7 @@ import tempfile
 import threading
 import time
 import traceback
+import types
 from pathlib import Path
 from typing import Any, Optional
 
@@ -909,6 +911,7 @@ def _supervisor(
     lock_dir=None,
     keep=False,
     clock=time.monotonic,
+    find_pid=None,
 ):
     if not keep:
         FakeServer.created = []
@@ -916,7 +919,7 @@ def _supervisor(
     supervisor = maxon_server.MaxonSupervisor(
         _config(stub),
         server_factory=FakeServer,
-        find_pid=lambda _host, _port: state["pid"],
+        find_pid=find_pid or (lambda _host, _port: state["pid"]),
         name_of=lambda _pid: executable,
         is_alive=lambda _pid: state["alive"],
         peers=lambda _pid, own: [item for item in state["peers"] if item["instance_id"] != own],
@@ -969,9 +972,14 @@ def test_an_instance_already_serving_that_cinema4d_wins(stub, cinema):
 
 
 def test_nothing_is_registered_without_a_usable_server(stub, cinema):
-    supervisor, _state = _supervisor(stub, pid=None)
+    supervisor, _state = _supervisor(stub, pid=maxon_server.NO_LISTENER)
     supervisor.step()
     assert supervisor.state == "unreachable"
+
+    supervisor, _state = _supervisor(stub, pid=None)  # the look at the port failed
+    supervisor.step()
+    assert supervisor.state == "owner_unknown"
+    assert stub.requests == []
 
     stub.status_override = 401
     supervisor, _state = _supervisor(stub)
@@ -1295,7 +1303,7 @@ def test_an_ipv6_listener_does_not_count_for_127_0_0_1():
         listener.listen(1)
         port = listener.getsockname()[1]
 
-        assert maxon_server.listening_pid("127.0.0.1", port) is None
+        assert maxon_server.listening_pid("127.0.0.1", port) == maxon_server.NO_LISTENER
         assert maxon_server.listening_pid("::1", port) == os.getpid()
 
 
@@ -1918,3 +1926,362 @@ def test_a_dual_stack_listener_counts_for_127_0_0_1():
         port = listener.getsockname()[1]
 
         assert maxon_server.listening_pid("127.0.0.1", port) == os.getpid()
+
+
+# ---------------------------------------------------------------------------
+# Who listens on the port: an answer that is not this Cinema 4D alone is a no at once
+# ---------------------------------------------------------------------------
+
+
+class _FakeLsof:
+    """``lsof -Fpn`` for *listeners* (pid, address as lsof names it), or a failed lookup."""
+
+    def __init__(self, monkeypatch, listeners=()) -> None:
+        self.listeners = list(listeners)
+        self.returncode: Optional[int] = None
+        self.stderr = ""
+        self.missing = False
+        monkeypatch.setattr(
+            maxon_server,
+            "shutil",
+            types.SimpleNamespace(which=lambda name: None if self.missing else "/usr/sbin/lsof"),
+        )
+        monkeypatch.setattr(
+            maxon_server,
+            "subprocess",
+            types.SimpleNamespace(run=self.run, SubprocessError=subprocess.SubprocessError),
+        )
+
+    def run(self, args, **_kwargs):
+        if self.missing:  # not on PATH, nor at /usr/sbin/lsof
+            raise FileNotFoundError(args[0])
+        port = int(next(arg for arg in args if "TCP:" in arg).rsplit(":", 1)[1])
+        lines = []
+        for pid, address in self.listeners:
+            lines += ["p%d" % pid, "f3", "n%s:%d" % (address, port)]
+        stdout = "".join(line + "\n" for line in lines)
+        code = self.returncode if self.returncode is not None else (0 if lines else 1)
+        return subprocess.CompletedProcess(args, code, stdout, self.stderr)
+
+
+class _FakeTcpTable:
+    """``GetExtendedTcpTable`` for ``_windows_listening_pid``, listing (address, port, pid)."""
+
+    def __init__(self, monkeypatch, rows=(), status=0) -> None:
+        self.rows = list(rows)
+        self.status = status
+        monkeypatch.setattr(ctypes, "WinDLL", self._dll, raising=False)
+
+    def _dll(self, name):
+        assert name == "iphlpapi"
+        table = self
+
+        class Function:
+            argtypes = restype = None
+
+            def __call__(self, buffer, size, _order, family, _table_class, _reserved):
+                return table._fill(buffer, size._obj, family)
+
+        return types.SimpleNamespace(GetExtendedTcpTable=Function())
+
+    def _fill(self, buffer, size, family) -> int:
+        data = self._table(family == socket.AF_INET6)
+        if buffer is None or size.value < len(data):
+            size.value = len(data)
+            return 122  # ERROR_INSUFFICIENT_BUFFER
+        if self.status:
+            return self.status
+        ctypes.memmove(buffer, data, len(data))
+        return 0
+
+    def _table(self, six: bool) -> bytes:
+        rows = [row for row in self.rows if (":" in row[0]) == six]
+        out = len(rows).to_bytes(4, "little")
+        listen = (2).to_bytes(4, "little")  # MIB_TCP_STATE_LISTEN
+        for address, port, pid in rows:
+            local = socket.inet_pton(socket.AF_INET6 if six else socket.AF_INET, address)
+            port_field = port.to_bytes(2, "big") + bytes(2)
+            pid_field = pid.to_bytes(4, "little")
+            if six:
+                out += local + bytes(4) + port_field + bytes(16 + 4 + 4) + listen + pid_field
+            else:
+                out += listen + local + port_field + bytes(4 + 4) + pid_field
+        return out
+
+
+def _rejects(find_pid, pid: int, port: int = 5556, host: str = "127.0.0.1") -> bool:
+    """Whether a request a moment after Cinema 4D *pid* was confirmed is refused."""
+    clock = _Clock()
+    url = "http://%s:%d/mcp" % ("[%s]" % host if ":" in host else host, port)
+    check = maxon_server._ListenerCheck(
+        find_pid, MaxonMcpConfig(url=url, token=TOKEN), pid, clock=clock
+    )
+    clock.now += maxon_server.OWNER_CHECK_SECS + 0.5
+    return not check()
+
+
+@pytest.mark.parametrize(
+    "listeners",
+    [
+        [(4242, "*"), (6666, "127.0.0.1")],  # another process took the loopback address
+        [(4242, "127.0.0.1"), (6666, "0.0.0.0")],
+        [],  # nobody listens
+        [(6666, "10.0.0.5")],  # only on another address
+    ],
+)
+def test_lsof_seeing_anything_but_cinema4d_alone_refuses_at_once(monkeypatch, listeners):
+    _FakeLsof(monkeypatch, listeners)
+
+    found = maxon_server._lsof_listening_pid("127.0.0.1", 5556)
+
+    # An answer, and not Cinema 4D: no grace, unlike a lookup that failed.
+    assert found is not None and found != 4242
+    assert _rejects(maxon_server._lsof_listening_pid, 4242)
+    expected = maxon_server.SEVERAL_LISTENERS if len(listeners) > 1 else maxon_server.NO_LISTENER
+    assert found == expected
+
+
+def test_lsof_tells_a_failed_lookup_from_an_answer(monkeypatch):
+    lsof = _FakeLsof(monkeypatch, [(4242, "*"), (4242, "127.0.0.1")])
+    assert maxon_server._lsof_listening_pid("127.0.0.1", 5556) == 4242  # one process, two sockets
+    assert not _rejects(maxon_server._lsof_listening_pid, 4242)
+
+    lsof.missing = True
+    assert maxon_server._lsof_listening_pid("127.0.0.1", 5556) is None
+    lsof.missing = False
+    lsof.listeners, lsof.returncode, lsof.stderr = [], 1, "lsof: status error on /dev/kmem\n"
+    assert maxon_server._lsof_listening_pid("127.0.0.1", 5556) is None
+    lsof.returncode, lsof.stderr = 2, ""
+    assert maxon_server._lsof_listening_pid("127.0.0.1", 5556) is None
+    # A failed lookup leans on the last confirmed answer for a while.
+    assert not _rejects(maxon_server._lsof_listening_pid, 4242)
+
+
+@pytest.mark.parametrize(
+    ("rows", "host", "expected"),
+    [
+        ([("0.0.0.0", 5556, 4242), ("127.0.0.1", 5556, 6666)], "127.0.0.1", "several"),
+        ([("127.0.0.1", 5556, 4242), ("127.0.0.1", 5556, 6666)], "127.0.0.1", "several"),
+        ([("::", 5556, 4242), ("::1", 5556, 6666)], "::1", "several"),
+        ([("127.0.0.1", 5557, 6666), ("10.0.0.5", 5556, 6666)], "127.0.0.1", "none"),
+        ([], "127.0.0.1", "none"),
+    ],
+)
+def test_the_windows_tcp_table_seeing_anything_but_cinema4d_alone_refuses_at_once(
+    monkeypatch, rows, host, expected
+):
+    _FakeTcpTable(monkeypatch, rows)
+
+    found = maxon_server._windows_listening_pid(host, 5556)
+
+    assert found is not None and found != 4242
+    assert _rejects(maxon_server._windows_listening_pid, 4242, host=host)
+    assert found == {
+        "several": maxon_server.SEVERAL_LISTENERS,
+        "none": maxon_server.NO_LISTENER,
+    }[expected]
+
+
+def test_the_windows_tcp_table_tells_a_failed_lookup_from_an_answer(monkeypatch):
+    table = _FakeTcpTable(monkeypatch, [("0.0.0.0", 5556, 4242), ("127.0.0.1", 5556, 4242)])
+    assert maxon_server._windows_listening_pid("127.0.0.1", 5556) == 4242
+    assert not _rejects(maxon_server._windows_listening_pid, 4242)
+
+    table.status = 87  # ERROR_INVALID_PARAMETER
+    assert maxon_server._windows_listening_pid("127.0.0.1", 5556) is None
+    assert not _rejects(maxon_server._windows_listening_pid, 4242)
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        [(4242, "*"), (6666, "127.0.0.1")],
+        [],
+    ],
+)
+def test_a_second_listener_or_none_ends_a_registration_at_once(stub, cinema, monkeypatch, now):
+    lsof = _FakeLsof(monkeypatch, [(4242, "*")])
+    supervisor, _state = _supervisor(stub, find_pid=maxon_server._lsof_listening_pid)
+    supervisor.step()
+    assert supervisor.state == "registered"
+
+    lsof.listeners = now
+    supervisor.step()
+
+    assert supervisor.server is None and FakeServer.created[0].stopped
+    assert supervisor.state == "waiting"
+    assert transport_module._ACTIVE is None
+
+
+@pytest.mark.parametrize(
+    ("listeners", "missing", "state"),
+    [
+        ([(4242, "*"), (6666, "127.0.0.1")], False, "not_cinema4d"),
+        ([], False, "unreachable"),
+        ([(4242, "*")], True, "owner_unknown"),
+    ],
+)
+def test_nothing_is_sent_unless_cinema4d_alone_listens(
+    stub, cinema, monkeypatch, listeners, missing, state
+):
+    lsof = _FakeLsof(monkeypatch, listeners)
+    lsof.missing = missing
+    supervisor, _state = _supervisor(stub, find_pid=maxon_server._lsof_listening_pid)
+
+    supervisor.step()
+
+    assert supervisor.state == state
+    assert supervisor.server is None and stub.requests == []
+
+
+_TAKE_LOOPBACK = r"""
+import socket, sys, threading
+port = int(sys.argv[1])
+done = threading.Event()
+threading.Thread(target=lambda: (sys.stdin.read(), done.set()), daemon=True).start()
+sock = socket.socket(socket.AF_INET)
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    sock.bind(("127.0.0.1", port))
+    sock.listen(1)
+except OSError as exc:
+    print("REFUSED %s" % exc, flush=True)
+    sys.exit(0)
+print("BOUND", flush=True)
+sock.settimeout(0.2)
+while not done.is_set():
+    try:
+        conn, _ = sock.accept()
+    except socket.timeout:
+        continue
+    conn.settimeout(2)
+    try:
+        print("REQUEST %r" % conn.recv(65536), flush=True)
+    except OSError:
+        print("REQUEST", flush=True)
+    conn.close()
+"""
+
+
+@pytest.mark.skipif(not _can_look_up_listeners(), reason="this machine has no lsof")
+def test_a_process_that_takes_the_loopback_address_next_to_cinema4d_gets_no_token():
+    # Cinema 4D (this process) listens on every address; another process binds
+    # 127.0.0.1 on the same port with SO_REUSEADDR and gets its loopback connections.
+    with socket.socket(socket.AF_INET) as listener:
+        listener.bind(("0.0.0.0", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        child = subprocess.Popen(
+            [sys.executable, "-c", _TAKE_LOOPBACK, str(port)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            bound = child.stdout.readline().strip()
+            if bound != "BOUND":
+                pytest.skip("this system keeps a second process off the port: %s" % bound)
+            found = maxon_server.listening_pid("127.0.0.1", port)
+            config = MaxonMcpConfig(url="http://127.0.0.1:%d/mcp" % port, token=TOKEN)
+            clock = _Clock()
+            check = maxon_server._ListenerCheck(
+                maxon_server.listening_pid, config, os.getpid(), clock=clock
+            )
+            clock.now += maxon_server.OWNER_CHECK_SECS + 0.5
+            code = None
+            try:
+                MaxonMcpClient(config, listener_check=check).initialize(timeout=5)
+            except TransportError as exc:
+                code = exc.code
+        finally:
+            child.stdin.close()
+            heard = child.stdout.read()
+            child.wait(timeout=10)
+
+    assert "REQUEST" not in heard and TOKEN not in heard
+    assert code == "listener_changed"
+    assert found == maxon_server.SEVERAL_LISTENERS
+
+
+# ---------------------------------------------------------------------------
+# What the server sends back goes on the wire only as visible ASCII
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "version", ["2025-06-18\r\nX-Injected: pwn", "2025-06-18 ", "v\x00", "x" * 2000, 20250618]
+)
+def test_a_protocol_version_that_is_not_a_visible_ascii_word_is_a_bad_response(stub, version):
+    stub.protocol_version = version
+    client = MaxonMcpClient(_config(stub))
+
+    with pytest.raises(TransportError) as raised:
+        client.initialize(timeout=5)
+
+    assert raised.value.code == "bad_response"
+    assert [request["method"] for request in stub.requests] == ["initialize"]
+
+
+@pytest.mark.parametrize("session", ["abc\x00def", "abc def", "s\x7f", "x" * 2000])
+def test_a_session_id_that_is_not_a_visible_ascii_word_is_a_bad_response(stub, session):
+    stub.session = session
+
+    with pytest.raises(TransportError) as raised:
+        MaxonMcpClient(_config(stub)).initialize(timeout=5)
+
+    assert raised.value.code == "bad_response"
+    assert all(request["session"] is None for request in stub.requests)
+
+
+def test_a_bad_session_id_after_a_scene_change_leaves_the_outcome_unknown(stub):
+    stub.tools["merge_scene_file"] = lambda _args: {"imported": []}
+    client = MaxonMcpClient(_config(stub))
+    client.initialize(timeout=5)
+    stub.session = "bad\x00id"
+
+    with pytest.raises(TransportError) as raised:
+        client.call_tool("merge_scene_file", {}, timeout=5, changes_scene=True)
+
+    assert raised.value.code == "bad_response" and raised.value.outcome_unknown
+
+
+@pytest.mark.parametrize("tools", [123, {"ping": {}}, "ping", None])
+def test_a_tool_list_that_is_not_a_list_is_a_bad_response(stub, tools):
+    stub.tools_result = {"tools": tools}
+
+    with pytest.raises(TransportError) as raised:
+        MaxonMcpClient(_config(stub)).list_tools(timeout=5)
+
+    assert raised.value.code == "bad_response"
+
+
+@pytest.mark.parametrize("kept", [5, 11, len(TOKEN) - 1])
+def test_a_token_cut_at_the_end_of_the_error_page_window_is_not_shown(stub, caplog, kept):
+    caplog.set_level(logging.DEBUG)
+    stub.status_override = 500
+    padding = " " * (maxon_mcp.ERROR_READ_BYTES - kept)
+    stub.status_body = lambda auth: (padding + auth[len("Bearer ") :]).encode("utf-8")
+
+    with pytest.raises(TransportError) as raised:
+        MaxonMcpClient(_config(stub)).call_tool("ping")
+
+    assert raised.value.code == "host_error"
+    assert TOKEN[:kept] not in str(raised.value)
+    assert TOKEN[:kept] not in caplog.text
+
+
+def test_finding_the_active_document_stops_when_the_port_changed_hands(stub, cinema):
+    cinema.c4d.documents.open.append(Doc("other.c4d"))
+    owner = {"cinema4d": True}
+    transport = MaxonMcpTransport(
+        MaxonMcpClient(_config(stub), listener_check=lambda: owner["cinema4d"])
+    )
+    health = transport.health()
+    assert health["document"]["active_unknown"] is True
+
+    owner["cinema4d"] = False
+    with pytest.raises(TransportError) as raised:
+        transport.import_document(health)
+
+    # Not an unknown document to import into: Cinema 4D cannot be reached safely.
+    assert raised.value.code == "listener_changed"
