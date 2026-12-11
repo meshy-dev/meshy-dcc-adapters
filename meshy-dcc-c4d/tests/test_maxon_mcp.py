@@ -669,19 +669,21 @@ def test_an_answer_that_does_not_name_what_was_added_is_not_an_empty_merge(
     assert not [name for name, _args in stub.calls if name == "remove_entity"]
 
 
-def test_exec_python_allowed_later_is_used_once_the_server_restarted(stub, cinema, tmp_path):
+def test_exec_python_allowed_later_is_used_a_minute_after_the_refusal(stub, cinema, tmp_path):
     model = tmp_path / "chair.fbx"
     model.write_bytes(b"Kaydara FBX Binary")
-    transport = _transport(stub)
+    clock = _Clock()
+    transport = MaxonMcpTransport(MaxonMcpClient(_config(stub)), clock=clock)
     cinema.exec_allowed = False
     cinema.on_merge = _adds(PointNode("First", 8))
     transport.health()
     transport.import_file(str(model))
     assert transport.describe()["exec_python"] == "off"
 
-    # Cinema 4D restarts its server to apply the preference; ping names a new session.
+    # The user turns the preference on. Cinema 4D's ping (its session names the process, not
+    # the server) and tool list stay the same, so only time brings the next try.
     cinema.exec_allowed = True
-    cinema.session_id = "c4d-session-2"
+    clock.now += maxon_mcp.EXEC_RETRY_SECS
     transport.health()
     cinema.on_merge = _adds(PointNode("Second", 8))
     result = transport.import_file(str(model))

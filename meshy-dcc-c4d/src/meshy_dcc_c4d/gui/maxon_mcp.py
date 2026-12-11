@@ -750,7 +750,8 @@ EXEC_TIMEOUT_SECS = 60.0
 #: How much longer than Cinema 4D's own ``exec_python`` limit its answer is awaited.
 EXEC_GRACE_SECS = 3.0
 #: A refused ``exec_python`` is asked again after this long, or at once when Cinema 4D's
-#: tool list or server session changes (its preferences apply when the server restarts).
+#: tool list changes. Its server keeps no session and its ``ping`` names Cinema 4D's own
+#: process, so a restart of the server or a changed preference shows nowhere else.
 EXEC_RETRY_SECS = 60.0
 #: ``get_scene`` after its health check (two calls of at most ``HEALTH_TIMEOUT_SECS``);
 #: its tool declares 60 seconds in all.
@@ -764,7 +765,8 @@ _SCENE_END = "# Bridge: loopback listener"
 EXEC_MARK = "MESHY_DCC_C4D_RESULT:"
 EXEC_OFF_PROMPT = (
     "Turn on Allow exec_python Command in Cinema 4D's Preferences > MCP > Security (it is on "
-    "by default), or install the Meshy DCC plugin (meshy-dcc-c4d install --gui)."
+    "by default; the connector tries it again a minute after a refusal), or install the Meshy "
+    "DCC plugin (meshy-dcc-c4d install --gui)."
 )
 #: ``follow_merge`` refused these before it changed anything.
 _FOLLOW_UP_UNTOUCHED = ("invalid_path", "no_document", "not_found", "too_many")
@@ -903,8 +905,8 @@ class MaxonMcpTransport(SceneTransport):
 
     Whether ``exec_python`` runs is asked with a one-line script before the
     scene code is first sent. A refusal is remembered: the server is asked
-    again after ``EXEC_RETRY_SECS``, or at once when its tool list or session
-    changes, never on every call.
+    again after ``EXEC_RETRY_SECS``, or at once when its tool list changes,
+    never on every call.
 
     Everything after a merge that succeeded either completes or fails with
     ``outcome_unknown``: the file is in the scene, or may be.
@@ -920,11 +922,10 @@ class MaxonMcpTransport(SceneTransport):
         self._clock = clock
         self._tools: Optional[frozenset[str]] = None
         self._tools_mark = ""
-        self._server_session: Optional[str] = None
         # None: not asked yet; True: it ran; False: Cinema 4D's preference refused it.
         self._exec: Optional[bool] = None
-        # When it was refused, and the tool list and server session it was refused with.
-        self._exec_refusal: Optional[tuple[float, str, Optional[str]]] = None
+        # When it was refused, and the tool list it was refused with.
+        self._exec_refusal: Optional[tuple[float, str]] = None
         self._exec_lock = threading.Lock()
 
     @classmethod
@@ -1205,14 +1206,9 @@ class MaxonMcpTransport(SceneTransport):
         )
 
     def _ping(self, deadline: Optional[float]) -> dict[str, Any]:
-        ping = _object(
+        return _object(
             self._call("ping", deadline=_soon(deadline, HEALTH_TIMEOUT_SECS)), "ping"
         )
-        session = ping.get("session_id")
-        if isinstance(session, str) and session:
-            # A new one means Cinema 4D restarted its server, which applies its preferences.
-            self._server_session = session
-        return ping
 
     # exec_python ---------------------------------------------------------
 
@@ -1227,17 +1223,13 @@ class MaxonMcpTransport(SceneTransport):
             refusal = self._exec_refusal
         if refusal is None:
             return True
-        at, mark, session = refusal
-        return (
-            self._clock() - at >= EXEC_RETRY_SECS
-            or mark != self._tools_mark
-            or (session is not None and self._server_session not in (None, session))
-        )
+        at, mark = refusal
+        return self._clock() - at >= EXEC_RETRY_SECS or mark != self._tools_mark
 
     def _mark_exec_refused(self) -> None:
         with self._exec_lock:
             self._exec = False
-            self._exec_refusal = (self._clock(), self._tools_mark, self._server_session)
+            self._exec_refusal = (self._clock(), self._tools_mark)
 
     def _mark_exec_allowed(self) -> None:
         with self._exec_lock:

@@ -60,14 +60,14 @@ adapter this one was forked from.
   the server answers, and unregisters when Cinema 4D quits, its server stops,
   another program takes the port or the token is refused. It stays out when
   the plugin is loaded or another instance serves the same process, and only
-  one such service serves one address, so one Cinema 4D is one instance.
+  one such service serves one Cinema 4D, so one Cinema 4D is one instance.
   Imports use the same kept copy and checks, within one deadline. The merge
   is Cinema 4D's merge tool, and frame rate, frame range and current frame
   are put back. When Cinema 4D's Allow exec_python Command preference allows
   it, the plugin's own code then relinks and reports textures; a refusal is
-  remembered instead of asked on every import. Without it, `warnings` say
-  what was skipped. A failure after the merge reports an unknown outcome and
-  keeps the copy.
+  remembered for a minute (or until the tool list changes) instead of asked
+  on every import. Without it, `warnings` say what was skipped. A failure
+  after the merge reports an unknown outcome and keeps the copy.
 - Cinema 4D 2027 is in the compatibility matrix. Every tool now checks the
   build Cinema 4D reports: older, unlisted and unknown builds are refused, and
   builds newer than the matrix run with a `host_warning`.

@@ -235,9 +235,12 @@ path. What differs:
 - Cinema 4D keeps `exec_python` in its tool list when the preference is off.
   So before the scene code is first sent, the adapter asks with a one-line
   script (`pass`). When Cinema 4D refuses, the adapter remembers it and does
-  not ask again on every import: it asks again after 60 seconds, or at once
-  when Cinema 4D's server restarts (which applies a changed preference) or
-  its tool list changes.
+  not ask again on every import: it asks again 60 seconds after the refusal,
+  or at once when its tool list changes. Cinema 4D's server keeps no session
+  and its `ping` describes the Cinema 4D process, so turning the preference
+  on (with or without a server restart) shows only through that retry: an
+  import in the first minute may still skip the follow-up, with the warning
+  below.
 - With `exec_python` switched off, that follow-up is skipped and `warnings`
   say so. For FBX and OBJ, a `missing_textures` warning with detail
   `textures_unchecked` says the textures were neither pointed at the copies
