@@ -836,8 +836,9 @@ class MaxonMcpTransport(SceneTransport):
             {
                 "merged": True,
                 "layers": [],
-                # merge_scene_file makes its own undo step; nothing here adds to it.
-                "undo_step": None,
+                # merge_scene_file is one undo step, and redoing it keeps the relinked
+                # textures (seen on Cinema 4D 2027.1); deleting materials is a second one.
+                "undo_step": not result.get("removed_materials"),
                 "restored_settings": restored,
                 "merge_secs": round(duration, 3),
                 "warnings": warnings,
@@ -1113,14 +1114,16 @@ class MaxonMcpTransport(SceneTransport):
                 _warning(
                     "missing_textures",
                     "%s, so the textures of the new materials were neither pointed at the kept "
-                    "copies nor checked; some may be missing in the scene. %s"
-                    % (reason, EXEC_OFF_PROMPT),
+                    "copies nor checked: some may be missing, or Cinema 4D may use another "
+                    "picture of the same name (one a saved document's tex folder already "
+                    "holds). %s" % (reason, EXEC_OFF_PROMPT),
                     "textures_unchecked",
                 )
             )
         return {
             "objects": infos,
             "materials": kept_materials,
+            "removed_materials": 0 if keep_materials else len(new_materials) - len(kept_materials),
             "textures": [],
             "missing_textures": [],
             "relinked_textures": 0,

@@ -536,6 +536,7 @@ def test_import_through_exec_python_finds_relinks_and_reports_like_the_plugin(
     assert result["restored_settings"] == [{"setting": "fps", "importer_set": 30, "kept": 25}]
     assert cinema.doc.fps == 25
     assert result["warnings"] == []
+    assert result["undo_step"] is True
     assert transport.describe()["exec_python"] == "allowed"
     assert len(cinema.exec_runs) == 1
 
@@ -614,6 +615,8 @@ def test_materials_are_deleted_again_when_they_are_not_wanted(stub, cinema, tmp_
         assert result["materials"] == []
         assert cinema.doc.materials == []
         assert "material_fallback" in {item["code"] for item in result["warnings"]}
+        # Deleting them was a second undo step.
+        assert result["undo_step"] is False
 
 
 def test_an_error_answer_to_the_merge_leaves_its_outcome_unknown(stub, cinema, tmp_path):
@@ -877,9 +880,10 @@ def _supervisor(stub, *, pid=4242, executable="C:/Maxon/Cinema 4D.exe", alive=Tr
 def test_a_reachable_cinema4d_without_the_plugin_is_registered_once(stub, cinema):
     supervisor, _state = _supervisor(stub)
 
-    supervisor.step()
-    supervisor.step()
+    waits = [supervisor.step(), supervisor.step()]
 
+    # While registered only local checks run, often, so a quit is noticed within seconds.
+    assert waits == [maxon_server.WATCH_SECS, maxon_server.WATCH_SECS]
     assert supervisor.state == "registered"
     assert len(FakeServer.created) == 1
     server = FakeServer.created[0]

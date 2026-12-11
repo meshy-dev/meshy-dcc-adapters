@@ -3,7 +3,8 @@
 For a Cinema 4D (2026.4 or later) without the Meshy DCC plugin, whose user
 allowed its MCP server in Preferences > MCP and put the server's address and
 token into ``MESHY_DCC_C4D_MCP_URL`` and ``MESHY_DCC_C4D_MCP_TOKEN``. The
-process keeps running; every 30 seconds it looks at that server:
+process keeps running and looks at that server every 30 seconds (while
+registered, every 5 seconds at whether Cinema 4D still runs):
 
 * The process listening on the configured port must be the Cinema 4D GUI
   (not c4dpy, Commandline, Team Render or the Agent); the token is not sent
@@ -47,6 +48,9 @@ logger = logging.getLogger(__name__)
 
 POLL_SECS = 30.0
 RETRY_SECS = 10.0
+#: While registered: whether Cinema 4D still runs and no other instance took over.
+#: Local checks only; Cinema 4D's server is asked every ``POLL_SECS``.
+WATCH_SECS = 5.0
 #: The plugin's name in Cinema 4D's plugin list (``PLUGIN_NAME`` in the plugin).
 PLUGIN_NAME = "Meshy DCC Bridge"
 _NOT_GUI_NAMES = ("agent", "commandline", "team render", "teamrender", "c4dpy")
@@ -294,7 +298,8 @@ class MaxonSupervisor:
                 "Another instance (%s) serves this Cinema 4D; this one stepped back"
                 % ", ".join(others),
             )
-        return POLL_SECS
+            return POLL_SECS
+        return WATCH_SECS
 
     def _try_register(self) -> float:
         config = self.config
@@ -317,7 +322,7 @@ class MaxonSupervisor:
         try:
             ping = transport.probe()
         except TransportError as exc:
-            self._note(exc.code, "Cinema 4D's MCP server at %s: %s" % (config.endpoint, exc))
+            self._note(exc.code, str(exc))
             return RETRY_SECS if exc.code in ("unreachable", "timeout") else POLL_SECS
         if transport.plugin_loaded(PLUGIN_NAME):
             self._note(
@@ -349,7 +354,7 @@ class MaxonSupervisor:
             "Registered Cinema 4D %s (process %d) through its MCP server at %s"
             % (version or "", pid, config.endpoint),
         )
-        return POLL_SECS
+        return WATCH_SECS
 
     def _unregister(self, state: str, message: str) -> None:
         server, self.server = self.server, None

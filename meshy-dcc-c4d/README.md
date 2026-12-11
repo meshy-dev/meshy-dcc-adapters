@@ -185,8 +185,8 @@ as a `c4d` instance under its process id, with the `cinema4d-scene` skill and
 plugin is loaded in it (Cinema 4D lists "Meshy DCC Bridge" among its
 plugins), or another `c4d` instance in the registry already serves that
 process, this service does not register, and it steps back if one appears
-later. It unregisters when Cinema 4D quits and registers again when Cinema 4D
-comes back. It does not register while the server cannot be reached,
+later. It unregisters within about 5 seconds of Cinema 4D quitting and
+registers again when Cinema 4D comes back. It does not register while the server cannot be reached,
 refuses the token, or lacks a tool the import needs because a tool group is
 switched off. The log names the reason each time.
 
@@ -211,9 +211,14 @@ path. What differs:
 - With `exec_python` switched off, that follow-up is skipped and `warnings`
   say so. For FBX and OBJ, a `missing_textures` warning with detail
   `textures_unchecked` says the textures were neither pointed at the copies
-  nor checked. A GLB keeps its textures inside the file. An empty merge is
-  only recognized when every new object is a null without animation.
-  `get_scene` lists top-level objects, materials and layers without textures.
+  nor checked. A bare texture name such as `albedo.png` may then be missing,
+  or found under a saved document's `tex` folder in an earlier import's copy
+  of the same name (seen on Cinema 4D 2027.1). A GLB keeps its textures
+  inside the file. An empty merge is only recognized when every new object
+  is a null without animation. `get_scene` lists top-level objects,
+  materials and layers without textures.
+- The merge is one undo step, as with the plugin; redoing it keeps the
+  relinked textures (seen on Cinema 4D 2027.1).
 - The merge tool always brings materials. With `material_mode`
   `default_gray` or `skip` they are deleted again, as their own undo step,
   and a `material_fallback` warning says so.
