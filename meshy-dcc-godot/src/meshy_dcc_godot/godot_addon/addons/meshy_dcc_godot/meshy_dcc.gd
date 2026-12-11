@@ -1,7 +1,9 @@
 @tool
 extends RefCounted
 
-const IMPORT_ROOT := "res://assets/meshy/"
+# Model files the handoff instances: the older Meshy folder and the scene import folder.
+const IMPORT_ROOTS := ["res://assets/meshy/", "res://assets/imports/"]
+const MODEL_EXTENSIONS := ["glb", "fbx"]
 
 var _plugin: EditorPlugin
 var _import_depth := 0
@@ -39,6 +41,7 @@ func session(params: Dictionary = {}) -> Dictionary:
 		"host_pid": OS.get_process_id(),
 		"workspace": workspace,
 		"scene": scene.scene_file_path if scene else "",
+		"scene_open": scene != null,
 		"engine_version": Engine.get_version_info().get("string", "unknown"),
 		"dirty": null if unsaved == null else not (unsaved as Array).is_empty(),
 		"unsaved": unsaved,
@@ -133,12 +136,26 @@ func import_model(params: Dictionary) -> Dictionary:
 	var requested_name := str(params.get("name", "")).strip_edges()
 	if requested_name.is_empty():
 		requested_name = checked.path.get_file().get_basename()
-	if requested_name.length() > 128 or "/" in requested_name or "\\" in requested_name or requested_name in [".", ".."]:
+	if requested_name.length() > 128 or "/" in requested_name or "\\" in requested_name or requested_name in [".", ".."] \
+			or _has_control_character(requested_name):
 		instance.free()
-		return _error("Model name must be a single node name")
+		return _error("Model name must be a single node name without control characters")
+	if _mesh_instance_count(instance) < 1:
+		instance.free()
+		return _error("Imported model scene contains no MeshInstance3D nodes")
+	# Refused before the node is added, so the scene is left as it was.
+	if not _has_geometry(instance):
+		instance.free()
+		return _error("Imported model scene contains no mesh geometry")
 	if scene_root.get_node_or_null(NodePath(requested_name)) != null:
-		instance.free()
-		return _error("A node with that name already exists in the active scene")
+		if params.get("unique_name", false) != true:
+			instance.free()
+			return _error("A node with that name already exists in the active scene")
+		var base_name := requested_name
+		var number := 2
+		while scene_root.get_node_or_null(NodePath(requested_name)) != null:
+			requested_name = "%s_%d" % [base_name, number]
+			number += 1
 	instance.name = requested_name
 
 	var undo := _plugin.get_undo_redo()
@@ -198,8 +215,9 @@ func inspect_model(params: Dictionary) -> Dictionary:
 
 
 func _asset_path(raw: String) -> Dictionary:
-	if not raw.begins_with(IMPORT_ROOT) or not raw.to_lower().ends_with(".glb") or "\\" in raw:
-		return _error("Use a GLB below res://assets/meshy/")
+	var under_root := IMPORT_ROOTS.any(func(root: String) -> bool: return raw.begins_with(root))
+	if not under_root or not (raw.get_extension().to_lower() in MODEL_EXTENSIONS) or "\\" in raw:
+		return _error("Use a GLB or FBX below res://assets/meshy/ or res://assets/imports/")
 	var relative := raw.trim_prefix("res://")
 	for part in relative.split("/"):
 		if part.is_empty() or part == "." or part == "..":
@@ -207,6 +225,39 @@ func _asset_path(raw: String) -> Dictionary:
 	if not FileAccess.file_exists(raw):
 		return _error("GLB file does not exist in this project")
 	return {"path": raw}
+
+
+func _has_control_character(text: String) -> bool:
+	for index in range(text.length()):
+		if text.unicode_at(index) < 32:
+			return true
+	return false
+
+
+func _mesh_instance_count(root: Node) -> int:
+	var count := 1 if root is MeshInstance3D else 0
+	for child in root.get_children():
+		count += _mesh_instance_count(child)
+	return count
+
+
+# Whether a mesh below root has a surface with at least one vertex.
+func _has_geometry(root: Node) -> bool:
+	if root is MeshInstance3D and (root as MeshInstance3D).mesh != null:
+		var mesh := (root as MeshInstance3D).mesh
+		for index in range(mesh.get_surface_count()):
+			if mesh is ArrayMesh:
+				if (mesh as ArrayMesh).surface_get_array_len(index) > 0:
+					return true
+			else:
+				var arrays := mesh.surface_get_arrays(index)
+				if arrays.size() > Mesh.ARRAY_VERTEX and arrays[Mesh.ARRAY_VERTEX] is PackedVector3Array \
+						and not (arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).is_empty():
+					return true
+	for child in root.get_children():
+		if _has_geometry(child):
+			return true
+	return false
 
 
 func _set_scene_owner(node: Node, owner: Node) -> void:

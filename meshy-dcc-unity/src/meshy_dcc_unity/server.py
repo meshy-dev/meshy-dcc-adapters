@@ -18,6 +18,7 @@ from meshy_dcc_core.readiness import AdapterReadinessBinder
 from meshy_dcc_core.server_base import DccServerBase
 
 from .__version__ import __version__
+from ._scene_import_capability import publish_scene_import
 from .bridge import (
     get_bridge,
     probe_host_dispatch,
@@ -83,6 +84,10 @@ class UnityMcpServer(DccServerBase):
         try:
             self._host_driver.start()
             handle = super().start(**kwargs)
+            # Declare scene import as soon as the instance is registered, not on first use.
+            self._gateway_capabilities = publish_scene_import(
+                handle, getattr(self, "_gateway_capabilities", None)
+            )
             self._start_readiness_monitor()
             from ._safe_stop import attach_safe_stop
 

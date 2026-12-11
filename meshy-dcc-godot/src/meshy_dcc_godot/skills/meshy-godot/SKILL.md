@@ -21,6 +21,11 @@ metadata:
 
 # Meshy Godot handoff
 
+`import_model` here is kept for one release and runs
+`godot_scene__import_model` with the same arguments. To import a model file
+in one call (copy, scan, wait, instance), call `godot_scene__import_model`
+with a scene import request instead of the steps below.
+
 Use `session` to confirm the editor PID, project, open scene and unsaved
 scenes and scripts. `dirty` is `null` when this Godot cannot report unsaved
 state; treat that as unsaved.
