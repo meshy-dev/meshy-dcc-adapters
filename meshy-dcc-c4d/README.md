@@ -224,7 +224,10 @@ path. What differs:
   the merge. A change is put back and reported, as with the plugin. Since
   setting the frame rate rescales the frame range in Cinema 4D, the frame
   range and current frame are written back after it, and the result is read
-  again to check.
+  again to check. Cinema 4D's tools act on the active document, so nothing
+  is written back unless that document still holds the new objects; when you
+  switch documents during the import, the change is left and reported as
+  `settings_not_restored`.
 - Whether the adapter runs Python in Cinema 4D follows Cinema 4D's own
   preference, Allow exec_python Command (Preferences > MCP > Security, on by
   default); the adapter has no switch of its own. When it is allowed, the

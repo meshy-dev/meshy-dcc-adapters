@@ -1363,9 +1363,17 @@ class MaxonMcpTransport(SceneTransport):
         return dict(settings) if isinstance(settings, Mapping) else None
 
     def _restore_settings(
-        self, before: Optional[Mapping[str, Any]], deadline: float, warnings: list
+        self,
+        before: Optional[Mapping[str, Any]],
+        objects: list[dict[str, Any]],
+        deadline: float,
+        warnings: list,
     ) -> list[dict[str, Any]]:
-        """Put back the frame rate, range and current frame the merge changed."""
+        """Put back the frame rate, range and current frame the merge changed.
+
+        Cinema 4D's tools act on the active document and name none, so the
+        settings are written only to a document that holds what the merge added.
+        """
         keys = [key for key in ("fps", "frame_range", "current_frame") if key in (before or {})]
         after = self._settings(deadline) if before is not None else None
         if before is None or after is None:
@@ -1380,6 +1388,17 @@ class MaxonMcpTransport(SceneTransport):
             return []
         changed = [key for key in keys if before.get(key) != after.get(key)]
         if not changed:
+            return []
+        if not self._holds(objects, deadline):
+            warnings.append(
+                _warning(
+                    "unsupported_feature",
+                    "The active document's %s differ from before the merge, but it may not be "
+                    "the document the file was merged into, so they were left as they are; "
+                    "check them in Cinema 4D" % ", ".join(changed),
+                    "settings_not_restored",
+                )
+            )
             return []
         restored = [
             {"setting": key, "importer_set": after.get(key), "kept": before[key]}
@@ -1423,6 +1442,20 @@ class MaxonMcpTransport(SceneTransport):
             )
         return [item for item in restored if item["setting"] not in differ]
 
+    def _holds(self, objects: list[dict[str, Any]], deadline: float) -> bool:
+        """Whether the active document has every object the merge added."""
+        if not objects:
+            return False
+        try:
+            listing = self._entities("object", deadline=_soon(deadline, CALL_TIMEOUT_SECS))
+        except TransportError as exc:
+            if exc.code in _FATAL:
+                raise
+            logger.warning("the merged objects could not be looked up: %s", exc)
+            return False
+        ids = {item["handle"].get("id") for item in listing}
+        return all(item["id"] in ids for item in objects)
+
     def _after_merge(
         self,
         path: str,
@@ -1433,7 +1466,7 @@ class MaxonMcpTransport(SceneTransport):
         deadline: float,
         warnings: list,
     ) -> dict[str, Any]:
-        restored = self._restore_settings(before, deadline, warnings)
+        restored = self._restore_settings(before, objects, deadline, warnings)
         if deadline - time.monotonic() < MIN_FOLLOW_UP_SECS:
             raise TransportError(
                 "no time was left to read back what it added", "timeout",

@@ -1585,6 +1585,30 @@ def test_putting_the_frame_rate_back_keeps_the_frame_range_and_frame(
     assert "settings_not_restored" not in {item.get("detail") for item in result["warnings"]}
 
 
+def test_a_document_activated_after_the_merge_keeps_its_timeline(stub, cinema, tmp_path):
+    model = tmp_path / "walker.fbx"
+    model.write_bytes(b"Kaydara FBX Binary")
+    cinema.on_merge = _adds(PointNode("Walker", 8), fps=30)
+    other = Doc("Shot 2", fps=60)
+    read = stub.tools["get_document_settings"]
+
+    def settings(args):
+        if any(name == "merge_scene_file" for name, _args in stub.calls):
+            # The user activates another open document before the read-back.
+            cinema.doc = cinema.c4d.documents.active = other
+        return read(args)
+
+    stub.tools["get_document_settings"] = settings
+
+    with pytest.raises(TransportError) as raised:
+        _transport(stub).import_file(str(model))
+
+    # Its timeline is left alone; what the merge left is then unknown, as the objects are gone.
+    assert other.fps == 60 and other.max_time == 90
+    assert not [name for name, _args in stub.calls if name == "set_document_settings"]
+    assert raised.value.outcome_unknown is True
+
+
 # ---------------------------------------------------------------------------
 # The MCP client: one deadline, streamed events, a consistent session
 # ---------------------------------------------------------------------------
