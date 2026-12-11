@@ -13,9 +13,10 @@ metadata:
 
 # TouchDesigner Scripting
 
-Use these 19 bounded tools to inspect, author, connect, validate, save, and
-capture a live TouchDesigner project. Every tool declares `affinity: main`;
-never access TouchDesigner operators from a background thread.
+Use these 20 bounded tools to inspect, author, connect, validate, save, and
+capture a live TouchDesigner project, and to import a model file into it.
+Every tool declares `affinity: main`; never access TouchDesigner operators
+from a background thread.
 
 ## Recommended workflow
 
@@ -33,6 +34,41 @@ never access TouchDesigner operators from a background thread.
 6. Export a representative TOP with `capture_top` and save the project with
    `save_project`; both return artifact hashes.
 7. Use `delete_operator` only for explicitly named non-root nodes.
+
+## Importing a model
+
+`import_model {"path": "/absolute/path/model.glb"}` creates TouchDesigner's
+glTF In COMP (FBX COMP for `.fbx`, USD COMP for `.usdz`/`.usd`/`.usda`/`.usdc`)
+under `parent_path` (default `/project1`), points its File parameter at the
+file, pulses Import and returns a `readback` of the geometry, materials and
+textures; `meshy_touchdesigner__inspect_model` reads it again later. A `name`
+already taken is refused with `operator_exists`. An FBX that names a texture
+on a network share or another host is refused with `external_reference`
+before TouchDesigner opens it, with either kind of request.
+
+It also takes a standard scene import request: `descriptor` (with `asset_id`
+and `variants[].local_path`), `material_mode`, `placement`,
+`target_collection`, `skip_existing` and `extra`, instead of `path`. Then the
+model and the files it needs are copied into `<project folder>/imports/<name>/`
+first, because the importer keeps reading its file: the buffers and images a
+glTF or GLB refers to, the images an FBX names (beside it or at the relative
+path it gives) and its `.fbm` folder, and the textures in
+`descriptor.extra.textures`. Only local image files are copied as textures;
+nothing on a network share or behind a link that leaves the model's folder is
+opened, and the `.fbm` folder is listed without following its links. A
+listed texture left out is reported as `missing_textures`, as are the `.fbm`
+links the FBX does not name and an FBX texture TouchDesigner still read from
+outside the copy. An unsaved
+project, or one whose folder is inside TouchDesigner's own installation, gets
+the copy in the adapter's own `imports` folder instead. The component goes in
+`/project1`, named after `descriptor.extra.display_name` or `asset_id` with a
+number added when the name is taken. The request takes `.glb`, `.gltf`,
+`.fbx` and `.usdz` variants; a loose `.usd`/`.usda`/`.usdc` layer is refused
+there (also behind a link with another name), since its sublayers and
+textures would not come with the copy. The result has `success`,
+`imported_nodes` (the component path) and `warnings`. An import that builds
+no points or primitives fails and leaves nothing behind. The cook rate,
+real-time mode and root timeline are kept.
 
 ## Safety
 

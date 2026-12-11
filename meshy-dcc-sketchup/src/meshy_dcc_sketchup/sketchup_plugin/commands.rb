@@ -330,7 +330,8 @@ module MeshyDcc
           'unplaced_definitions' => unplaced.map { |definition| definition.name.to_s },
           'pbr_material' => target&.name&.to_s,
           'pbr_bound' => bound.sort,
-          'readback' => inspect_entities(roots)
+          'readback' => inspect_entities(roots),
+          'model_ref' => model.object_id
         }.merge(Verification.verified('meshy.import_model', checks))
       end
 
@@ -653,7 +654,8 @@ module MeshyDcc
       end
 
       def rename_entity(params)
-        require_keys(params, %w[entity_id name], %w[entity_id name])
+        require_keys(params, %w[entity_id name model_ref], %w[entity_id name])
+        require_model(params)
         entity = entity(params['entity_id'])
         raise ArgumentError, 'entity does not support names' unless entity.respond_to?(:name=)
 
@@ -671,7 +673,8 @@ module MeshyDcc
       end
 
       def erase_entities(params)
-        require_keys(params, %w[entity_ids], %w[entity_ids])
+        require_keys(params, %w[entity_ids model_ref], %w[entity_ids])
+        require_model(params)
         entities = root_entities(params['entity_ids'])
         ids = entities.map { |item| persistent_id(item) }
         checks = []
@@ -1147,6 +1150,20 @@ module MeshyDcc
 
       def model
         Sketchup.active_model || raise('No active SketchUp model')
+      end
+
+      # A write that passes the model_ref meshy.import_model returned is refused
+      # while another model window is focused: persistent ids are per model, so
+      # one there could name an unrelated entity. The live model object names
+      # the window (Model#guid does not: a copied file shares it).
+      def require_model(params)
+        return unless params.key?('model_ref')
+        return if model.object_id == integer(params['model_ref'], 'model_ref')
+
+        raise HostRefusal.new(
+          'model_changed',
+          'Another SketchUp model window is focused now, not the one the import went into; nothing was changed.'
+        )
       end
 
       def with_operation(name)

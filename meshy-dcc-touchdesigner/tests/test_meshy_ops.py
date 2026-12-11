@@ -313,6 +313,184 @@ def test_fbx_and_usd_use_their_own_importers(fake_td, tmp_path, suffix, op_type)
     assert fake_td.op("/project1/model").par.imp.pulses == 1
 
 
+_BINARY_FBX = b"Kaydara FBX Binary  \x00\x1a\x00"
+
+
+def _fbx_string(value: bytes) -> bytes:
+    """A binary FBX string property: type code, length, bytes."""
+    return b"S" + len(value).to_bytes(4, "little") + value
+
+
+def _fbx_node(name: bytes, value: bytes) -> bytes:
+    """A binary FBX node name (after its length byte) and its one string property."""
+    return bytes([len(name)]) + name + _fbx_string(value)
+
+
+def _fbx_property(name: bytes, flag: bytes, value: bytes, kind: bytes = b"KString") -> bytes:
+    """A binary FBX P entry: name, type, flag, label, value (FBX 6 has no flag)."""
+    parts = (name, kind, flag, b"", value) if flag else (name, kind, b"", value)
+    return b"\x01P" + b"".join(_fbx_string(part) for part in parts)
+
+
+def _binary_fbx(path: Path, *names: bytes) -> Path:
+    """A stand-in binary FBX whose textures carry these RelativeFilename values."""
+    path.write_bytes(_BINARY_FBX + b"".join(_fbx_node(b"RelativeFilename", name) for name in names))
+    return path
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _BINARY_FBX + _fbx_node(b"RelativeFilename", b"\\\\server\\share\\base.png"),
+        _BINARY_FBX + _fbx_node(b"FileName", b"//server/share/base.png"),
+        _BINARY_FBX + _fbx_node(b"Filename", b"file://server/share/base.png"),
+        # A name that is not UTF-8 still reaches the host.
+        _BINARY_FBX + _fbx_node(b"RelativeFilename", b"\\\\server\\share\\\xe9t\xe9.png"),
+        # Whatever the extension, or none.
+        _BINARY_FBX + _fbx_node(b"FileName", b"\\\\server\\share\\base"),
+        # A video's Path property.
+        _BINARY_FBX + _fbx_property(b"Path", b"XRefUrl", b"\\\\server\\share\\base.png"),
+        b'; FBX 7.4.0 project file\nTexture: {\n\t\tFileName: "//server/share/base.png"\n}\n',
+        b'Video: {\n\t\tP: "Path", "KString", "XRefUrl", "", "\\\\server\\share\\base.png"\n}\n',
+        # Several nodes on one line, and a semicolon inside a string before the path.
+        b'Texture: "Texture::a;b", "" { FileName : "\\\\server\\share\\base.png" }\n',
+        # FBX 6 keeps a video's Path as a charptr property.
+        b'Video: {\n\t\tProperty: "Path", "charptr", "", "//server/share/base.png"\n}\n',
+        _BINARY_FBX + _fbx_property(b"Path", b"", b"\\\\server\\share\\base.png", kind=b"charptr"),
+        # However many local names come first.
+        _BINARY_FBX
+        + b"".join(_fbx_node(b"RelativeFilename", f"texture_{number}.png".encode()) for number in range(1500))
+        + _fbx_node(b"RelativeFilename", b"//server/share/base.png"),
+    ],
+    ids=[
+        "unc",
+        "forward-slash-unc",
+        "file-url",
+        "not-utf-8",
+        "no-image-extension",
+        "video-path",
+        "ascii-file-name",
+        "ascii-video-path",
+        "ascii-one-line",
+        "fbx6-ascii-path",
+        "fbx6-binary-path",
+        "after-many-names",
+    ],
+)
+def test_an_fbx_naming_a_texture_on_a_network_share_is_refused(fake_td, tmp_path, body):
+    from meshy_dcc_touchdesigner.meshy_ops import MeshyModelError, import_meshy_model
+
+    model = tmp_path / "model.fbx"
+    model.write_bytes(body)
+
+    with pytest.raises(MeshyModelError) as raised:
+        import_meshy_model(str(model))
+
+    assert raised.value.code == "external_reference"
+    assert fake_td.op("/project1/model") is None
+
+
+@pytest.mark.parametrize("chunk", [7, 16, 64])
+def test_a_remote_fbx_path_cut_by_a_read_boundary_is_still_found(fake_td, tmp_path, monkeypatch, chunk):
+    from meshy_dcc_touchdesigner import meshy_ops
+    from meshy_dcc_touchdesigner.meshy_ops import MeshyModelError, _check_fbx
+
+    monkeypatch.setattr(meshy_ops, "_FBX_CHUNK", chunk)
+    for index, path in enumerate(
+        (
+            _fbx_node(b"RelativeFilename", b"//server/share/base.png"),
+            _fbx_property(b"Path", b"XRefUrl", b"//server/share/base.png"),
+            b'\n\t\tFileName: "//server/share/base.png"\n',
+        )
+    ):
+        model = tmp_path / f"model_{index}.fbx"
+        model.write_bytes(_BINARY_FBX + b"x" * 5 + path + b"y" * 5)
+
+        with pytest.raises(MeshyModelError) as raised:
+            _check_fbx(model)
+
+        assert raised.value.code == "external_reference"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        b"\t\tFileName:" + b" " * 9000 + b'"//server/share/base.png"',
+        b'\t\tP: "Path",' + b" " * 9000 + b'"KString", "XRefUrl", "", "//server/share/base.png"',
+    ],
+    ids=["after-the-key", "before-the-key"],
+)
+def test_an_ascii_fbx_line_too_long_to_check_is_refused(fake_td, tmp_path, line):
+    from meshy_dcc_touchdesigner.meshy_ops import MeshyModelError, _check_fbx
+
+    model = tmp_path / "model.fbx"
+    model.write_bytes(b"; FBX 7.4.0 project file\nTexture: {\n" + line + b"\n}\n")
+
+    with pytest.raises(MeshyModelError) as raised:
+        _check_fbx(model)
+
+    assert raised.value.code == "model_unreadable"
+
+
+def test_the_fbx_is_read_in_pieces_not_memory_mapped(fake_td, tmp_path, monkeypatch):
+    # An exporter that cuts the source file short while a mapping of it is read crashes the process
+    # (SIGBUS) instead of raising; a plain read just comes back short.
+    import mmap
+
+    from meshy_dcc_touchdesigner.meshy_ops import _check_fbx
+
+    def mapped(*_args, **_kwargs):
+        raise AssertionError("the FBX was memory mapped")
+
+    monkeypatch.setattr(mmap, "mmap", mapped)
+
+    _check_fbx(_binary_fbx(tmp_path / "model.fbx", b"albedo.png"))
+
+
+def _png_with_source(url: bytes) -> bytes:
+    """A PNG whose own text metadata names a URL."""
+    text = b"Source\x00" + url
+    return b"\x89PNG\r\n\x1a\n" + len(text).to_bytes(4, "big") + b"tEXt" + text + b"\x00\x00\x00\x00"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'; FBX 7.4.0 project file\n; Reference art: "https://example.invalid/albedo.png"\n'
+        b'Texture: {\n\t\tFileName: "albedo.png"\n\t\tRelativeFilename: "albedo.png"\n}\n',
+        _BINARY_FBX
+        + b"\x07ContentR"
+        + len(_png_with_source(b"https://example.invalid/albedo.png")).to_bytes(4, "little")
+        + _png_with_source(b"https://example.invalid/albedo.png")
+        + _fbx_node(b"RelativeFilename", b"albedo.png"),
+        # Where the scene file itself was saved, which TouchDesigner does not open.
+        _BINARY_FBX + _fbx_property(b"DocumentUrl", b"Url", b"\\\\server\\share\\chair.fbx"),
+        _BINARY_FBX
+        + b"\x01P"
+        + b"".join(_fbx_string(part) for part in (b"Original|FileName", b"KString", b"", b"", b"//server/chair.fbx")),
+        b'SceneInfo: {\n\t\tP: "Original|FileName", "KString", "", "", "//server/share/chair.fbx"\n}\n',
+    ],
+    ids=["ascii-comment", "embedded-image-metadata", "document-url", "original-file-name", "ascii-original-file-name"],
+)
+def test_an_fbx_with_a_url_outside_its_texture_paths_is_accepted(fake_td, tmp_path, body):
+    from meshy_dcc_touchdesigner.meshy_ops import import_meshy_model
+
+    model = tmp_path / "model.fbx"
+    model.write_bytes(body)
+
+    assert import_meshy_model(str(model))["format"] == "fbx"
+
+
+def test_an_fbx_naming_local_textures_is_accepted(fake_td, tmp_path):
+    from meshy_dcc_touchdesigner.meshy_ops import import_meshy_model
+
+    model = _binary_fbx(
+        tmp_path / "model.fbx", b"texture_0.png", b"C:\\render\\texture_1.png", b"/var/tmp/texture_2.png", b"maps/a.png"
+    )
+
+    assert import_meshy_model(str(model))["format"] == "fbx"
+
+
 def test_a_gltf_with_textures_beside_it_is_accepted(fake_td, tmp_path):
     from meshy_dcc_touchdesigner.meshy_ops import import_meshy_model
 
@@ -690,3 +868,22 @@ def test_a_local_link_to_a_network_share_is_refused_without_opening_it(fake_td, 
         with pytest.raises(MeshyModelError) as raised:
             import_meshy_model(str(value))
         assert raised.value.code == "network_path"
+
+
+def test_a_gltf_image_behind_a_link_to_a_network_share_is_refused_without_opening_it(fake_td, tmp_path, monkeypatch):
+    from meshy_dcc_touchdesigner import meshy_ops
+    from meshy_dcc_touchdesigner.meshy_ops import MeshyModelError, import_meshy_model
+
+    (tmp_path / "remote").symlink_to("//server/share")
+    model = _glb(tmp_path / "model.glb", {"asset": {"version": "2.0"}, "images": [{"uri": "remote/base.png"}]})
+    real_realpath = meshy_ops.os.path.realpath
+
+    def realpath(path):
+        if "remote" in str(path):
+            raise AssertionError("the link to the network share was followed")
+        return real_realpath(path)
+
+    monkeypatch.setattr(meshy_ops.os.path, "realpath", realpath)
+    with pytest.raises(MeshyModelError) as raised:
+        import_meshy_model(str(model))
+    assert raised.value.code == "external_reference"

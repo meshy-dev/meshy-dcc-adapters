@@ -1,6 +1,6 @@
 tools:
   - name: import_model
-    description: Build a Meshy GLB from an absolute path into the open place as a Model of MeshParts with a PBR SurfaceAppearance, as one undo step, and read it back. Session-only unless publish is true, which uploads the meshes and images to the user's Roblox inventory - only with the user's consent. Never repeat on an unknown outcome.
+    description: Build a Meshy GLB from an absolute path into the open place as a Model of MeshParts with a PBR SurfaceAppearance, as one undo step, and read it back. Session-only unless publish is true, which uploads the meshes and images to the user's Roblox inventory - only with the user's consent. Never repeat on an unknown outcome. Kept for one release; it runs roblox_scene__import_model, so use that tool instead.
     input_schema:
       type: object
       required: [path]

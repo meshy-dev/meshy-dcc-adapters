@@ -129,3 +129,31 @@ tools:
     affinity: main
     timeout_hint_secs: 120
     source_file: scripts/dispatch.py
+  - name: import_model
+    description: Build a GLB from an absolute path into the open place as a Model of MeshParts with a PBR SurfaceAppearance, as one undo step, and read it back. Takes path (with name, parent, position, scale, flip_v, max_texture_size, publish), or a standard scene import request (descriptor, material_mode, placement, target_collection, skip_existing, extra) that builds under Workspace with a numbered name when the name is taken, never uploads, and returns imported_nodes and warnings. Session-only unless publish is true, which uploads the meshes and images to the user's Roblox inventory - only with the user's consent. Never repeat on an unknown outcome.
+    input_schema:
+      type: object
+      properties:
+        path: {type: string, minLength: 5, maxLength: 1000, pattern: "\\.[gG][lL][bB]$", description: "Absolute path to a .glb file. Use instead of descriptor."}
+        name: {type: string, minLength: 1, maxLength: 100, description: "Model name, free among the parent's children; default the file name."}
+        parent: {type: string, maxLength: 500, description: "Parent instance path; default Workspace. Use with path only."}
+        position: {type: array, items: {type: number}, minItems: 3, maxItems: 3, description: "Where the GLB origin goes, in studs."}
+        scale: {type: number, exclusiveMinimum: 0, maximum: 10000, description: "Studs per glTF metre; default 3.5714285714285716."}
+        flip_v: {type: boolean, description: "Flip texture V if the texture shows upside down; default false."}
+        max_texture_size: {type: integer, minimum: 16, maximum: 1024, description: "Largest texture side in pixels; default 1024."}
+        publish: {type: boolean, description: "Upload meshes and images to the user's Roblox inventory so the model saves with the place; default false."}
+        descriptor: {type: object, additionalProperties: true, description: "AssetDescriptor with asset_id and variants[].local_path to a .glb. Use instead of path."}
+        material_mode: {type: string, enum: [as_authored, default_gray, skip]}
+        placement: {type: object, additionalProperties: true, description: "translate is the model origin in studs."}
+        target_collection: {type: string}
+        skip_existing: {type: boolean}
+        extra: {type: object, additionalProperties: true}
+      additionalProperties: false
+    output_schema: {type: object}
+    read_only: false
+    destructive: false
+    idempotent: false
+    execution: sync
+    affinity: main
+    timeout_hint_secs: 300
+    source_file: scripts/import_model.py

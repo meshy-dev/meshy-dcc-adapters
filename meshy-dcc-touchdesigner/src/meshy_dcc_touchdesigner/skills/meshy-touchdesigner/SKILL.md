@@ -21,6 +21,10 @@ metadata:
 
 # Meshy models in TouchDesigner
 
+`import_model` here is kept for one release and runs
+`touchdesigner_scripting__import_model` with the same arguments; call that
+tool instead. `inspect_model` stays.
+
 1. Download the model from Meshy as **GLB**. It embeds the mesh, its UVs and a
    PBR material with every texture. FBX and USDZ work too; a GLB keeps the
    material wiring most reliably.
@@ -53,7 +57,8 @@ metadata:
   and scripts are refused. Nothing in the model is run.
 - A glTF/GLB whose buffers or images point outside the model's folder
   (absolute paths, `..`, URLs, links that lead elsewhere) is refused with
-  `external_reference`; a USDZ with entries outside the package likewise.
+  `external_reference`; a USDZ with entries outside the package likewise, and
+  an FBX that names a texture on a network share or another host. Otherwise
   FBX and loose USD files are passed to TouchDesigner as they are; prefer GLB
   or USDZ from Meshy.
 - A refused or failed import leaves the project as it was.

@@ -25,6 +25,7 @@ def test_tools_yaml_exposes_typed_authoring_and_artifact_chain():
         "get_op_parameters",
         "get_project_info",
         "get_timeline_state",
+        "import_model",
         "inspect_connections",
         "inspect_operator",
         "list_operators",
@@ -43,7 +44,7 @@ def test_tools_yaml_exposes_typed_authoring_and_artifact_chain():
     assert by_name["capture_top"]["input_schema"]["required"] == ["path", "output_path"]
     assert by_name["save_project"]["input_schema"]["required"] == ["path"]
     assert "execute_python" not in by_name
-    assert len(tools) == 19
+    assert len(tools) == 20
 
     frontmatter = yaml.safe_load((SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8").split("---", 2)[1])
     assert frontmatter["metadata"]["meshy-dcc"]["version"] == version("meshy-dcc-touchdesigner")

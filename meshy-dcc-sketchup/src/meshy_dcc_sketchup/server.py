@@ -21,6 +21,7 @@ from . import bridge
 from . import install as install_lifecycle
 from .__version__ import __version__
 from ._safe_stop import attach_safe_stop
+from ._scene_import_capability import publish_scene_import
 from .dispatcher import SketchupBridgeDispatcher
 from .doctor import doctor_report
 
@@ -70,6 +71,10 @@ class SketchupMcpServer(DccServerBase):
         self._host_driver.start()
         try:
             handle = super().start(**kwargs)
+            # Declare scene import as soon as the instance is registered, not on first use.
+            self._gateway_capabilities = publish_scene_import(
+                handle, getattr(self, "_gateway_capabilities", None)
+            )
             self._start_readiness_monitor()
         except Exception:
             try:
