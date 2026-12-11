@@ -38,8 +38,22 @@ class Cinema4dMcpServer(DccServerBase):
             server_name="meshy-dcc-c4d",
             server_version=__version__,
             adapter_version=__version__,
+            # Its own process is the whole lifetime; no Cinema 4D window is bound to it.
+            instance_type="standalone",
         )
         super().__init__(options=options)
+
+    def start(self, **kwargs):
+        handle = super().start(**kwargs)
+        from .capability import publish_scene_import
+
+        # This service edits .c4d files on disk, never the scene open in
+        # Cinema 4D, so it tells the gateway it does not import into a scene.
+        # The other capability keys are written back with it.
+        self._gateway_capabilities = publish_scene_import(
+            handle, getattr(self, "_gateway_capabilities", None), supported=False
+        )
+        return handle
 
     def _version_string(self):
         """The Cinema 4D release of the configured c4dpy, read from its file metadata."""
@@ -94,8 +108,29 @@ def _build_parser() -> argparse.ArgumentParser:
                 type=Path,
                 help="Set up (or remove) a folder for meshy-dcc start-instance instead.",
             )
+            command.add_argument(
+                "--gui",
+                action="store_true",
+                help="Install (or remove) the plugin that imports into the open Cinema 4D scene.",
+            )
+            command.add_argument(
+                "--plugins-dir",
+                type=Path,
+                help="With --gui: the Cinema 4D plugins folder to use instead of discovering it.",
+            )
+            command.add_argument(
+                "--dcc-path",
+                type=Path,
+                help="With --gui: Cinema 4D's executable; only its preferences are used.",
+            )
     serve = subparsers.add_parser("serve", help="Run the adapter service.")
     serve.add_argument("--project", type=Path, help="Folder the service may read and write.")
+    serve.add_argument(
+        "--mode",
+        choices=("headless", "gui-bridge"),
+        default="headless",
+        help="gui-bridge: the sidecar the Cinema 4D plugin starts (not run by hand).",
+    )
     plan = subparsers.add_parser("plan", help="Plan an install, upgrade, or uninstall.")
     plan.add_argument("--target", choices=("install", "upgrade", "uninstall"), required=True)
     plan.add_argument("--json", action="store_true", dest="json_output")
@@ -184,6 +219,37 @@ def _run_project(args: argparse.Namespace) -> int:
     return 0 if result["status"] != "failed" else 10
 
 
+def _run_gui_plugin(args: argparse.Namespace) -> int:
+    from .gui.plugin_install import PluginInstallError, install_gui, uninstall_gui
+
+    try:
+        if args.command == "install":
+            result = install_gui(
+                execute=args.execute,
+                dcc_path=args.dcc_path,
+                plugins_dir=args.plugins_dir,
+                python=args.python_executable,
+                state_dir=args.state_root,
+            )
+        else:
+            result = uninstall_gui(
+                execute=args.execute,
+                dcc_path=args.dcc_path,
+                plugins_dir=args.plugins_dir,
+                state_dir=args.state_root,
+            )
+    except (OSError, PluginInstallError) as exc:
+        result = {
+            "status": "failed",
+            "operation": args.command,
+            "mode": "gui",
+            "reason": getattr(exc, "code", "io_error"),
+            "detail": str(exc),
+        }
+    print(json.dumps(result, sort_keys=True))
+    return 0 if result["status"] != "failed" else 10
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Run the no-argument service or the official Install SOP lifecycle."""
     arguments = list(sys.argv[1:] if argv is None else argv)
@@ -201,8 +267,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         _print_doctor_result(outcome.result, json_output=True)
         return outcome.exit_code
     if args.command == "serve":
+        if args.mode == "gui-bridge":
+            if args.project is not None:
+                _print_doctor_result(
+                    failure_outcome("arguments", "arguments", INSTALL_EXIT_PREFLIGHT).result,
+                    json_output=True,
+                )
+                return INSTALL_EXIT_PREFLIGHT
+            from .gui.server import run_gui_bridge
+
+            return run_gui_bridge()
         _run_server(args.project)
         return 0
+    gui_only = getattr(args, "plugins_dir", None) is not None or getattr(args, "dcc_path", None)
+    if gui_only and not getattr(args, "gui", False):
+        # --plugins-dir and --dcc-path belong to --gui; never fall back to the c4dpy lifecycle.
+        outcome = failure_outcome("arguments", "arguments", INSTALL_EXIT_PREFLIGHT)
+        _print_doctor_result(outcome.result, json_output=True)
+        return outcome.exit_code
+    if getattr(args, "gui", False):
+        if getattr(args, "project", None) is not None:
+            outcome = failure_outcome("arguments", "arguments", INSTALL_EXIT_PREFLIGHT)
+            _print_doctor_result(outcome.result, json_output=True)
+            return outcome.exit_code
+        return _run_gui_plugin(args)
     if getattr(args, "project", None) is not None:
         return _run_project(args)
     operation = "verify" if args.command == "doctor" else args.command

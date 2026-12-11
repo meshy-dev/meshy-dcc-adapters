@@ -113,11 +113,17 @@ def test_build_below_the_matrix_is_rejected() -> None:
     assert "older than" in compat.unsupported_reason(verdict)
 
 
-def test_build_above_the_matrix_is_rejected_not_assumed() -> None:
-    verdict = compat.classify_host(2027000, "3.11.4")
+def test_build_above_the_matrix_runs_unverified_not_supported() -> None:
+    verdict = compat.classify_host(2028000, "3.11.4")
 
     assert verdict["status"] == compat.TOO_NEW
-    assert "refuses to run unverified" in compat.unsupported_reason(verdict)
+    assert compat.host_allowed(verdict) is True
+    assert "runs on it unverified" in compat.unsupported_reason(verdict)
+
+
+@pytest.mark.parametrize("build", [20000, 2022500, None])
+def test_builds_below_between_or_unknown_are_not_allowed(build) -> None:
+    assert compat.host_allowed(compat.classify_host(build, "3.11.4")) is False
 
 
 @pytest.mark.parametrize("build", [0, None, "", "not-a-build", True])
@@ -214,7 +220,13 @@ def test_verdict_is_json_serialisable() -> None:
 
 @pytest.mark.parametrize(
     ("build", "range_id"),
-    [(2023000, "2023"), (2024400, "2024"), (2025200, "2025"), (2026100, "2026")],
+    [
+        (2023000, "2023"),
+        (2024400, "2024"),
+        (2025200, "2025"),
+        (2026100, "2026"),
+        (2027100, "2027"),
+    ],
 )
 def test_year_releases_use_year_based_builds(build, range_id) -> None:
     """Cinema 4D 2023+ reports year * 1000 + minor * 100 + patch, not R26-R29."""

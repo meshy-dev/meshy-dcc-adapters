@@ -22,7 +22,7 @@ from ._process import (
     start_owned_process,
     validate_timeout,
 )
-from .compat import classify_host
+from .compat import SUPPORTED, TOO_NEW, classify_host, host_allowed, unsupported_reason
 
 _DOCUMENT_SUFFIX = ".c4d"
 _IMPORT_SUFFIXES = {
@@ -55,6 +55,40 @@ class BridgeError(RuntimeError):
 
 class BridgeTimeoutError(BridgeError):
     """c4dpy exceeded the configured deadline."""
+
+
+class HostVersionError(BridgeError):
+    """The Cinema 4D build is outside what the compatibility matrix lets run."""
+
+
+# A failed or timed-out operation's process tree gets this long to stop before
+# its cleanup is reported as unverified. A successful operation gets no grace:
+# its cleanup must finish inside its own deadline.
+CLEANUP_GRACE_SECS = 15.0
+
+
+class _DefaultTimeout(float):
+    """A timeout the caller did not give. A lower configured maximum shortens it
+    instead of refusing it; a timeout the caller gives is still held to the maximum."""
+
+
+DEFAULT_STATUS_TIMEOUT_SECS = _DefaultTimeout(300.0)
+DEFAULT_TIMEOUT_SECS = _DefaultTimeout(600.0)
+DEFAULT_RENDER_TIMEOUT_SECS = _DefaultTimeout(1_200.0)
+# c4dpy builds (by file hash) this process already refused, with the reason: later
+# calls refuse at once instead of starting Cinema 4D again.
+_REFUSED_HOSTS: dict[str, str] = {}
+
+
+def timeout_message(method: str, timeout: float, *, cleanup_verified: bool = True) -> str:
+    message = (
+        "Timed out: c4dpy exceeded the configured timeout (timeout_secs=%g) before finishing "
+        "%s. Cinema 4D can take a minute or more to start; retry with a larger timeout_secs."
+        % (timeout, method)
+    )
+    if not cleanup_verified:
+        message += " The timed-out c4dpy process tree could not be confirmed stopped."
+    return message
 
 
 class WriteVerificationError(BridgeError):
@@ -257,6 +291,8 @@ class Cinema4dBridge:
         return None
 
     def _timeout(self, value: float) -> float:
+        if isinstance(value, _DefaultTimeout):
+            return min(float(value), self.max_timeout_secs)
         try:
             return validate_timeout(value, maximum=self.max_timeout_secs)
         except ValueError as exc:
@@ -296,7 +332,7 @@ class Cinema4dBridge:
         return value
 
     def _invoke(
-        self, method: str, params: Mapping[str, Any], timeout_secs: float = 120
+        self, method: str, params: Mapping[str, Any], timeout_secs: float = DEFAULT_TIMEOUT_SECS
     ) -> dict[str, Any]:
         started = time.monotonic()
         timeout = self._timeout(timeout_secs)
@@ -305,6 +341,9 @@ class Cinema4dBridge:
             raise BridgeError("c4dpy was not found; set MESHY_DCC_C4D_C4DPY")
         if not self.driver_path.is_file():
             raise BridgeError("Packaged Cinema 4D driver is missing")
+        refused = _REFUSED_HOSTS.get(self.executable_sha256 or "")
+        if refused and method != "system.status":
+            raise HostVersionError(refused)
         _require_deadline(deadline)
         temp_dir: Optional[Path] = None
         owned = None
@@ -424,13 +463,22 @@ class Cinema4dBridge:
             if reported_build is not None:
                 result["cinema4d_version"] = reported_build
             _require_deadline(deadline)
+            self._check_host(method, result)
             completed_result = result
+        except BridgeTimeoutError as exc:
+            primary = BridgeTimeoutError(timeout_message(method, timeout))
+            primary.__cause__ = exc
         except BaseException as exc:
             primary = exc
         finally:
+            cleanup_deadline = (
+                deadline
+                if primary is None
+                else max(deadline, time.monotonic() + CLEANUP_GRACE_SECS)
+            )
             if owned is not None:
                 try:
-                    owned.close(deadline=deadline)
+                    owned.close(deadline=cleanup_deadline)
                 except ProcessCleanupError:
                     cleanup_error = True
             while temp_dir is not None and temp_dir.exists():
@@ -439,20 +487,47 @@ class Cinema4dBridge:
                 except FileNotFoundError:
                     break
                 except OSError:
-                    if time.monotonic() >= deadline:
+                    if time.monotonic() >= cleanup_deadline:
                         cleanup_error = True
                         break
                     time.sleep(0.02)
                 else:
                     break
+        timed_out = isinstance(primary, BridgeTimeoutError) or (
+            primary is None and time.monotonic() >= deadline
+        )
         if cleanup_error:
+            if timed_out:
+                raise BridgeTimeoutError(
+                    timeout_message(method, timeout, cleanup_verified=False)
+                ) from primary
             raise BridgeError("Cinema 4D process-tree cleanup could not be verified") from primary
         if primary is not None:
             raise primary
-        _require_deadline(deadline)
+        if timed_out:
+            raise BridgeTimeoutError(timeout_message(method, timeout))
         if completed_result is not None:
             return completed_result
         raise BridgeError("Cinema 4D operation did not produce a result")
+
+    def _check_host(self, method: str, result: dict[str, Any]) -> None:
+        """Refuse a result from a build the compatibility matrix rules out.
+
+        A build newer than the matrix runs, with ``host_warning`` on the
+        result. ``system.status`` reports the verdict instead of refusing, so
+        ``get_status`` can say why other tools refuse.
+        """
+        verdict = classify_host(result.get("cinema4d_version"), result.get("python_version"))
+        if verdict["status"] == SUPPORTED:
+            return
+        if verdict["status"] == TOO_NEW:
+            result["host_warning"] = unsupported_reason(verdict)
+            return
+        reason = unsupported_reason(verdict)
+        if self.executable_sha256:
+            _REFUSED_HOSTS[self.executable_sha256] = reason
+        if method != "system.status":
+            raise HostVersionError(reason)
 
     def _acknowledge_runtime(
         self,
@@ -848,7 +923,7 @@ class Cinema4dBridge:
             if staged.exists():
                 staged.unlink()
 
-    def status(self, timeout_secs: float = 60) -> dict[str, Any]:
+    def status(self, timeout_secs: float = DEFAULT_STATUS_TIMEOUT_SECS) -> dict[str, Any]:
         if not self.executable:
             return {
                 "ready": False,
@@ -858,9 +933,12 @@ class Cinema4dBridge:
                 "allowed_roots": [str(root) for root in self.allowed_roots],
             }
         result = self._invoke("system.status", {}, timeout_secs)
+        verdict = classify_host(result.get("cinema4d_version"), result.get("python_version"))
         result.update(
             {
-                "ready": True,
+                "ready": host_allowed(verdict),
+                "host_matrix": verdict,
+                "reason": None if host_allowed(verdict) else unsupported_reason(verdict),
                 "executable": self.executable,
                 "instance_type": "standalone",
                 "allowed_roots": [str(root) for root in self.allowed_roots],
@@ -900,7 +978,7 @@ class Cinema4dBridge:
         }
 
     def create_document(
-        self, path: str, overwrite: bool = False, timeout_secs: float = 120
+        self, path: str, overwrite: bool = False, timeout_secs: float = DEFAULT_TIMEOUT_SECS
     ) -> dict[str, Any]:
         output = self._output_path(path, {_DOCUMENT_SUFFIX})
         result = self._produce_output("document.create", output, {}, overwrite, timeout_secs)
@@ -932,7 +1010,9 @@ class Cinema4dBridge:
         result["read_back"] = write_contract.READ_BACK_COMPARED
         return result
 
-    def inspect_document(self, path: str, timeout_secs: float = 120) -> dict[str, Any]:
+    def inspect_document(
+        self, path: str, timeout_secs: float = DEFAULT_TIMEOUT_SECS
+    ) -> dict[str, Any]:
         document = self._document_path(path)
         result = self._invoke("document.inspect", {"document_path": str(document)}, timeout_secs)
         result.update(
@@ -944,7 +1024,9 @@ class Cinema4dBridge:
         )
         return result
 
-    def validate_document(self, path: str, timeout_secs: float = 120) -> dict[str, Any]:
+    def validate_document(
+        self, path: str, timeout_secs: float = DEFAULT_TIMEOUT_SECS
+    ) -> dict[str, Any]:
         document = self._document_path(path)
         return self._invoke("document.validate", {"document_path": str(document)}, timeout_secs)
 
@@ -953,7 +1035,7 @@ class Cinema4dBridge:
         source_path: str,
         output_path: str,
         overwrite: bool = False,
-        timeout_secs: float = 120,
+        timeout_secs: float = DEFAULT_TIMEOUT_SECS,
     ) -> dict[str, Any]:
         source = self._document_path(source_path)
         output = self._output_path(output_path, {_DOCUMENT_SUFFIX})
@@ -975,7 +1057,7 @@ class Cinema4dBridge:
         translation: Sequence[float] = (0, 0, 0),
         rotation_hpb_degrees: Sequence[float] = (0, 0, 0),
         scale: Sequence[float] = (1, 1, 1),
-        timeout_secs: float = 120,
+        timeout_secs: float = DEFAULT_TIMEOUT_SECS,
     ) -> dict[str, Any]:
         primitive_key = primitive.lower()
         allowed = _PRIMITIVE_DIMENSIONS.get(primitive_key)
@@ -1005,7 +1087,7 @@ class Cinema4dBridge:
         translation: Sequence[float],
         rotation_hpb_degrees: Sequence[float] = (0, 0, 0),
         scale: Sequence[float] = (1, 1, 1),
-        timeout_secs: float = 120,
+        timeout_secs: float = DEFAULT_TIMEOUT_SECS,
     ) -> dict[str, Any]:
         return self._mutate_document(
             "model.transform_object",
@@ -1024,7 +1106,7 @@ class Cinema4dBridge:
         document_path: str,
         object_name: str,
         cascade: bool = False,
-        timeout_secs: float = 120,
+        timeout_secs: float = DEFAULT_TIMEOUT_SECS,
     ) -> dict[str, Any]:
         return self._mutate_document(
             "model.remove_object",
@@ -1037,7 +1119,7 @@ class Cinema4dBridge:
         self,
         document_path: str,
         input_path: str,
-        timeout_secs: float = 600,
+        timeout_secs: float = DEFAULT_TIMEOUT_SECS,
     ) -> dict[str, Any]:
         source = self._input_path(input_path, _IMPORT_SUFFIXES)
         return self._mutate_document(
@@ -1052,7 +1134,7 @@ class Cinema4dBridge:
         document_path: str,
         output_path: str,
         overwrite: bool = False,
-        timeout_secs: float = 600,
+        timeout_secs: float = DEFAULT_TIMEOUT_SECS,
     ) -> dict[str, Any]:
         document = self._document_path(document_path)
         output = self._output_path(output_path, _EXPORT_SUFFIXES)
@@ -1072,7 +1154,7 @@ class Cinema4dBridge:
         width: int = 640,
         height: int = 480,
         overwrite: bool = False,
-        timeout_secs: float = 1_200,
+        timeout_secs: float = DEFAULT_RENDER_TIMEOUT_SECS,
     ) -> dict[str, Any]:
         document = self._document_path(document_path)
         output = self._output_path(output_path, _RENDER_SUFFIXES)

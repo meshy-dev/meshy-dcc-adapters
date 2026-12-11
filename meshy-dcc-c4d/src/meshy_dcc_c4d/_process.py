@@ -45,35 +45,84 @@ def validate_timeout(value: object, *, maximum: float) -> float:
     return timeout
 
 
-def isolated_environment(base: Optional[Mapping[str, str]] = None) -> dict[str, str]:
-    """Keep only non-secret process basics and disable Python path injection."""
-    source = dict(os.environ if base is None else base)
-    keep = {
+# Windows basics c4dpy reads at start-up: without the profile and machine
+# variables it rebuilds state on every launch and runs noticeably slower.
+_KEEP = frozenset(
+    {
+        "ALLUSERSPROFILE",
+        "APPDATA",
+        "COMMONPROGRAMFILES",
+        "COMMONPROGRAMFILES(X86)",
+        "COMMONPROGRAMW6432",
+        "COMPUTERNAME",
         "COMSPEC",
         "HOME",
+        "HOMEDRIVE",
+        "HOMEPATH",
         "LANG",
         "LC_ALL",
         "LOCALAPPDATA",
+        "LOGNAME",
+        "NUMBER_OF_PROCESSORS",
+        "OS",
         "PATH",
         "PATHEXT",
+        "PROCESSOR_ARCHITECTURE",
+        "PROCESSOR_IDENTIFIER",
+        "PROCESSOR_LEVEL",
+        "PROCESSOR_REVISION",
         "PROGRAMDATA",
         "PROGRAMFILES",
         "PROGRAMFILES(X86)",
+        "PROGRAMW6432",
+        "PUBLIC",
         "SYSTEMDRIVE",
         "SYSTEMROOT",
         "TEMP",
         "TMP",
         "TMPDIR",
+        "USER",
+        "USERDOMAIN",
+        "USERNAME",
         "USERPROFILE",
         "WINDIR",
     }
+)
+# Maxon's own start-up variables (g_prefsPath, g_tempPath, g_additionalModulePath,
+# ...) all start with "g_"; these adapter variables set the two that decide
+# where c4dpy writes, for callers that cannot set Maxon's names directly.
+PREFS_PATH_ENV = "MESHY_DCC_C4D_PREFS_PATH"
+TEMP_PATH_ENV = "MESHY_DCC_C4D_TEMP_PATH"
+_MAXON_ALIASES = ((PREFS_PATH_ENV, "g_prefsPath"), (TEMP_PATH_ENV, "g_tempPath"))
+# The Meshy DCC plugin, when Cinema 4D also loads it inside c4dpy, stays idle.
+PLUGIN_SWITCH_ENV = "MESHY_DCC_C4D_PLUGIN"
+
+
+def _set_variable(environment: dict[str, str], name: str, value: str) -> None:
+    """Set *name*, dropping spellings that differ only in case (Windows merges them)."""
+    for key in [key for key in environment if key.upper() == name.upper()]:
+        del environment[key]
+    environment[name] = value
+
+
+def isolated_environment(base: Optional[Mapping[str, str]] = None) -> dict[str, str]:
+    """Keep process basics and Maxon's ``g_*`` variables; drop credentials and Python paths."""
+    source = dict(os.environ if base is None else base)
     result = {}
     for key, value in source.items():
         upper = key.upper()
         if upper.startswith("PYTHON") or any(token in upper for token in _SECRET_KEYS):
             continue
-        if upper in keep or upper.startswith("LC_"):
+        if upper in _KEEP or upper.startswith("LC_") or upper.startswith("G_"):
             result[key] = value
+    for adapter_name, maxon_name in _MAXON_ALIASES:
+        value = next(
+            (item for key, item in source.items() if key.upper() == adapter_name and item),
+            "",
+        ).strip()
+        if value:
+            _set_variable(result, maxon_name, value)
+    _set_variable(result, PLUGIN_SWITCH_ENV, "off")
     result["PYTHONNOUSERSITE"] = "1"
     result["PYTHONSAFEPATH"] = "1"
     result["PYTHONDONTWRITEBYTECODE"] = "1"

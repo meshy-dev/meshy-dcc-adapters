@@ -25,7 +25,7 @@ tools:
         translation: {type: array, minItems: 3, maxItems: 3, items: {type: number}, default: [0, 0, 0]}
         rotation_hpb_degrees: {type: array, minItems: 3, maxItems: 3, items: {type: number}, default: [0, 0, 0]}
         scale: {type: array, minItems: 3, maxItems: 3, items: {type: number, exclusiveMinimum: 0}, default: [1, 1, 1]}
-        timeout_secs: {type: number, minimum: 1, maximum: 1800, default: 120}
+        timeout_secs: {type: number, minimum: 1, maximum: 1800, default: 600}
       additionalProperties: false
     output_schema: {type: object}
     execution: async
@@ -48,7 +48,7 @@ tools:
         translation: {type: array, minItems: 3, maxItems: 3, items: {type: number}}
         rotation_hpb_degrees: {type: array, minItems: 3, maxItems: 3, items: {type: number}, default: [0, 0, 0]}
         scale: {type: array, minItems: 3, maxItems: 3, items: {type: number, exclusiveMinimum: 0}, default: [1, 1, 1]}
-        timeout_secs: {type: number, minimum: 1, maximum: 1800, default: 120}
+        timeout_secs: {type: number, minimum: 1, maximum: 1800, default: 600}
       additionalProperties: false
     output_schema: {type: object}
     execution: async
@@ -68,7 +68,7 @@ tools:
         document_path: {type: string, minLength: 1, maxLength: 4096}
         object_name: {type: string, minLength: 1, maxLength: 128}
         cascade: {type: boolean, default: false}
-        timeout_secs: {type: number, minimum: 1, maximum: 1800, default: 120}
+        timeout_secs: {type: number, minimum: 1, maximum: 1800, default: 600}
       additionalProperties: false
     output_schema: {type: object}
     execution: async

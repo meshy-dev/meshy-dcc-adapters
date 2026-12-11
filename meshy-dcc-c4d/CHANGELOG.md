@@ -27,6 +27,43 @@ adapter this one was forked from.
   keeps no document in memory, so it always stops.
 - The registered version is the Cinema 4D release read from `c4dpy`'s file
   metadata, not the adapter version.
+- Import into the open Cinema 4D scene: `install --gui` copies a plugin into
+  Cinema 4D's user plugin folder (found from the preferences folders on
+  Windows and macOS, never the c4dpy, Commandline, Team Render or Agent ones;
+  `--plugins-dir` or `MESHY_DCC_C4D_PLUGINS_DIR` overrides it) and writes
+  receipts; `uninstall --gui` removes only what it installed. Inside Cinema 4D
+  the plugin starts `serve --mode gui-bridge`, which registers that Cinema 4D
+  as a `c4d` instance, declares `capabilities.scene_import` (glb, fbx, obj,
+  with animation) and serves the `cinema4d-scene` skill: `import_model`, `get_scene` and
+  `get_status`. Imports copy the model and its textures to a folder that
+  stays (only pictures and MTL files inside the model's folder, never over
+  one another; MTL map paths are rewritten from the OBJ's folder, where
+  Cinema 4D reads them; nothing on a network share is opened and no link is
+  followed; an FBX's texture names, node-material ports included, are
+  pointed at the copies after the merge; a GLB that names a file outside its
+  folder or on another host, or an FBX whose texture paths name a network
+  share or another host, is refused with `external_reference` before Cinema
+  4D opens it, and one that cannot be read whole with `model_unreadable`), merge without dialogs on the main
+  thread, keep the frame rate and time range, and make the import one undo step; a merge that fails or
+  adds no object with content is taken back out of the scene. An import answers within
+  Core's 120 seconds, and a merge Cinema 4D could not start in time never
+  runs. A start-instance stop refuses while documents have unsaved changes
+  unless asked to discard them.
+- `serve --project` declares `capabilities.scene_import: false`.
+- Cinema 4D 2027 is in the compatibility matrix. Every tool now checks the
+  build Cinema 4D reports: older, unlisted and unknown builds are refused, and
+  builds newer than the matrix run with a `host_warning`.
+- Fixed: `c4dpy` started without `APPDATA`, the other Windows profile
+  variables and Maxon's `g_*` variables, so it wrote to the user's real
+  preferences and started slower. They are kept now, and
+  `MESHY_DCC_C4D_PREFS_PATH` / `MESHY_DCC_C4D_TEMP_PATH` set `g_prefsPath` /
+  `g_tempPath`.
+- Fixed: default timeouts were shorter than a `c4dpy` start. `get_status` now
+  waits 300 seconds and document tools 600 (less when
+  `MESHY_DCC_C4D_MAX_TIMEOUT_SECS` is lower), and a timeout says `Timed out`
+  instead of reporting an unverified process-tree cleanup. `doctor` and
+  `verify` report a refused Cinema 4D build as `host_version` with the
+  compatibility verdict and next steps.
 - Fixed: on macOS, reading `c4dpy.app`'s bundle metadata raised
   `AttributeError`, so `doctor`, `verify` and `install` failed for every
   Cinema 4D there.

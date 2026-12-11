@@ -5,6 +5,7 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
 from jsonschema import Draft202012Validator
 
 
@@ -124,7 +125,7 @@ def test_host_build_parser_enforces_r21_floor() -> None:
     assert _host_build("2026.1.0") >= MINIMUM_HOST_BUILD
 
 
-def _run_doctor_with_runtime(runtime: dict, monkeypatch, tmp_path: Path) -> dict:
+def _run_doctor_with_runtime(runtime: dict, monkeypatch, tmp_path: Path, bridge=None) -> dict:
     """Run the real `_verify_runtime` against a stubbed c4dpy status probe.
 
     Only the process boundary is stubbed. The matrix gate under test is the real
@@ -158,7 +159,7 @@ def _run_doctor_with_runtime(runtime: dict, monkeypatch, tmp_path: Path) -> dict
     monkeypatch.setattr(install, "_resolve_context", lambda *_args, **_kwargs: context)
     monkeypatch.setattr(install, "_recapture_host", lambda ctx: ctx.host)
     monkeypatch.setattr(install, "_recapture_receipt", lambda ctx: None)
-    monkeypatch.setattr(install, "Cinema4dBridge", StubBridge)
+    monkeypatch.setattr(install, "Cinema4dBridge", bridge or StubBridge)
 
     buffer = io.StringIO()
     with redirect_stdout(buffer):
@@ -185,17 +186,28 @@ def test_doctor_reports_the_actual_host_version_and_support_verdict(
     assert result["_exit_code"] == 0
 
 
-def test_doctor_rejects_a_host_outside_the_matrix(tmp_path: Path, monkeypatch) -> None:
+def test_doctor_rejects_a_host_below_the_matrix(tmp_path: Path, monkeypatch) -> None:
     result = _run_doctor_with_runtime(
-        {"cinema4d_version": 2027000, "python_version": "3.11.4"}, monkeypatch, tmp_path
+        {"cinema4d_version": 20000, "python_version": "3.9.7"}, monkeypatch, tmp_path
     )
 
     assert result["verify"]["directly_usable"] is False
     assert result["verify"]["failure_stage"] == "host_version"
-    assert result["host_matrix"]["status"] == "too_new"
+    assert result["host_matrix"]["status"] == "too_old"
     assert result["host_matrix"]["supported_ranges"]
     assert result["next_steps"]
     assert result["_exit_code"] == 40
+
+
+def test_doctor_accepts_a_newer_host_with_a_warning(tmp_path: Path, monkeypatch) -> None:
+    result = _run_doctor_with_runtime(
+        {"cinema4d_version": 2028000, "python_version": "3.11.4"}, monkeypatch, tmp_path
+    )
+
+    assert result["verify"]["directly_usable"] is True
+    assert result["host_matrix"]["status"] == "too_new"
+    assert "runs on it unverified" in result["host_warning"]
+    assert result["_exit_code"] == 0
 
 
 def test_doctor_rejects_a_host_whose_c4dpy_cannot_run_the_driver(
@@ -256,3 +268,37 @@ def test_macos_bundle_metadata_names_the_release(tmp_path, monkeypatch) -> None:
 
     assert metadata["company"] == "Maxon"
     assert metadata["product_version"] == "2026.1.0"
+
+
+@pytest.mark.parametrize("build", [20000, None], ids=["too-old", "unknown"])
+def test_doctor_reports_a_refused_build_from_the_real_status_probe(
+    tmp_path: Path, monkeypatch, build
+) -> None:
+    from meshy_dcc_c4d import install
+    from meshy_dcc_c4d.bridge import Cinema4dBridge
+
+    digest = _context(tmp_path).host.sha256
+
+    class RealStatus(Cinema4dBridge):
+        """The real status method; only the c4dpy process is stubbed."""
+
+        def __init__(self, *args, **kwargs):  # noqa: ARG002 - mirrors the real signature
+            self.executable = "c4dpy"
+            self.allowed_roots = (tmp_path,)
+            self.max_input_bytes = 1
+            self.max_timeout_secs = 1800.0
+
+        def _invoke(self, method, params, timeout_secs=None):
+            return {
+                "cinema4d_version": build,
+                "python_version": "3.9.7",
+                "runtime_identity": {"pid": 1, "executable_sha256": digest},
+            }
+
+    monkeypatch.setattr(install, "Cinema4dBridge", RealStatus)
+    result = _run_doctor_with_runtime({}, monkeypatch, tmp_path, bridge=RealStatus)
+
+    assert result["verify"]["directly_usable"] is False
+    assert result["verify"]["failure_stage"] == "host_version"
+    assert result["host_matrix"]["status"] != "supported"
+    assert result["next_steps"]
