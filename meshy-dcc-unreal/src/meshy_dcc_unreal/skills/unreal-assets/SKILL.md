@@ -42,7 +42,8 @@ metadata:
 - The assets go into a new `/Game/Imports/<name>` folder (`extra.content_root`
   picks another folder below `/Game`), with `_2`, `_3`... added when the
   folder already holds assets, and are saved. The project keeps them after
-  the originals are deleted.
+  the originals are deleted. Each asset names the file it was copied from as
+  its source, so Unreal's Reimport reads that file, not the deleted copy.
 - With `extra.animation: true` an FBX is imported as a skeletal mesh with its
   animation; an FBX without a skin falls back to a static mesh with an
   `animation_stripped` warning. A GLB brings its skeleton and animation along.

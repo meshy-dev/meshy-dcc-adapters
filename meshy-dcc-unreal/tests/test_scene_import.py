@@ -51,6 +51,7 @@ class FakeEditor:
         self.fail_material = None
         self.fail_labels = None
         self.mesh_names = ["SM_Golem"]
+        self.sourced = []
 
     # The same methods as scene_import.UnrealEditor.
     def level_path(self):
@@ -70,6 +71,9 @@ class FakeEditor:
                 "name": name,
                 "fbx": fbx,
                 "siblings": sorted(p.name for p in source.parent.iterdir()),
+                "files": sorted(
+                    p.relative_to(source.parent).as_posix() for p in source.parent.rglob("*") if p.is_file()
+                ),
             }
         )
         assets = self.folders.setdefault(folder, [])
@@ -111,6 +115,17 @@ class FakeEditor:
 
     def assign_material(self, mesh, material):
         self.assigned.append((mesh, material))
+
+    def name_sources(self, folder, sources):
+        # Each work file is still there to be read, and the assets are not saved yet.
+        self.sourced.append(
+            {
+                "folder": folder,
+                "sources": dict(sources),
+                "there": all(Path(work).is_file() for work in sources),
+                "saved": folder in self.saved,
+            }
+        )
 
     def save_folder(self, folder):
         self.saved.append(folder)
@@ -1168,6 +1183,119 @@ def test_an_ascii_fbx_path_on_the_line_after_its_key_is_refused(downloads):
 
     assert result["error"] == "external_reference"
     assert editor.imports == []
+
+
+@pytest.mark.parametrize("gap", ["\n  ", "\r\n\t", " \r \n"], ids=["lf", "crlf", "cr"])
+def test_an_ascii_fbx_texture_on_the_line_after_its_key_is_copied(downloads, gap):
+    editor = FakeEditor()
+    model = downloads / "golem.fbx"
+    model.write_text(
+        f'Texture: 1 {{\n  FileName:{gap}"maps/albedo.png" ; the colour\n'
+        f'  RelativeFilename:{gap}"maps/albedo.png"\n  FileName:{gap}"maps/gone.png"\n}}\n',
+        newline="",
+    )
+    (downloads / "maps").mkdir()
+    (downloads / "maps" / "albedo.png").write_bytes(b"png")
+
+    result = scene_import.import_to_scene(_request(model, animation=False), editor)
+
+    assert result["success"] is True, result
+    assert editor.imports[0]["files"] == ["golem.fbx", "maps/albedo.png"]
+    missing = [w["message"] for w in result["context"]["warnings"] if w["code"] == "missing_textures"]
+    assert len(missing) == 1 and "gone.png" in missing[0] and "albedo" not in missing[0]
+
+
+def test_imported_assets_name_the_files_they_were_copied_from(downloads, tmp_path):
+    editor = FakeEditor()
+    model = _ascii_fbx(downloads / "golem.fbx", "golem.png")
+    (downloads / "golem.png").write_bytes(b"png")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "base.png").write_bytes(b"png")
+
+    result = scene_import.import_to_scene(
+        _request(model, textures={"base_color": str(elsewhere / "base.png")}, animation=False), editor
+    )
+
+    assert result["success"] is True, result
+    (named,) = editor.sourced
+    assert named["folder"] == "/Game/Imports/Stone_Golem"
+    assert named["there"] is True and named["saved"] is False
+    work = editor.imports[0]["file"].parent
+    # Unreal's Reimport reads what an asset names; the work copies are deleted once the call returns.
+    assert {os.path.basename(key): value for key, value in named["sources"].items()} == {
+        "golem.fbx": str(model),
+        "golem.png": os.path.realpath(downloads / "golem.png"),
+        "base.png": os.path.realpath(elsewhere / "base.png"),
+    }
+    assert all(os.path.normcase(os.path.realpath(work)) in key for key in named["sources"])
+    assert editor.saved == ["/Game/Imports/Stone_Golem"]
+
+
+def _import_data(names, labels=None, fail=False):
+    added = []
+
+    class Data:
+        def extract_filenames(self):
+            if fail:
+                raise RuntimeError("unreadable")
+            return list(names)
+
+        def extract_display_labels(self):
+            return list(labels or [""] * len(names))
+
+        def scripted_add_filename(self, path, index, label):
+            added.append((path, index, label))
+
+    return Data(), added
+
+
+class _ImportedAsset:
+    def __init__(self, data):
+        self.data = data
+        self.modified = 0
+
+    def get_editor_property(self, name):
+        if self.data is None:
+            raise Exception(f"no property {name}")  # noqa: TRY002 - what the editor raises
+        return self.data
+
+    def modify(self, always_mark_dirty=True):
+        self.modified += 1
+        return True
+
+
+def test_the_editor_points_each_asset_at_the_file_it_was_copied_from(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    for name in ("golem.fbx", "golem.png"):
+        (work / name).write_bytes(b"x")
+    mesh_data, mesh_added = _import_data(
+        [str(work / "golem.fbx").replace("\\", "/"), str(work / "golem.fbx")], ["Geometry", "Skinning"]
+    )
+    texture_data, texture_added = _import_data([str(work / "golem.png")])
+    other_data, other_added = _import_data(["/elsewhere/a.png"])
+    broken_data, _broken_added = _import_data([], fail=True)
+    assets = {
+        "/Game/I/SM_Golem": _ImportedAsset(mesh_data),
+        "/Game/I/T_Golem": _ImportedAsset(texture_data),
+        "/Game/I/M_Golem": _ImportedAsset(None),
+        "/Game/I/T_Other": _ImportedAsset(other_data),
+        "/Game/I/T_Broken": _ImportedAsset(broken_data),
+    }
+    unreal = SimpleNamespace(
+        EditorAssetLibrary=SimpleNamespace(
+            list_assets=lambda folder, recursive=True: sorted(assets), load_asset=assets.get
+        )
+    )
+    sources = scene_import.copied_from({work / "golem.fbx": "/downloads/golem.fbx", work / "golem.png": "/d/golem.png"})
+
+    scene_import.UnrealEditor(unreal).name_sources("/Game/I", sources)
+
+    assert mesh_added == [("/downloads/golem.fbx", 0, "Geometry"), ("/downloads/golem.fbx", 1, "Skinning")]
+    assert texture_added == [("/d/golem.png", 0, "")]
+    assert other_added == []
+    assert [assets[path].modified for path in sorted(assets)] == [0, 1, 0, 1, 0]
 
 
 def test_an_fbx_path_through_a_link_to_a_share_is_refused(downloads):

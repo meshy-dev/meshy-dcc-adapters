@@ -1862,6 +1862,41 @@ def test_an_mtllib_parted_right_at_the_end_of_a_piece_is_checked(monkeypatch, pr
     assert painter.created == []
 
 
+@pytest.mark.parametrize(
+    "obj",
+    [
+        b"mtllib \\\ngolem.mtl\nv 0 0 0\n",
+        b"mtllib\t\\\r\n golem.mtl\r\nv 0 0 0\r\n",
+        b"mtllib golem.mtl \\\nv 0 0 0\n",
+        b"mtllib golem.mtl \\",
+    ],
+    ids=["name-on-the-next-line", "crlf", "backslash-after-the-name", "backslash-at-the-end"],
+)
+def test_an_mtllib_carried_on_by_a_lone_backslash_is_imported(monkeypatch, profile, downloads, obj):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.obj"
+    model.write_bytes(obj)
+    (downloads / "golem.mtl").write_text("newmtl Stone\nmap_Kd \\\ngolem.png\n", encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["success"] is True, result
+    assert len(painter.created) == 1
+
+
+@pytest.mark.parametrize("name", [b"../evil.mtl", b"//server/share/evil.mtl", b"evil.mtl"])
+def test_an_mtllib_carried_on_by_a_lone_backslash_is_still_checked(monkeypatch, profile, downloads, name):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.obj"
+    model.write_bytes(b"mtllib \\\n" + name + b"\nv 0 0 0\n")
+    (downloads / "evil.mtl").write_text("newmtl Stone\nmap_Kd //server/share/a.png\n", encoding="utf-8")
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "external_reference", result
+    assert painter.created == []
+
+
 def test_an_obj_with_a_few_hundred_carried_mtllib_lines_is_imported(monkeypatch, profile, downloads):
     painter = Painter(monkeypatch)
     model = downloads / "golem.obj"

@@ -65,7 +65,6 @@ _RESERVED = re.compile(r"^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$", re.IGNOR
 _NAME_SURROGATE = 0x20000000
 _FBX_MAGIC = b"Kaydara FBX Binary  \x00"
 _FBX_NAMES = (b"FileName", b"Filename", b"RelativeFilename")
-_FBX_ASCII_NAME = re.compile(r'^\s*(?:FileName|Filename|RelativeFilename)\s*:\s*"(.*)"')
 _MAX_FBX_NODES = 2_000_000
 _MAX_FBX_DEPTH = 64
 _MAX_NAME_BYTES = 4096
@@ -561,18 +560,12 @@ def fbx_texture_names(model: Path) -> Tuple[List[str], Optional[Set[str]]]:
         with model.open("rb") as stream:
             if stream.read(len(_FBX_MAGIC)) == _FBX_MAGIC:
                 return _fbx_binary_names(stream, size)
+            # The paths check_fbx reads, a path on the line after its key included.
+            names = dict.fromkeys(raw.decode("utf-8", "replace") for raw in _fbx_paths(stream) if raw)
             stream.seek(0)
-            names: Dict[str, None] = {}
-            embeds = False
-            for raw in stream:
-                line = raw.decode("utf-8", "replace")
-                match = _FBX_ASCII_NAME.match(line)
-                if match and match.group(1):
-                    names[match.group(1)] = None
-                elif line.lstrip().startswith("Content:"):
-                    embeds = True
+            embeds = any(raw.lstrip().startswith(b"Content:") for raw in stream)
             return list(names), (None if embeds else set())
-    except (OSError, ValueError, struct.error, RecursionError):
+    except (OSError, ValueError, struct.error, RecursionError, ModelFileError):
         return [], None
 
 

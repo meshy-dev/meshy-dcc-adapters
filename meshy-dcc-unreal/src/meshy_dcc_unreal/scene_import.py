@@ -187,6 +187,16 @@ def model_file(variant: AssetFileVariant) -> Path:
     return given
 
 
+def _same_file(path: Any) -> str:
+    """*path* as compared with a file name Unreal keeps: links followed, case folded where the OS folds it."""
+    return os.path.normcase(os.path.realpath(path))
+
+
+def copied_from(copies: Dict[Path, str]) -> Dict[str, str]:
+    """{work copy -> the file it copies} keyed for :meth:`UnrealEditor.name_sources`."""
+    return {_same_file(work): original for work, original in copies.items()}
+
+
 def _single_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
     """A JSON object, refused when it gives a key twice: readers differ on which one counts."""
     document: Dict[str, Any] = {}
@@ -503,6 +513,34 @@ class UnrealEditor:
                 slot.set_editor_property("material_interface", material)
             mesh.set_editor_property("materials", slots)
 
+    def name_sources(self, folder: str, sources: Dict[str, str]) -> None:
+        """Point each asset in *folder* that names a work copy as its source at the file it copies.
+
+        Unreal's Reimport reads the file an asset names, and the work copies are
+        deleted once the import returns. *sources* comes from :func:`copied_from`.
+        An asset that cannot be changed keeps what it names.
+        """
+        library = self.unreal.EditorAssetLibrary
+        for path in library.list_assets(folder, recursive=True):
+            try:
+                asset = library.load_asset(path)
+                data = asset.get_editor_property("asset_import_data") if asset is not None else None
+            except Exception:  # noqa: BLE001 - an asset without import data, such as a material
+                continue
+            if data is None:
+                continue
+            try:
+                keys = [_same_file(name) for name in data.extract_filenames()]
+                changes = [(index, sources[key]) for index, key in enumerate(keys) if key in sources]
+                if not changes:
+                    continue
+                labels = list(data.extract_display_labels()) if hasattr(data, "extract_display_labels") else []
+                asset.modify()
+                for index, original in changes:
+                    data.scripted_add_filename(original, index, labels[index] if index < len(labels) else "")
+            except Exception:  # noqa: BLE001 - Reimport then asks for the file; the import stands
+                _log.warning("Could not name the file %s was imported from", path, exc_info=True)
+
     def save_folder(self, folder: str) -> bool:
         return bool(self.unreal.EditorAssetLibrary.save_directory(folder, only_if_is_dirty=True, recursive=True))
 
@@ -691,6 +729,9 @@ def import_to_scene(arguments: Dict[str, Any], editor: Optional[UnrealEditor] = 
             model=model,
             model_format=model_format,
             work_model=work / copy_name,
+            sources=copied_from(
+                {**{work / relative: str(source) for source, relative in plan.entries()}, work / copy_name: str(model)}
+            ),
             textures={role: str(work / relative) for role, relative in textures.items()},
             has_images=has_images,
             material_mode=material_mode,
@@ -714,6 +755,7 @@ def _import(
     model: Path,
     model_format: str,
     work_model: Path,
+    sources: Dict[str, str],
     textures: Dict[str, str],
     has_images: bool,
     material_mode: str,
@@ -753,6 +795,10 @@ def _import(
         return failed(f"{model.name} has no mesh Unreal can import; nothing was imported", "nothing_imported", warnings)
 
     material = _material(editor, folder, name, textures, material_mode, has_images, warnings)
+    try:
+        editor.name_sources(folder, sources)
+    except Exception:  # noqa: BLE001 - Reimport then asks for the file; the import stands
+        _log.warning("Could not name the files %s was imported from", folder, exc_info=True)
     try:
         if not editor.save_folder(folder):
             raise RuntimeError("save_directory returned false")

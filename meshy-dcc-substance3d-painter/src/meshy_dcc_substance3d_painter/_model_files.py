@@ -839,7 +839,9 @@ def _check_obj(model: Path) -> None:
     """Refuse an OBJ whose material libraries leave its folder or name an image on another host."""
     for line in _obj_libraries(model):
         for name in _names(line, model.name):
-            if not name:
+            # A lone backslash only carries the statement on: the names it carries on to are read with
+            # the lines joined.
+            if not name or name == "\\":
                 continue
             library = _beside(model, name, "the material library")
             # Whatever its name: the OBJ reader reads the file mtllib gives.
