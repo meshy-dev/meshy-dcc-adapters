@@ -61,8 +61,9 @@ tools:
 
   - name: get_status
     description: >-
-      Check that the Meshy DCC plugin in Cinema 4D answers, and report the Cinema 4D build,
-      its Python, the plugin version, the active document and the compatibility verdict.
+      Check that Cinema 4D answers (through the Meshy DCC plugin, or its own MCP server),
+      and report the Cinema 4D build, its Python, the transport, the active document and the
+      compatibility verdict.
     source_file: scripts/get_status.py
     input_schema: {type: object, properties: {}, additionalProperties: false}
     output_schema: {type: object}

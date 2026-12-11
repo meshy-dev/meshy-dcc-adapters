@@ -50,6 +50,17 @@ adapter this one was forked from.
   runs. A start-instance stop refuses while documents have unsaved changes
   unless asked to discard them.
 - `serve --project` declares `capabilities.scene_import: false`.
+- Import without the plugin: `serve --mode maxon-mcp` serves a Cinema 4D
+  (2026.4 and later) through its own MCP server. The address and token come
+  only from `MESHY_DCC_C4D_MCP_URL` and `MESHY_DCC_C4D_MCP_TOKEN`, and only
+  `http` on `127.0.0.1` or `[::1]` is accepted. The token is sent only to the
+  Cinema 4D GUI process and never logged or returned. The service registers
+  that Cinema 4D with `scene_import` while the server answers. It stays out
+  when the plugin is loaded or another instance serves the same process, so
+  one Cinema 4D is one instance. Imports use the same kept copy and checks.
+  The merge is Cinema 4D's merge tool, and frame rate and range are put back.
+  With `exec_python` allowed, the plugin's own code then relinks and reports
+  textures. Without it, `warnings` say what was skipped.
 - Cinema 4D 2027 is in the compatibility matrix. Every tool now checks the
   build Cinema 4D reports: older, unlisted and unknown builds are refused, and
   builds newer than the matrix run with a `host_warning`.

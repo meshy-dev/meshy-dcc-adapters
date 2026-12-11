@@ -23,7 +23,10 @@ metadata:
 # Cinema 4D scene
 
 These tools work on the document open in the Cinema 4D window. They exist only on a
-Cinema 4D instance started with the Meshy DCC plugin (`meshy-dcc-c4d install --gui`).
+Cinema 4D instance started with the Meshy DCC plugin (`meshy-dcc-c4d install --gui`),
+or one served through Cinema 4D's own MCP server (`get_status` says
+`transport: maxon_mcp`; see the README for what differs there, such as `warnings` when
+Cinema 4D's `exec_python` is switched off).
 
 1. `get_status` shows whether the plugin answers, the Cinema 4D build and the active
    document.
