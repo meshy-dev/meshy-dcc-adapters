@@ -1548,6 +1548,33 @@ def test_a_copy_error_names_no_local_folder(monkeypatch, downloads):
     assert "meshy-dcc-unreal-import-" not in repr(result) and str(downloads) not in repr(result)
 
 
+@pytest.mark.parametrize("kind", ["glb", "gltf"])
+def test_a_copy_error_quoting_both_paths_names_only_the_files(monkeypatch, downloads, kind):
+    editor = FakeEditor()
+    if kind == "glb":
+        model = _glb(downloads / "golem.glb")
+    else:
+        (downloads / "golem.bin").write_bytes(b"\0" * 8)
+        model = downloads / "golem.gltf"
+        model.write_text(json.dumps({"asset": {"version": "2.0"}, "buffers": [{"uri": "golem.bin"}]}))
+
+    def same(source, destination, *_args, **_kwargs):
+        # As shutil writes it: both paths quoted with repr.
+        raise shutil.SameFileError(f"{str(source)!r} and {str(destination)!r} are the same file")
+
+    monkeypatch.setattr(scene_import.shutil, "copyfile", same)
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "copy_failed", result
+    for text in (result["message"], result["context"]["error_message"]):
+        assert "golem" in text and "are the same file" in text, text
+        # Neither the model's folder nor the copy folder, in any spelling.
+        assert "downloads" not in text and downloads.parent.name not in text, text
+        assert "meshy-dcc-unreal-import-" not in text, text
+    assert editor.imports == []
+
+
 def test_the_older_meshy_tool_names_no_local_folder(scripts, monkeypatch, downloads):
     monkeypatch.setattr(scripts.model, "import_to_scene", lambda request: pytest.fail("forwarded"))
     model = _glb(downloads / "orb.glb")
@@ -1790,9 +1817,10 @@ def test_control_characters_in_a_model_name_are_not_echoed(downloads):
     assert editor.imports == []
 
 
-def test_control_characters_in_a_missing_image_name_are_not_echoed(downloads):
+@pytest.mark.parametrize("name", ["golem.gltf", pytest.param("golem\x1b.gltf", marks=_CONTROL_NAMES)])
+def test_control_characters_in_a_missing_image_name_are_not_echoed(downloads, name):
     editor = FakeEditor()
-    model = downloads / "golem.gltf"
+    model = downloads / name
     model.write_text(json.dumps({"asset": {"version": "2.0"}, "images": [{"uri": "bad%07%1b.png"}]}))
 
     result = scene_import.import_to_scene(_request(model), editor)
@@ -1837,7 +1865,17 @@ def test_a_line_end_in_an_editor_error_reads_as_a_space(downloads):
 
 @pytest.mark.parametrize(
     "folder",
-    ["C:\\Users\\me\\AppData\\Local\\Temp\\meshy-dcc-copy", "\\\\?\\C:\\Temp\\meshy-dcc-copy", "/tmp/meshy-dcc-copy"],
+    [
+        "C:\\Users\\me\\AppData\\Local\\Temp\\meshy-dcc-copy",
+        "\\\\?\\C:\\Temp\\meshy-dcc-copy",
+        "/tmp/meshy-dcc-copy",
+        # repr escapes these, so the quoted path is not written as the path is.
+        "C:\\Users\\Jo\xa0Doe\\meshy-dcc-copy",
+        "C:\\Users\\Jo\u200bDoe\\meshy-dcc-copy",
+        "/home/me/golem\x1b/meshy-dcc-copy",
+        "/home/o'neil/meshy-dcc-copy",
+        '/home/o\'neil "q"/meshy-dcc-copy',
+    ],
 )
 def test_an_error_quoting_a_path_names_only_the_file(folder):
     from meshy_dcc_unreal import _model_files
@@ -1849,4 +1887,5 @@ def test_an_error_quoting_a_path_names_only_the_file(folder):
         shutil.SameFileError(f"{source!r} and {destination!r} are the same file"), source, destination
     )
 
-    assert said == "'base_color.png' and 'base_color.png' are the same file", said
+    assert "meshy-dcc-copy" not in said and said.count("base_color.png") == 2, said
+    assert said.endswith(" are the same file"), said

@@ -2096,7 +2096,17 @@ def test_a_texture_copy_error_quoting_the_copy_names_only_the_file(monkeypatch, 
 
 @pytest.mark.parametrize(
     "folder",
-    ["C:\\Users\\me\\AppData\\Local\\Temp\\meshy-dcc-copy", "\\\\?\\C:\\Temp\\meshy-dcc-copy", "/tmp/meshy-dcc-copy"],
+    [
+        "C:\\Users\\me\\AppData\\Local\\Temp\\meshy-dcc-copy",
+        "\\\\?\\C:\\Temp\\meshy-dcc-copy",
+        "/tmp/meshy-dcc-copy",
+        # repr escapes these, so the quoted path is not written as the path is.
+        "C:\\Users\\Jo\xa0Doe\\meshy-dcc-copy",
+        "C:\\Users\\Jo\u200bDoe\\meshy-dcc-copy",
+        "/home/me/golem\x1b/meshy-dcc-copy",
+        "/home/o'neil/meshy-dcc-copy",
+        '/home/o\'neil "q"/meshy-dcc-copy',
+    ],
 )
 def test_an_error_quoting_a_path_names_only_the_file(folder):
     from meshy_dcc_substance3d_painter import _model_files
@@ -2108,4 +2118,5 @@ def test_an_error_quoting_a_path_names_only_the_file(folder):
         shutil.SameFileError(f"{source!r} and {destination!r} are the same file"), source, destination
     )
 
-    assert said == "'base_color.png' and 'base_color.png' are the same file", said
+    assert "meshy-dcc-copy" not in said and said.count("base_color.png") == 2, said
+    assert said.endswith(" are the same file"), said

@@ -670,14 +670,19 @@ def import_to_scene(arguments: Dict[str, Any], editor: Optional[UnrealEditor] = 
 
     work = Path(tempfile.mkdtemp(prefix="meshy-dcc-unreal-import-"))
     try:
+        # What is being copied, so a copy error (shutil's errors quote both paths) names only the files.
+        copying: List[Path] = []
         try:
             for source, relative in plan.entries():
                 destination = work / relative
+                copying = [source, source.parent, destination, destination.parent]
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, destination)
+            copying = [work / copy_name]
             shutil.copyfile(model, work / copy_name)
         except OSError as exc:
-            return failed(f"Could not copy {model.name} for the import ({reason(exc)})", "copy_failed", warnings)
+            said = reason(exc, *copying, model, model.parent, work)
+            return failed(f"Could not copy {model.name} for the import ({said})", "copy_failed", warnings)
         return _import(
             editor,
             desc,
