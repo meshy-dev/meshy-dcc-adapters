@@ -727,6 +727,13 @@ def follow_merge(params):
             "%d of the %d merged objects are not at the top of the active document"
             % (len(object_ids) - len(new_objects), len(object_ids)),
         )
+    if len(new_materials) != len(material_ids):
+        # One left behind would stay in the scene after an empty merge or keep_materials: false.
+        raise BridgeFailure(
+            "not_found",
+            "%d of the %d merged materials are not in the active document"
+            % (len(material_ids) - len(new_materials), len(material_ids)),
+        )
     if all(_is_empty(obj) for obj in new_objects):
         _delete(doc, new_objects + new_materials)
         c4d.EventAdd()

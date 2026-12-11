@@ -1885,6 +1885,29 @@ def test_follow_merge_refuses_more_ids_than_it_checks(plugin, monkeypatch, tmp_p
     assert raised.value.code == "too_many"
 
 
+def test_follow_merge_refuses_a_merge_whose_materials_are_not_all_found(
+    plugin,  # noqa: F811
+    cinema,
+    tmp_path,
+):
+    chair, mat = PointNode("Chair", 8), Node("Mat", "Material")
+    cinema.doc.add("objects", chair)
+    cinema.doc.add("materials", mat)
+    params = {
+        "path": str(tmp_path / "chair.fbx"),
+        "object_ids": [_hex(chair)],
+        "material_ids": [_hex(mat), "00" * 16],
+        "keep_materials": False,
+    }
+
+    with pytest.raises(plugin.BridgeFailure) as raised:
+        plugin.follow_merge(params)
+
+    # Like a missing object: nothing is changed, the connector's own tools stand in.
+    assert raised.value.code == "not_found"
+    assert cinema.doc.objects == [chair] and cinema.doc.materials == [mat]
+
+
 def test_a_monitor_that_looks_rarely_also_retries_rarely():
     class Failing(transport_module.SceneTransport):
         kind = "maxon_mcp"
