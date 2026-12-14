@@ -89,7 +89,7 @@ mutation is only proven once the Ruby side has read the target back. See
 - SketchUp Desktop 2021 or newer on Windows or macOS.
 - The release package brings its own Python 3.11 for the sidecar; a
   development install needs Python 3.9 or newer.
-- `meshy-dcc-core>=0.2.0,<0.4.0` (bundled in the release package).
+- `meshy-dcc-core>=0.2.0,<0.5.0` (bundled in the release package).
 - PBR materials need SketchUp 2025 or newer. SketchUp has no built-in OBJ or
   FBX importer; Meshy models come in as GLB or USDZ.
 

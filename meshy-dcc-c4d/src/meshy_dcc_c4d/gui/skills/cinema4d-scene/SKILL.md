@@ -5,7 +5,7 @@ description: >-
   back. Runs on Cinema 4D's main thread through the Meshy DCC plugin; one undo step per
   import, no importer dialogs, the document's frame rate is kept.
 license: MIT
-compatibility: "Cinema 4D R23+ with the Meshy DCC plugin; meshy-dcc-core 0.2.x or 0.3.x"
+compatibility: "Cinema 4D R23+ with the Meshy DCC plugin; meshy-dcc-core 0.2.x, 0.3.x or 0.4.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

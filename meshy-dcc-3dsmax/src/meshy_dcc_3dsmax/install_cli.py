@@ -32,7 +32,7 @@ STARTUP_SCRIPT_NAME = "meshy_dcc_3dsmax_startup.ms"
 # Supported Core versions ship the native (Rust) Install SOP validator,
 # ``meshy_dcc_core.deployment.validate_install_sop_report``.
 MIN_CORE_VERSION = "0.2.0"
-MAX_CORE_VERSION = "0.4.0"
+MAX_CORE_VERSION = "0.5.0"
 MIN_SERVER_VERSION = "0.2.0"
 MAX_SERVER_VERSION = "0.4.0"
 # Last-resort value for the report's own ``schema_version`` field, used only

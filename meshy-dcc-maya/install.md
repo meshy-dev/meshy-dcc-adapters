@@ -7,7 +7,7 @@ Not verified on a real Maya yet; experimental.
 - Autodesk Maya 2025 or 2026 (Python 3.11). The core wheel is abi3 for
   Python 3.8+, so Maya 2023 and 2024 may load it too, but they are untested;
   on macOS only arm64 builds of Maya can load the arm64 package.
-- `meshy-dcc-core>=0.2.0,<0.4.0`, which the package carries.
+- `meshy-dcc-core>=0.2.0,<0.5.0`, which the package carries.
 
 ## With meshy-dcc
 

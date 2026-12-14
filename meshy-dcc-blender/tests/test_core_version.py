@@ -23,7 +23,7 @@ def test_core_dependency_range_is_pinned_to_supported_minors():
     """A future Core minor must fail at install time, not inside the matrix."""
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 
-    assert '"meshy-dcc-core>=0.2.0,<0.4.0"' in pyproject
+    assert '"meshy-dcc-core>=0.2.0,<0.5.0"' in pyproject
 
 
 def _core_constraint():
@@ -56,10 +56,10 @@ def test_packaging_resolver_ignores_releases_above_the_ceiling(monkeypatch):
     own dependency spec refuses to install next to.
     """
     module = _load_assemble_zip_module()
-    releases = ["0.2.1", "0.2.3", "0.3.0", "0.3.2", "0.4.0", "1.0.0"]
+    releases = ["0.2.1", "0.2.3", "0.3.0", "0.3.2", "0.4.0", "0.4.2", "0.5.0", "1.0.0"]
     monkeypatch.setattr(module, "_fetch_json", lambda url: {"releases": {name: [] for name in releases}})
 
-    assert module.resolve_core_version() == "0.3.2"
+    assert module.resolve_core_version() == "0.4.2"
 
 
 def test_preloaded_core_below_floor_is_rejected():

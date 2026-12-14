@@ -242,7 +242,7 @@ def test_installer_core_dependency_contract_matches_package_metadata() -> None:
 
 
 def test_declared_core_range_covers_supported_minors() -> None:
-    assert _core_dependency() == "meshy-dcc-core>=0.2.0,<0.4.0"
+    assert _core_dependency() == "meshy-dcc-core>=0.2.0,<0.5.0"
 
 
 def test_core_provides_the_symbols_the_adapter_imports() -> None:
