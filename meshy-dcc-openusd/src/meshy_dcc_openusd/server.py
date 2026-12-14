@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _distribution_version
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import meshy_dcc_core
 from meshy_dcc_core import DccServerOptions
 from meshy_dcc_core.server_base import DccServerBase
 
@@ -70,7 +72,10 @@ class OpenUsdServerOptions:
             scene=self.project_dir,
             enable_gateway_failover=self.enable_gateway_failover,
             enable_file_logging=self.enable_file_logging,
-            enable_job_persistence=self.enable_job_persistence,
+            enable_job_persistence=(
+                meshy_dcc_core._core.job_persistence_feature_enabled()
+                and self.enable_job_persistence
+            ),
             enable_telemetry=self.enable_telemetry,
             dcc_pid=self.dcc_pid,
             standalone_main_thread=True,
@@ -117,7 +122,14 @@ class OpenUsdMcpServer(DccServerBase):
                 metrics_enabled=metrics_enabled,
             )
 
-        super().__init__(options=options.to_core_options())
+        core_options = options.to_core_options()
+        super().__init__(options=core_options)
+        if (
+            options.enable_job_persistence
+            and not core_options.observability.enable_job_persistence
+            and os.environ.get("MESHY_DCC_JOB_STORAGE_PATH")
+        ):
+            logger.warning("Core cannot persist job history. Ignoring the job storage path and using memory.")
         self._extra_skill_paths: List[str] = list(options.extra_skill_paths or [])
         if options.metrics_enabled:
             self._config.enable_prometheus = True

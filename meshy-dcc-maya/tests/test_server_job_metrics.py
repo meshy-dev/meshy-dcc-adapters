@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from meshy_dcc_core import _core
 
 # ---------------------------------------------------------------------------
 # Maya stub
@@ -118,20 +119,26 @@ class TestPrometheusMetrics:
 class TestJobPersistence:
     """Verify that job_storage_path is wired through McpHttpConfig."""
 
-    def test_job_storage_path_set_via_constructor(self, tmp_path):
-        """Explicit ``job_storage_path`` flows to ``config.job_storage_path``."""
+    def test_job_storage_path_set_via_constructor(self, tmp_path, caplog):
+        """Use an explicit database only when Core supports persistence."""
         db = str(tmp_path / "maya-jobs.db")
         srv_mod = _fresh_server_module()
         server = srv_mod.MayaMcpServer(port=0, job_storage_path=db)
-        assert server._config.job_storage_path == db
+        enabled = _core.job_persistence_feature_enabled()
+        assert server._config.job_storage_path == (db if enabled else None)
+        assert caplog.text.count("Ignoring the job storage path") == int(not enabled)
 
-    def test_job_storage_path_set_via_env_var(self, monkeypatch, tmp_path):
-        """``MESHY_DCC_MAYA_JOB_STORAGE`` env var sets the job DB path."""
+    @pytest.mark.parametrize("variable", ["MESHY_DCC_MAYA_JOB_STORAGE", "MESHY_DCC_JOB_STORAGE_PATH"])
+    def test_job_storage_path_set_via_env_var(self, monkeypatch, tmp_path, caplog, variable):
+        """An environment override must survive server construction."""
         db = str(tmp_path / "env-jobs.db")
-        monkeypatch.setenv("MESHY_DCC_MAYA_JOB_STORAGE", db)
+        monkeypatch.setenv(variable, db)
         srv_mod = _fresh_server_module()
         server = srv_mod.MayaMcpServer(port=0)
-        assert server._config.job_storage_path == db
+        assert os.environ[variable] == db
+        enabled = _core.job_persistence_feature_enabled()
+        assert server._config.job_storage_path == (db if enabled else None)
+        assert caplog.text.count("Ignoring the job storage path") == int(not enabled)
 
     def test_job_storage_path_default_is_per_process(self, monkeypatch):
         """Without explicit config core keeps one database per Maya process."""
@@ -140,8 +147,10 @@ class TestJobPersistence:
         srv_mod = _fresh_server_module()
         server = srv_mod.MayaMcpServer(port=0, job_storage_path=None)
         path = server._config.job_storage_path
-        assert path is not None
-        assert path.endswith("meshy-dcc-maya-{}-jobs.db".format(os.getpid()))
+        if _core.job_persistence_feature_enabled():
+            assert path.endswith("meshy-dcc-maya-{}-jobs.db".format(os.getpid()))
+        else:
+            assert path is None
 
     def test_job_storage_disabled_with_empty_string(self):
         """Passing ``job_storage_path=""`` disables persistence."""

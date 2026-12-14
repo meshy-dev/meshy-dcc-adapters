@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- When Core cannot save job history, the connector keeps it in memory until you quit and warns if you set a storage path.
+
 ## 0.1.4 (2026-12-05)
 
 - Defer headless shutdown until it can complete safely, fix LOP, HDA, Mantra and DOP tools, and expose parameter menus.

@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 # Import third-party modules
+import meshy_dcc_core
 from meshy_dcc_core import DccServerOptions, HostExecutionBridge, MinimalModeConfig, scan_and_load_strict
 from meshy_dcc_core._registration import RegistrationContext, run_registration_phases
 from meshy_dcc_core.server_base import DccServerBase
@@ -158,7 +159,10 @@ class MaxServerOptions:
             ),
             # Observability kwargs
             enable_file_logging=True,  # default
-            enable_job_persistence=self.job_storage_path is not None,
+            enable_job_persistence=(
+                meshy_dcc_core._core.job_persistence_feature_enabled()
+                and self.job_storage_path is not None
+            ),
             enable_telemetry=True,  # default
             # Diagnostics kwargs (new in 0.17+)
             dcc_pid=self.dcc_pid,
@@ -287,12 +291,18 @@ class MaxMcpServer(DccServerBase):
             logger.info("[%s] Prometheus /metrics endpoint enabled", _DCC_NAME)
 
         # ── Job persistence ─────────────────────────────────────────
-        effective_job_path = _env.resolve_job_storage(options.job_storage_path)
-        if effective_job_path:
-            self._config.job_storage_path = effective_job_path
-            logger.info("[%s] Job storage: %s", _DCC_NAME, effective_job_path)
-        elif effective_job_path == "":
-            self._config.job_storage_path = ""
+        if meshy_dcc_core._core.job_persistence_feature_enabled():
+            effective_job_path = _env.resolve_job_storage(options.job_storage_path)
+            if effective_job_path is not None:
+                self._config.job_storage_path = effective_job_path
+            if effective_job_path:
+                logger.info("[%s] Job storage: %s", _DCC_NAME, effective_job_path)
+        else:
+            requested = options.job_storage_path
+            if requested is None:
+                requested = os.environ.get(_env.ENV_JOB_STORAGE, os.environ.get("MESHY_DCC_JOB_STORAGE_PATH"))
+            if requested:
+                logger.warning("Core cannot persist job history. Ignoring the job storage path and using memory.")
 
         self._job_recovery: str = _env.resolve_job_recovery(options.job_recovery)
         self._config.job_recovery = self._job_recovery

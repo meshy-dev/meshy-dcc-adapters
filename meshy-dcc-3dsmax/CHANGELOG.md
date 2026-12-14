@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- When Core cannot save job history, the connector keeps it in memory until you quit and warns if you set a storage path.
+
 ## 0.1.4 (2026-12-05)
 
 - Refresh the Meshy menus and fix viewport, lathe and animation tools.

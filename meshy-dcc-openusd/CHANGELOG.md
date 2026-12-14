@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- When Core cannot save job history, the connector keeps it in memory until you quit and warns if you set a storage path.
+
 ## 0.1.2 (2026-12-06)
 
 - Keep OpenUSD setup files inside the selected project directory. Setup accepts

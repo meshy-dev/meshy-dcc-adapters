@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import meshy_dcc_core
 from meshy_dcc_core import DccServerOptions, HostExecutionBridge
 from meshy_dcc_core.readiness import AdapterReadinessBinder
 from meshy_dcc_core.server_base import DccServerBase
@@ -128,7 +129,7 @@ class TouchDesignerServerOptions:
             scene=self.scene,
             enable_gateway_failover=_env.resolve_enable_gateway_failover(self.enable_gateway_failover),
             enable_file_logging=True,
-            enable_job_persistence=True,
+            enable_job_persistence=meshy_dcc_core._core.job_persistence_feature_enabled(),
             enable_telemetry=True,
             dcc_pid=self.dcc_pid or os.getpid(),
             dcc_window_title=self.dcc_window_title,
@@ -224,12 +225,18 @@ class TouchDesignerMcpServer(DccServerBase):
             self._config.enable_prometheus = True
             logger.info("[%s] Prometheus /metrics endpoint enabled", _DCC_NAME)
 
-        effective_job_path = _env.resolve_job_storage(options.job_storage_path)
-        if effective_job_path:
-            self._config.job_storage_path = effective_job_path
-            logger.info("[%s] Job storage: %s", _DCC_NAME, effective_job_path)
-        elif effective_job_path == "":
-            self._config.job_storage_path = ""
+        if meshy_dcc_core._core.job_persistence_feature_enabled():
+            effective_job_path = _env.resolve_job_storage(options.job_storage_path)
+            if effective_job_path is not None:
+                self._config.job_storage_path = effective_job_path
+            if effective_job_path:
+                logger.info("[%s] Job storage: %s", _DCC_NAME, effective_job_path)
+        else:
+            requested = options.job_storage_path
+            if requested is None:
+                requested = os.environ.get(_env.ENV_JOB_STORAGE, os.environ.get("MESHY_DCC_JOB_STORAGE_PATH"))
+            if requested:
+                logger.warning("Core cannot persist job history. Ignoring the job storage path and using memory.")
 
         if _env.resolve_enable_workflows(options.enable_workflows):
             try:

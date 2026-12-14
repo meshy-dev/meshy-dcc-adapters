@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- When Core cannot save job history, the connector keeps it in memory until you quit and warns if you set a storage path.
+
 ## 0.1.4 (2026-12-05)
 
 - Fix UV mode switching, verify imported USD materials and support the Blender 5 compositor.
