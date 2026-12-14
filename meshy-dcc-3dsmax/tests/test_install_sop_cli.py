@@ -653,6 +653,18 @@ def _write_probe_distribution(
     )
 
 
+def test_probes_allow_core_without_separate_server(tmp_path, monkeypatch):
+    cli = _install_cli()
+    _write_probe_distribution(tmp_path, "meshy_dcc_core", "meshy-dcc-core", "0.4.0")
+    _write_probe_distribution(tmp_path, "meshy_dcc_3dsmax", "meshy-dcc-3dsmax", cli.ADAPTER_VERSION)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    context = SimpleNamespace(python_path=Path(sys.executable), host_version="2027")
+    for versions in (cli._probe_compatibility(context), cli._probe_target(context.python_path)):
+        assert versions["core_version"] == "0.4.0"
+        assert versions["server_version"] is None
+        cli._validate_dependency_versions(versions, allow_both_missing=False)
+
+
 def test_target_probes_read_canonical_distribution_metadata(tmp_path, monkeypatch) -> None:
     cli = _install_cli()
     _write_probe_distribution(tmp_path, "meshy_dcc_core", "meshy-dcc-core", "0.2.0")

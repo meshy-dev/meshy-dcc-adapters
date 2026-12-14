@@ -368,7 +368,7 @@ class TestSidecarUsesCoreRegistryDefaults:
         assert "registry_dir" not in kwargs
 
     def test_sidecar_spawn_failure_log_names_clean_machine_remedies(self, plugin_module, monkeypatch, caplog, tmp_path):
-        """A missing meshy-dcc-server binary should point operators at the external runtime."""
+        """A missing sidecar executable should point operators at the external runtime."""
         bootstrap_log = tmp_path / "bootstrap.jsonl"
         monkeypatch.setenv("MESHY_DCC_MAYA_BOOTSTRAP_LOG", str(bootstrap_log))
         sidecar_pkg = self._arm_plugin(plugin_module, monkeypatch)
@@ -378,8 +378,8 @@ class TestSidecarUsesCoreRegistryDefaults:
             plugin_module._maybe_spawn_sidecar()
 
         assert plugin_module._sidecar_handle is None
-        assert "Default sidecar gateway startup requires the meshy-dcc-server binary" in caplog.text
-        assert "mayapy -m pip install meshy-dcc-server" in caplog.text
+        assert "Install the desktop meshy-dcc CLI" in caplog.text
+        assert "meshy-dcc-server on PATH" in caplog.text
         assert "MESHY_DCC_SERVER_BIN" in caplog.text
         assert "MESHY_DCC_MAYA_SIDECAR=0" in caplog.text
         events = [json.loads(line) for line in bootstrap_log.read_text(encoding="utf-8").splitlines()]

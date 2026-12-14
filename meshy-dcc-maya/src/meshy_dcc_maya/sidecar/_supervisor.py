@@ -1,4 +1,4 @@
-"""Subprocess supervision for the ``meshy-dcc-server sidecar`` binary.
+"""Subprocess supervision for the ``meshy-dcc sidecar`` binary.
 
 The Maya plug-in entry point calls :func:`start_sidecar` once Maya's
 main thread is idle, and :func:`stop_sidecar` from
@@ -20,7 +20,7 @@ main thread is idle, and :func:`stop_sidecar` from
    identical to the in-process path.
 
 3. Asks :mod:`meshy_dcc_core.install_lifecycle` for the canonical
-   ``meshy-dcc-server sidecar`` launch contract and spawns it with
+   ``meshy-dcc sidecar`` launch contract and spawns it with
    ``--host-rpc qtserver://...`` so the binary connects back to the
    Maya-hosted Qt server. The binary runs alongside Maya, supervised
    by its PPID-watch, and survives non-cooperative Maya shutdowns so
@@ -373,7 +373,7 @@ def start_sidecar(
         )
     except OSError as exc:
         _stop_qt_server(stop_qt_server_fn)
-        raise SidecarSpawnError("failed to spawn meshy-dcc-server sidecar at {0}: {1}".format(binary, exc)) from exc
+        raise SidecarSpawnError("failed to spawn sidecar at {0}: {1}".format(binary, exc)) from exc
     finally:
         _close_sidecar_stdio(stdio)
 

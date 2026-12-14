@@ -21,7 +21,7 @@ ASSET_SOURCE_ACTION = "3dsmax_asset_source__search_assets"
 PACKAGE_NAME = "meshy-dcc-3dsmax"
 TARGET_PLATFORM = "win64"
 MIN_CORE_VERSION = "0.2.0"
-MAX_CORE_VERSION = "0.4.0"
+MAX_CORE_VERSION = "0.5.0"
 MIN_SERVER_VERSION = "0.2.0"
 MAX_SERVER_VERSION = "0.4.0"
 RUNTIME_MANIFEST_NAME = "meshy-dcc-runtime-manifest.json"
@@ -158,6 +158,9 @@ def _verify_control_members(zf: zipfile.ZipFile, members, source: str, version: 
 def _verify_archive_runtime_manifests(zf: zipfile.ZipFile, members, source: str) -> None:
     for lane in ("python", "python37"):
         prefix = "payload/{}/".format(lane)
+        if lane == "python37" and not any(name.startswith(prefix) for name in members):
+            if any(re.fullmatch(r"payload/python/meshy_dcc_core-0\.4\.\d+\.dist-info/METADATA", name) for name in members):
+                continue
         manifest_path = prefix + RUNTIME_MANIFEST_NAME
         manifest_info = members.get(manifest_path)
         if manifest_info is None or manifest_info.is_dir():
@@ -282,8 +285,14 @@ def _manifest_entries(document, lane: str):
     return entries
 
 
+def _runtime_lanes(payload: Path):
+    if not (payload / "python37").exists() and any((payload / "python").glob("meshy_dcc_core-0.4.*.dist-info/METADATA")):
+        return ("python",)
+    return ("python", "python37")
+
+
 def verify_runtime_manifests(payload: Path) -> None:
-    for lane in ("python", "python37"):
+    for lane in _runtime_lanes(payload):
         root = payload / lane
         manifest_path = root / RUNTIME_MANIFEST_NAME
         try:
@@ -363,7 +372,7 @@ def verify_release_versions(payload: Path, source: Path, expected_version: str) 
         raise RuntimeError("release version mismatch: installer version does not match expected version")
 
     observed = {}
-    for lane in ("python", "python37"):
+    for lane in _runtime_lanes(payload):
         version_file = payload / lane / "meshy_dcc_3dsmax" / "__version__.py"
         observed[lane] = _declared_adapter_version(version_file)
     if set(observed.values()) != {expected_version}:
@@ -406,13 +415,15 @@ def _distribution_metadata_version(root: Path, distribution: str) -> str:
 def verify_runtime_dependency_versions(root: Path) -> None:
     """Execute the same strict dependency boundary as the MZP install/startup templates."""
     core = _strict_runtime_version(_distribution_metadata_version(root, "meshy-dcc-core"), "meshy-dcc-core")
-    server = _strict_runtime_version(_distribution_metadata_version(root, "meshy-dcc-server"), "meshy-dcc-server")
     if not (
         _strict_runtime_version(MIN_CORE_VERSION, "Core minimum")
         <= core
         < _strict_runtime_version(MAX_CORE_VERSION, "Core maximum")
     ):
         raise RuntimeError("unsupported meshy-dcc-core version in release payload")
+    if not (root / "meshy_dcc_server").exists() and not any(root.glob("meshy_dcc_server-*.dist-info")):
+        return
+    server = _strict_runtime_version(_distribution_metadata_version(root, "meshy-dcc-server"), "meshy-dcc-server")
     if not (
         _strict_runtime_version(MIN_SERVER_VERSION, "Server minimum")
         <= server

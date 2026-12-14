@@ -9,7 +9,9 @@ import importlib.util
 import json
 import os
 import re
+import textwrap
 import zipfile
+from email.parser import Parser
 from pathlib import Path
 from unittest import mock
 
@@ -731,10 +733,11 @@ def test_release_payload_checker_executes_strict_runtime_version_contract(tmp_pa
 
 
 def test_release_payload_checker_rejects_missing_or_ambiguous_runtime_metadata(tmp_path):
+    (tmp_path / "meshy_dcc_server").mkdir()
     checker = _load_payload_checker()
-    _write_distribution_metadata(tmp_path, "meshy-dcc-core", "0.20.22")
-    _write_distribution_metadata(tmp_path, "meshy-dcc-server", "0.20.22")
-    _write_distribution_metadata(tmp_path, "meshy-dcc-core", "0.20.22", suffix=".duplicate")
+    _write_distribution_metadata(tmp_path, "meshy-dcc-core", "0.3.0")
+    _write_distribution_metadata(tmp_path, "meshy-dcc-server", "0.3.0")
+    _write_distribution_metadata(tmp_path, "meshy-dcc-core", "0.3.0", suffix=".duplicate")
 
     with pytest.raises(RuntimeError, match="ambiguous meshy-dcc-core metadata"):
         checker.verify_runtime_dependency_versions(tmp_path)
@@ -745,6 +748,20 @@ def test_release_payload_checker_rejects_missing_or_ambiguous_runtime_metadata(t
         metadata.unlink()
     with pytest.raises(RuntimeError, match="ambiguous meshy-dcc-server metadata"):
         checker.verify_runtime_dependency_versions(tmp_path)
+
+
+@pytest.mark.parametrize("template", ["install.ms", "meshy_dcc_3dsmax_startup.ms"])
+def test_embedded_runtime_guard_checks_optional_server(tmp_path, template):
+    source = _embedded_python((TEMPLATES_DIR / template).read_text(encoding="utf-8"))
+    start = source.index("    min_core_version =")
+    end = source.index("    with capture_bootstrap_errors(", start)
+    namespace = {"re": re, "Parser": Parser, "pkg": tmp_path}
+    exec(textwrap.dedent(source[start:end]), namespace)
+    _write_distribution_metadata(tmp_path, "meshy-dcc-core", "0.4.0")
+    namespace["_require_runtime_versions"]()
+    _write_distribution_metadata(tmp_path, "meshy-dcc-server", "0.1.9")
+    with pytest.raises(RuntimeError, match="unsupported meshy-dcc-server"):
+        namespace["_require_runtime_versions"]()
 
 
 def test_all_runtime_guards_read_canonical_distribution_metadata():
@@ -785,6 +802,29 @@ def _metadata_wheel(path, name, requirements=(), version="0.20.22", extra_files=
         rows.append(f"{member},sha256={_record_hash(data)},{len(data)}")
     files[record_path] = "\n".join(rows + [f"{record_path},,"]) + "\n"
     _write_wheel(path, files)
+
+
+def test_core_04_mzp_uses_only_the_modern_wheel(tmp_path, monkeypatch):
+    assembler = _load_assembler()
+    checker = _load_payload_checker()
+    wheel = tmp_path / "meshy_dcc_core-0.4.0-cp38-abi3-win_amd64.whl"
+    _metadata_wheel(wheel, "meshy-dcc-core", version="0.4.0", extra_files={"meshy_dcc_core/_core.pyd": b"abi3"})
+    assert assembler._core_wheel_tags("0.4.0") == [("cp38", "abi3", "win_amd64")]
+    monkeypatch.setattr(assembler, "resolve_core_version", lambda root: "0.4.0")
+    monkeypatch.setattr(assembler, "download_core_wheels", lambda version, dest: [wheel])
+    from meshy_dcc_3dsmax.__version__ import __version__
+
+    archive = assembler.assemble(ROOT, __version__, tmp_path / "out")
+    payload, temporary = checker.payload_root(archive)
+    try:
+        assert not (payload / "python37").exists()
+        checker.verify_runtime_manifests(payload)
+        checker.verify_runtime_dependency_versions(payload / "python")
+        _write_distribution_metadata(payload / "python", "meshy-dcc-server", "0.1.9")
+        with pytest.raises(RuntimeError, match="unsupported meshy-dcc-server"):
+            checker.verify_runtime_dependency_versions(payload / "python")
+    finally:
+        temporary.cleanup()
 
 
 def _runtime_wheels(tmp_path, *, core_requirements=None, abi3_requirements=None, server_requirements=()):
@@ -1289,12 +1329,12 @@ def test_runtime_and_bootstrap_dependency_range_matches_project_metadata():
 
     assert cli.MIN_CORE_VERSION == "0.2.0"
     assert cli.MIN_SERVER_VERSION == "0.2.0"
-    assert cli.MAX_CORE_VERSION == "0.4.0"
+    assert cli.MAX_CORE_VERSION == "0.5.0"
     assert cli.MAX_SERVER_VERSION == "0.4.0"
     for template in (install_template, startup_template):
         assert "min_core_version='0.2.0'" in template
         assert "min_server_version = '0.2.0'" in template
-        assert "max_core_version = '0.4.0'" in template
+        assert "max_core_version = '0.5.0'" in template
         assert "max_server_version = '0.4.0'" in template
 
 

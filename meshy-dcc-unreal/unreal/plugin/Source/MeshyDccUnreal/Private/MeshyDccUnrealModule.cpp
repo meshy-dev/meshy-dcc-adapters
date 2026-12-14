@@ -13,6 +13,8 @@
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformMisc.h"
 #include "Interfaces/IPv4/IPv4Address.h"
+#include "Interfaces/IPluginManager.h"
+#include "Misc/Paths.h"
 #include "IPAddress.h"
 #include "Json.h"
 #include "Modules/ModuleManager.h"
@@ -59,7 +61,7 @@ public:
 			{
 				Listener->SetNonBlocking(true);
 				Listener->Listen(1);
-				StartSidecar(Port);
+				StartSidecar();
 #if ENGINE_MAJOR_VERSION >= 5
 				TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(this, &FMeshyDccUnrealModule::Tick));
 #else
@@ -84,7 +86,11 @@ public:
 		}
 		CloseSocket(Client);
 		CloseSocket(Listener);
-		if (Sidecar.IsValid()) FPlatformProcess::TerminateProc(Sidecar, true);
+		if (Sidecar.IsValid())
+		{
+			if (FPlatformProcess::IsProcRunning(Sidecar)) FPlatformProcess::TerminateProc(Sidecar, true);
+			FPlatformProcess::CloseProc(Sidecar);
+		}
 	}
 
 private:
@@ -99,19 +105,73 @@ private:
 #endif
 	}
 
-	void StartSidecar(int32 BoundPort)
+	void StartSidecar()
 	{
-		FString Executable = GetEnvironmentVariable(TEXT("MESHY_DCC_SERVER_EXECUTABLE"));
-		if (Executable.IsEmpty()) Executable = TEXT("meshy-dcc-server.exe");
-		const FString Args = FString::Printf(
-			TEXT("sidecar --dcc unreal --host-rpc qtserver://127.0.0.1:%d --watch-pid %u --display-name UnrealEditor --adapter-version 0.2.0"),
-			BoundPort, FPlatformProcess::GetCurrentProcessId());
-		Sidecar = FPlatformProcess::CreateProc(*Executable, *Args, true, true, true, nullptr, 0, nullptr, nullptr);
-		if (!Sidecar.IsValid()) UE_LOG(LogMeshyDccUnreal, Error, TEXT("Failed to launch %s"), *Executable);
+		const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("MeshyDccUnreal"));
+		if (!Plugin.IsValid())
+		{
+			UE_LOG(LogMeshyDccUnreal, Error, TEXT("Cannot read the plugin version"));
+			return;
+		}
+		SidecarArgs = FString::Printf(
+			TEXT("sidecar --dcc unreal --host-rpc qtserver://127.0.0.1:%d --watch-pid %u --display-name UnrealEditor --adapter-version %s"),
+			Port, FPlatformProcess::GetCurrentProcessId(), *Plugin->GetDescriptor().VersionName);
+		const FString Override = GetEnvironmentVariable(TEXT("MESHY_DCC_SERVER_EXECUTABLE"));
+		if (!Override.IsEmpty())
+		{
+			SidecarCandidates.Add(Override);
+		}
+		else
+		{
+			TArray<FString> Directories;
+#if PLATFORM_WINDOWS
+			GetEnvironmentVariable(TEXT("PATH")).ParseIntoArray(Directories, TEXT(";"), true);
+			const TCHAR* Names[] = { TEXT("meshy-dcc.exe"), TEXT("meshy-dcc-server.exe") };
+#else
+			GetEnvironmentVariable(TEXT("PATH")).ParseIntoArray(Directories, TEXT(":"), true);
+			const TCHAR* Names[] = { TEXT("meshy-dcc"), TEXT("meshy-dcc-server") };
+#endif
+			for (const TCHAR* Name : Names)
+			{
+				for (const FString& Directory : Directories)
+				{
+					const FString Candidate = FPaths::Combine(Directory.TrimQuotes(), Name);
+					if (FPaths::FileExists(Candidate)) SidecarCandidates.AddUnique(Candidate);
+				}
+			}
+		}
+		LaunchNextSidecar();
 	}
 
-	bool Tick(float)
+	void LaunchNextSidecar()
 	{
+		while (SidecarCandidates.Num() > 0)
+		{
+			const FString Executable = SidecarCandidates[0];
+			SidecarCandidates.RemoveAt(0);
+			Sidecar = FPlatformProcess::CreateProc(*Executable, *SidecarArgs, true, true, true, nullptr, 0, nullptr, nullptr);
+			if (Sidecar.IsValid())
+			{
+				StartupTimeRemaining = 5.0f;
+				return;
+			}
+			UE_LOG(LogMeshyDccUnreal, Warning, TEXT("Failed to launch %s"), *Executable);
+		}
+		UE_LOG(LogMeshyDccUnreal, Error, TEXT("No usable sidecar executable. Set MESHY_DCC_SERVER_EXECUTABLE or check PATH."));
+	}
+
+	bool Tick(float DeltaTime)
+	{
+		// A client-only CLI can spawn successfully and then reject the subcommand.
+		if (StartupTimeRemaining > 0 && Sidecar.IsValid())
+		{
+			StartupTimeRemaining -= DeltaTime;
+			if (!FPlatformProcess::IsProcRunning(Sidecar))
+			{
+				FPlatformProcess::CloseProc(Sidecar);
+				LaunchNextSidecar();
+			}
+		}
 		if (!Client && Listener) Client = Listener->Accept(TEXT("MeshyDccSidecar"));
 		if (!Client) return true;
 
@@ -486,6 +546,9 @@ private:
 	FSocket* Client = nullptr;
 	TArray<uint8> ReceiveBuffer;
 	FProcHandle Sidecar;
+	FString SidecarArgs;
+	TArray<FString> SidecarCandidates;
+	float StartupTimeRemaining = 0.0f;
 #if ENGINE_MAJOR_VERSION >= 5
 	FTSTicker::FDelegateHandle TickHandle;
 #else

@@ -17,3 +17,16 @@ def test_plugin_declares_its_editor_module_and_meshy_branding() -> None:
     assert descriptor["CreatedByURL"] == "https://www.meshy.ai"
     required = {entry["Name"] for entry in descriptor["Plugins"] if not entry.get("Optional")}
     assert required == {"PythonScriptPlugin", "EditorScriptingUtilities"}
+
+
+def test_native_sidecar_uses_plugin_version_and_falls_back_on_early_exit() -> None:
+    source = PLUGIN_DESCRIPTOR.parent / "Source" / "MeshyDccUnreal" / "Private" / "MeshyDccUnrealModule.cpp"
+    text = source.read_text(encoding="utf-8")
+    launch = text[text.index("void StartSidecar(") : text.index("void HandleLine(")]
+    assert "Plugin->GetDescriptor().VersionName" in launch
+    assert "--adapter-version %s" in launch
+    assert launch.index("SidecarCandidates.Add(Override)") < launch.index('TEXT("PATH")')
+    for suffix in ("", ".exe"):
+        assert launch.index(f'TEXT("meshy-dcc{suffix}")') < launch.index(f'TEXT("meshy-dcc-server{suffix}")')
+    tick = launch[launch.index("bool Tick(") :]
+    assert tick.index("!FPlatformProcess::IsProcRunning(Sidecar)") < tick.index("LaunchNextSidecar()")
