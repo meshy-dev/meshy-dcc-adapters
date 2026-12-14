@@ -26,6 +26,9 @@ def test_native_sidecar_uses_plugin_version_and_falls_back_on_early_exit() -> No
     assert "Plugin->GetDescriptor().VersionName" in launch
     assert "--adapter-version %s" in launch
     assert launch.index("SidecarCandidates.Add(Override)") < launch.index('TEXT("PATH")')
+    windows = launch[launch.index("#if PLATFORM_WINDOWS") : launch.index("#else")]
+    assert windows.index('TEXT("PATH")') < windows.index('TEXT("LOCALAPPDATA")')
+    assert 'FPaths::Combine(LocalAppData, TEXT("meshy-dcc"), TEXT("bin"))' in windows
     for suffix in ("", ".exe"):
         assert launch.index(f'TEXT("meshy-dcc{suffix}")') < launch.index(f'TEXT("meshy-dcc-server{suffix}")')
     tick = launch[launch.index("bool Tick(") :]

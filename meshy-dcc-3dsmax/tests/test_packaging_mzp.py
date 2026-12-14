@@ -810,8 +810,29 @@ def test_core_04_mzp_uses_only_the_modern_wheel(tmp_path, monkeypatch):
     wheel = tmp_path / "meshy_dcc_core-0.4.0-cp38-abi3-win_amd64.whl"
     _metadata_wheel(wheel, "meshy-dcc-core", version="0.4.0", extra_files={"meshy_dcc_core/_core.pyd": b"abi3"})
     assert assembler._core_wheel_tags("0.4.0") == [("cp38", "abi3", "win_amd64")]
-    monkeypatch.setattr(assembler, "resolve_core_version", lambda root: "0.4.0")
-    monkeypatch.setattr(assembler, "download_core_wheels", lambda version, dest: [wheel])
+    index = {
+        "0.3.0": [
+            {"filename": f"meshy_dcc_core-0.3.0-{tag}-win_amd64.whl", "packagetype": "bdist_wheel"}
+            for tag in ("cp37-cp37m", "cp38-abi3")
+        ],
+        "0.4.0": [
+            {
+                "filename": wheel.name,
+                "packagetype": "bdist_wheel",
+                "url": wheel.as_uri(),
+                "digests": {"sha256": hashlib.sha256(wheel.read_bytes()).hexdigest()},
+            }
+        ],
+    }
+    response = mock.MagicMock()
+    response.__enter__.return_value.read.return_value = json.dumps({"releases": index}).encode()
+    monkeypatch.setattr(assembler.urllib.request, "urlopen", mock.Mock(return_value=response))
+
+    def download(url, dest):
+        assert url == wheel.as_uri()
+        Path(dest).write_bytes(wheel.read_bytes())
+
+    monkeypatch.setattr(assembler.urllib.request, "urlretrieve", download)
     from meshy_dcc_3dsmax.__version__ import __version__
 
     archive = assembler.assemble(ROOT, __version__, tmp_path / "out")

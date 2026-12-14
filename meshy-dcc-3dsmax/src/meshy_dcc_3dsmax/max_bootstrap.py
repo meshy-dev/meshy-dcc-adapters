@@ -225,7 +225,7 @@ def _server_binary_path() -> Path:
         if path.is_file():
             return path
 
-    suffix = ".exe" if os.name == "nt" else ""
+    suffix = ".exe" if sys.platform == "win32" else ""
     for name in ("meshy-dcc", "meshy-dcc-server"):
         for candidate in _server_candidates(name + suffix):
             if candidate.is_file() and (name == "meshy-dcc-server" or _supports_sidecar(candidate)):
@@ -264,6 +264,9 @@ def _server_candidates(binary_name: str) -> list[Path]:
     if scripts:
         candidates.append(Path(scripts) / binary_name)
     candidates.extend(Path(item.strip('"')) / binary_name for item in os.get_exec_path() if item)
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if sys.platform == "win32" and local_appdata and Path(local_appdata).is_absolute():
+        candidates.append(Path(local_appdata) / "meshy-dcc" / "bin" / binary_name)
     if site.USER_BASE:
         candidates.append(Path(site.USER_BASE) / ("Scripts" if os.name == "nt" else "bin") / binary_name)
     try:

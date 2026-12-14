@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 __all__ = [
@@ -46,8 +47,11 @@ def resolve_sidecar_binary() -> Path:
             return candidate
         raise SidecarBinaryError(f"Explicit {ENV_SIDECAR_BINARY} override is not a file: {override}")
 
-    suffix = ".exe" if os.name == "nt" else ""
+    suffix = ".exe" if sys.platform == "win32" else ""
     directories = dict.fromkeys(Path(item.strip('"')) for item in os.get_exec_path() if item)
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if sys.platform == "win32" and local_appdata and Path(local_appdata).is_absolute():
+        directories[Path(local_appdata) / "meshy-dcc" / "bin"] = None
     for name in ("meshy-dcc", "meshy-dcc-server"):
         for directory in directories:
             binary = directory / (name + suffix)

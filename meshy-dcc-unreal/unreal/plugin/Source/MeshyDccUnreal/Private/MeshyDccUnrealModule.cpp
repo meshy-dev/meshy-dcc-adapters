@@ -126,6 +126,11 @@ private:
 			TArray<FString> Directories;
 #if PLATFORM_WINDOWS
 			GetEnvironmentVariable(TEXT("PATH")).ParseIntoArray(Directories, TEXT(";"), true);
+			const FString LocalAppData = GetEnvironmentVariable(TEXT("LOCALAPPDATA"));
+			if (!LocalAppData.IsEmpty() && !FPaths::IsRelative(LocalAppData))
+			{
+				Directories.AddUnique(FPaths::Combine(LocalAppData, TEXT("meshy-dcc"), TEXT("bin")));
+			}
 			const TCHAR* Names[] = { TEXT("meshy-dcc.exe"), TEXT("meshy-dcc-server.exe") };
 #else
 			GetEnvironmentVariable(TEXT("PATH")).ParseIntoArray(Directories, TEXT(":"), true);
