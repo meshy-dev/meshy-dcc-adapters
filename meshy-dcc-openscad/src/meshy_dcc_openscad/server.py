@@ -14,6 +14,7 @@ from meshy_dcc_core import DccServerOptions
 from meshy_dcc_core.server_base import DccServerBase
 
 from .__version__ import __version__
+from ._scene_import_capability import publish_scene_import
 
 START_OPERATION_ENV = "MESHY_DCC_START_OPERATION_ID"
 _server: Optional["OpenscadMcpServer"] = None
@@ -59,6 +60,13 @@ class OpenscadMcpServer(DccServerBase):
             instance_type="standalone",
         )
         super().__init__(options=options)
+
+    def start(self, *, install_atexit_hook: bool = True) -> Any:
+        handle = super().start(install_atexit_hook=install_atexit_hook)
+        self._gateway_capabilities = publish_scene_import(
+            handle, getattr(self, "_gateway_capabilities", None)
+        )
+        return handle
 
     def _version_string(self):
         # The registry row names the host's version: the OpenSCAD this adapter drives.

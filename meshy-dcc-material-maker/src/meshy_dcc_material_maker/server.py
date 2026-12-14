@@ -14,6 +14,7 @@ from meshy_dcc_core import DccServerOptions, MinimalModeConfig
 from meshy_dcc_core.server_base import DccServerBase
 
 from .__version__ import __version__
+from ._scene_import_capability import publish_scene_import
 from .bridge import MaterialMakerCli
 from .project_install import read_project_config
 
@@ -76,6 +77,13 @@ class MaterialMakerMcpServer(DccServerBase):
             **kwargs,
         )
         super().__init__(options=options)
+
+    def start(self, *, install_atexit_hook: bool = True) -> Any:
+        handle = super().start(install_atexit_hook=install_atexit_hook)
+        self._gateway_capabilities = publish_scene_import(
+            handle, getattr(self, "_gateway_capabilities", None)
+        )
+        return handle
 
     def _version_string(self) -> str:
         return __version__
