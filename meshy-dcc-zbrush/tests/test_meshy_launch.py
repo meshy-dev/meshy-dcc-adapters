@@ -53,7 +53,7 @@ def test_setup_project_writes_a_script_launch_plan(tmp_path: Path, monkeypatch: 
         "argv": ["{executable}", "-script", str(bridge)],
         "version": "2026.2.0",
     }
-    assert (project / ".meshy-dcc" / ".gitignore").read_text(encoding="utf-8") == "*\n"
+    assert (project / ".meshy-dcc" / ".gitignore").read_text(encoding="utf-8") == setup.PROJECT_IGNORE
 
 
 def test_setup_project_reports_failure_as_json(tmp_path: Path, capsys) -> None:
@@ -283,3 +283,80 @@ def test_bridge_hands_the_zbrush_version_to_its_sidecar(monkeypatch: pytest.Monk
 
     monkeypatch.setenv("MESHY_DCC_ZBRUSH_VERSION", "2026.0")
     assert get_zbrush_version_string() == "2026.0"
+
+
+def test_project_uninstall_matches_one_receipt_and_preserves_other_files(tmp_path, monkeypatch, capsys):
+    from meshy_dcc_core import get_data_dir
+
+    import meshy_dcc_zbrush.install_lifecycle as lifecycle
+    import meshy_dcc_zbrush.project_setup as setup
+    from meshy_dcc_zbrush.cli import main
+
+    bridge = tmp_path / "mcp_socket_bridge.py"
+    bridge.touch()
+    host = tmp_path / "ZBrush.exe"
+    host.touch()
+    monkeypatch.setattr(setup, "bridge_script", lambda: bridge)
+    monkeypatch.setattr(lifecycle, "_probe_zbrush_host", lambda p: {"dcc_path": str(p), "zbrush_version": "2027.1"})
+    receipts = Path(get_data_dir()) / "installs"
+    receipts.mkdir(parents=True)
+
+    def install(name):
+        project = tmp_path / name
+        project.mkdir()
+        setup.setup_project(project, host)
+        receipt = receipts / f"zbrush-{name}.json"
+        receipt.write_text(json.dumps({"dcc_type": "zbrush", "project": str(project)}))
+        return project, receipt
+
+    project, receipt = install("first")
+    args = ["uninstall", "--dcc-path", str(host), "--yes", "--json"]
+    plan = project / setup.LAUNCH_PLAN_RELATIVE
+    assert main([*args, "--dry-run"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "planned"
+    assert plan.exists() and receipt.exists()
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["state"] == "uninstalled"
+    assert not plan.parent.exists() and not receipt.exists()
+
+    one, _ = install("one")
+    two, _ = install("two")
+    assert main(args) == 10
+    assert "--project" in json.loads(capsys.readouterr().out)["reason"]
+    ignore = one / ".meshy-dcc" / ".gitignore"
+    ignore.write_text("custom\n")
+    assert main([*args, "--project", str(one)]) == 0
+    assert not (one / setup.LAUNCH_PLAN_RELATIVE).exists()
+    assert ignore.read_text() == "custom\n"
+    other_plan = two / setup.LAUNCH_PLAN_RELATIVE
+    other_plan.write_text('{"dcc_type":"godot"}')
+    assert main(args) != 0
+    assert other_plan.exists()
+
+
+def test_project_uninstall_rejects_redirected_state_and_wrong_executable(tmp_path, monkeypatch, capsys):
+    import meshy_dcc_zbrush.install_lifecycle as lifecycle
+    import meshy_dcc_zbrush.project_setup as setup
+    from meshy_dcc_zbrush.cli import main
+
+    host = tmp_path / "ZBrush.exe"
+    host.touch()
+    monkeypatch.setattr(setup, "bridge_script", lambda: host)
+    monkeypatch.setattr(lifecycle, "_probe_zbrush_host", lambda p: {"dcc_path": str(p), "zbrush_version": "2027.1"})
+    setup.setup_project(tmp_path, host)
+    plan = tmp_path / setup.LAUNCH_PLAN_RELATIVE
+    args = ["uninstall", "--project", str(tmp_path), "--yes", "--json"]
+    assert main([*args, "--dcc-path", str(tmp_path / "other.exe")]) == 10
+    assert plan.is_file()
+    original = plan.read_bytes()
+    plan.write_text(json.dumps({**json.loads(original), "custom": True}))
+    assert main(args) == 10
+    assert plan.is_file()
+    plan.write_bytes(original)
+    redirected = tmp_path / "other"
+    redirected.mkdir()
+    (redirected / ".meshy-dcc").symlink_to(plan.parent, target_is_directory=True)
+    assert main(["uninstall", "--project", str(redirected), "--yes", "--json"]) == 10
+    assert plan.is_file()
+    assert main(args) == 0
+    assert not plan.exists()

@@ -19,10 +19,14 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from meshy_dcc_zbrush.__version__ import __version__
 
+if TYPE_CHECKING:
+    from meshy_dcc_zbrush.install_lifecycle import LifecycleRequest
+
+PROJECT_IGNORE = "# Meshy DCC for ZBrush\n*\n"
 LAUNCH_PLAN_RELATIVE = Path(".meshy-dcc") / "launch-plan.json"
 EXECUTABLE_ENV = "MESHY_DCC_ZBRUSH_EXECUTABLE"
 
@@ -53,7 +57,7 @@ def setup_project(project: Path, dcc_path: Path) -> dict[str, Any]:
     ignore = state / ".gitignore"
     if not ignore.exists():
         # The plan holds machine-local paths.
-        ignore.write_text("*\n", encoding="utf-8")
+        ignore.write_text(PROJECT_IGNORE, encoding="utf-8")
     plan = {
         "schema_version": 1,
         "dcc_type": "zbrush",
@@ -71,6 +75,133 @@ def setup_project(project: Path, dcc_path: Path) -> dict[str, Any]:
         "zbrush_version": host["zbrush_version"],
         "bridge": str(bridge),
     }
+
+
+def _linked(path: Path) -> bool:
+    from meshy_dcc_zbrush.install_lifecycle import _is_windows_reparse_point
+
+    return path.is_symlink() or _is_windows_reparse_point(path)
+
+
+def _read_object(path: Path) -> dict[str, Any]:
+    if _linked(path) or not path.is_file():
+        return {}
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _same_location(first: Path, second: Path) -> bool:
+    # Core can record a Windows path with an extended-length prefix.
+    try:
+        return first == second or first.samefile(second)
+    except (OSError, ValueError):
+        return False
+
+
+def _matches_plan(data: dict[str, Any], host: Optional[Path]) -> bool:
+    if set(data) != {"schema_version", "dcc_type", "argv", "executable", "version"}:
+        return False
+    argv = data["argv"]
+    exe = data["executable"]
+    if (
+        data["schema_version"] != 1
+        or data["dcc_type"] != "zbrush"
+        or not isinstance(argv, list)
+        or len(argv) != 3
+        or argv[:2] != ["{executable}", "-script"]
+        or not isinstance(argv[2], str)
+        or not Path(argv[2]).is_absolute()
+        or not _same_location(bridge_script(), Path(argv[2]))
+        or not isinstance(exe, str)
+        or not Path(exe).is_absolute()
+    ):
+        return False
+    executable = Path(exe)
+    return (
+        host is None
+        or _same_location(host, executable)
+        or (host.suffix.lower() == ".app" and host in executable.parents)
+    )
+
+
+def uninstall_project(request: LifecycleRequest) -> dict[str, Any]:
+    """Match Core's project receipts against the executable in each launch plan."""
+    from meshy_dcc_core import get_data_dir
+
+    from meshy_dcc_zbrush.install_lifecycle import EXIT_OK, EXIT_PREFLIGHT, LifecycleFailure, _result
+
+    selected = request.project.expanduser().resolve() if request.project else None
+    host = request.dcc_path.expanduser().resolve() if request.dcc_path else None
+    candidates: dict[Path, Optional[Path]] = {}
+    if selected is not None:
+        candidates[selected] = None
+    receipts = Path(get_data_dir()) / "installs"
+    if not _linked(receipts):
+        for receipt in receipts.glob("zbrush-*.json"):
+            record = _read_object(receipt)
+            raw = record.get("project")
+            if record.get("dcc_type") != "zbrush" or not isinstance(raw, str) or not Path(raw).is_absolute():
+                continue
+            project = Path(raw)
+            if _linked(project) or not project.is_dir():
+                continue
+            if selected is None or _same_location(project, selected):
+                candidates[selected or project] = receipt
+
+    matches = []
+    for project, receipt in candidates.items():
+        plan = project / LAUNCH_PLAN_RELATIVE
+        if _linked(plan.parent):
+            continue
+        data = _read_object(plan)
+        if _matches_plan(data, host):
+            matches.append((plan, receipt, data))
+    if len(matches) != 1:
+        raise LifecycleFailure(
+            EXIT_PREFLIGHT, "project", f"Found {len(matches)} matching ZBrush projects. Pass --project to select one."
+        )
+    plan, receipt, data = matches[0]
+    detected = {"project": str(plan.parent.parent), "dcc_path": data["executable"]}
+    if request.dry_run or not request.yes:
+        return _result(
+            request,
+            status="planned",
+            exit_code=EXIT_OK,
+            stage="plan",
+            detected=detected,
+            reason=f"Pass --yes to remove {plan}",
+            receipt=receipt,
+        )
+    if _linked(plan.parent) or _read_object(plan) != data:
+        raise LifecycleFailure(EXIT_PREFLIGHT, "project", "The project launch plan changed")
+    ignore = plan.parent / ".gitignore"
+    expected = PROJECT_IGNORE.replace("\n", os.linesep).encode()
+    if (
+        not _linked(ignore)
+        and ignore.is_file()
+        and ignore.stat().st_size == len(expected)
+        and ignore.read_bytes() == expected
+    ):
+        ignore.unlink()
+    plan.unlink()
+    try:
+        plan.parent.rmdir()
+    except OSError:
+        pass
+    if receipt is not None:
+        receipt.unlink()
+    return _result(
+        request,
+        status="uninstalled",
+        exit_code=EXIT_OK,
+        stage="complete",
+        changed=True,
+        reason=f"Removed {plan}",
+        detected=detected,
+    )
 
 
 def main(argv: Optional[list[str]] = None) -> int:
