@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4 (unreleased)
+
+- Support Meshy DCC Core 0.4.x.
+
 ## 0.1.3 (2026-11-09)
 
 - Rebuild with meshy-dcc-core 0.2.4. A sidecar of the same Core version no

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 (unreleased)
+
+- Support Meshy DCC Core 0.4.x.
+
 ## 0.1.4 (2026-12-05)
 
 - Support toolset descriptions on Unreal Engine 5.8 and newer, and load bundled Python modules first.

@@ -11,7 +11,7 @@ metadata:
   meshy-dcc:
     dcc: sketchup
     layer: domain
-    version: "0.1.0"
+    version: "0.1.1"
     stage: lookdev
     search-hint: "SketchUp materials colors textures PBR metallic roughness normal ambient occlusion assign front back face remove"
     tags: "sketchup,materials,lookdev,textures"

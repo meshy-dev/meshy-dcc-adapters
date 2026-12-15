@@ -11,7 +11,7 @@ metadata:
   meshy-dcc:
     dcc: sketchup
     layer: domain
-    version: "0.1.0"
+    version: "0.1.1"
     stage: session
     search-hint: "SketchUp session inspect entities save copy validate import export SKP DAE STL GLB"
     tags: "sketchup,session,model,interchange"

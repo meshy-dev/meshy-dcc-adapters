@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4 (unreleased)
+
+- Support Meshy DCC Core 0.4.x.
+
 ## 0.1.3 (2026-11-09)
 
 - A call that opens FreeCAD's GUI (`render_view`, and any call given

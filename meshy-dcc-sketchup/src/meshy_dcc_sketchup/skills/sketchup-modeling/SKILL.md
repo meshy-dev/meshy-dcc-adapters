@@ -11,7 +11,7 @@ metadata:
   meshy-dcc:
     dcc: sketchup
     layer: domain
-    version: "0.1.0"
+    version: "0.1.1"
     stage: modeling
     search-hint: "SketchUp create box cylinder group transform rename erase select persistent entity id"
     tags: "sketchup,modeling,geometry,transform"
