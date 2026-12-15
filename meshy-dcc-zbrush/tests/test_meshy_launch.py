@@ -360,3 +360,45 @@ def test_project_uninstall_rejects_redirected_state_and_wrong_executable(tmp_pat
     assert plan.is_file()
     assert main(args) == 0
     assert not plan.exists()
+
+
+@pytest.mark.parametrize("env_name", ["ZBRUSH_PLUGIN_PATH", "ZBRUSH_USER_ASSETS_DIR"])
+@pytest.mark.parametrize("shared", [False, True])
+def test_project_uninstall_requires_explicit_shared_target(tmp_path, monkeypatch, capsys, env_name, shared):
+    from meshy_dcc_core import get_data_dir
+
+    import meshy_dcc_zbrush.install_lifecycle as lifecycle
+    import meshy_dcc_zbrush.project_setup as setup
+    from meshy_dcc_zbrush.cli import main
+
+    project = tmp_path / "work"
+    project.mkdir()
+    host = tmp_path / "ZBrush.exe"
+    host.touch()
+    monkeypatch.setattr(setup, "bridge_script", lambda: host)
+    monkeypatch.setattr(lifecycle, "_probe_zbrush_host", lambda p: {"dcc_path": str(p), "zbrush_version": "2027.1"})
+    setup.setup_project(project, host)
+    plan = project / setup.LAUNCH_PLAN_RELATIVE
+    receipt = Path(get_data_dir()) / "installs" / "zbrush-project.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(json.dumps({"dcc_type": "zbrush", "project": str(project)}))
+    assets = tmp_path / "plugins"
+    assets.mkdir()
+    monkeypatch.delenv("ZBRUSH_PLUGIN_PATH", raising=False)
+    monkeypatch.delenv("ZBRUSH_USER_ASSETS_DIR", raising=False)
+    monkeypatch.setenv(env_name, str(assets))
+    legacy = assets / lifecycle.RECEIPT_RELATIVE
+    args = ["uninstall", "--dcc-path", str(host), "--yes", "--json"]
+    if shared:
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text('{"adapter":"zbrush"}')
+        assert main(args) == 10
+        reason = json.loads(capsys.readouterr().out)["reason"]
+        assert "--asset-dir" in reason and "--project" in reason
+        assert plan.exists() and receipt.exists()
+        args.extend(["--project", str(project)])
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["state"] == "uninstalled"
+    assert not plan.exists() and not receipt.exists()
+    if shared:
+        assert legacy.read_text() == '{"adapter":"zbrush"}'

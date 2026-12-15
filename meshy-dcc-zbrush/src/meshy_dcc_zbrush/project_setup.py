@@ -131,7 +131,7 @@ def uninstall_project(request: LifecycleRequest) -> dict[str, Any]:
     """Match Core's project receipts against the executable in each launch plan."""
     from meshy_dcc_core import get_data_dir
 
-    from meshy_dcc_zbrush.install_lifecycle import EXIT_OK, EXIT_PREFLIGHT, LifecycleFailure, _result
+    from meshy_dcc_zbrush.install_lifecycle import EXIT_OK, EXIT_PREFLIGHT, RECEIPT_RELATIVE, LifecycleFailure, _result
 
     selected = request.project.expanduser().resolve() if request.project else None
     host = request.dcc_path.expanduser().resolve() if request.dcc_path else None
@@ -159,6 +159,16 @@ def uninstall_project(request: LifecycleRequest) -> dict[str, Any]:
         data = _read_object(plan)
         if _matches_plan(data, host):
             matches.append((plan, receipt, data))
+    if selected is None:
+        # An environment hint can signal ambiguity, never consent to remove shared files.
+        roots = [os.environ.get("ZBRUSH_USER_ASSETS_DIR")]
+        roots.extend(os.environ.get("ZBRUSH_PLUGIN_PATH", "").split(os.pathsep))
+        if any((Path(root) / RECEIPT_RELATIVE).is_file() for root in roots if root):
+            raise LifecycleFailure(
+                EXIT_PREFLIGHT,
+                "project",
+                "Found a shared ZBrush receipt. Pass --project for a project or --asset-dir for the shared installation.",
+            )
     if len(matches) != 1:
         raise LifecycleFailure(
             EXIT_PREFLIGHT, "project", f"Found {len(matches)} matching ZBrush projects. Pass --project to select one."

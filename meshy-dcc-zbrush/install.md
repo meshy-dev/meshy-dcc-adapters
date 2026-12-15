@@ -35,7 +35,10 @@ Running it again rewrites the plan.
 To remove the setup, use the same package that wrote the plan. The command
 looks up installed projects by their recorded ZBrush executable. Pass
 `--project /path/to/folder` when more than one project matches or when you
-ran `setup-project` directly without a Core receipt.
+ran `setup-project` directly without a Core receipt. If a shared installation
+receipt is also present in a configured ZBrush folder, choose the target
+explicitly with `--project` or `--asset-dir`. Only `--asset-dir` selects the
+shared installer for removal.
 
 ```bash
 meshy-dcc-zbrush uninstall --dcc-path <ZBrush> --yes --json

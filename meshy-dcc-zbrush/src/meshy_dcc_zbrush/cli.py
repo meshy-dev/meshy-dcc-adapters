@@ -49,7 +49,7 @@ def _lifecycle_main(argv: list[str]) -> int:
         "--asset-dir",
         type=Path,
         default=None,
-        help="ZBrush Asset Directory (or set ZBRUSH_USER_ASSETS_DIR)",
+        help="ZBrush Asset Directory (required for shared-plugin uninstall)",
     )
     parser.add_argument("--socket-host", default="127.0.0.1")
     parser.add_argument("--socket-port", type=int, default=19876)
@@ -62,7 +62,7 @@ def _lifecycle_main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if args.project is not None and (args.operation != "uninstall" or args.asset_dir is not None):
         parser.error("--project is for uninstall and cannot be combined with --asset-dir")
-    if args.asset_dir is None and args.project is None:
+    if args.asset_dir is None and args.operation != "uninstall":
         args.asset_dir = _asset_dir_from_environment()
     request = LifecycleRequest(
         operation=args.operation,
