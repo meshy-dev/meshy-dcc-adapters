@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4 (unreleased)
+
+- Support Meshy DCC Core 0.4.x.
+
 ## 0.1.3 (2026-11-09)
 
 - Model handoff and renderer inspection now compile on Unity 6.6, which removed

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "meshy-dcc-touchdesigner"
-version = "0.1.0"
+version = "0.1.1"
 description = "TouchDesigner adapter for Meshy DCC: typed, main-thread-safe operator graph tools inside TouchDesigner"
 authors = [{ name = "Meshy", email = "support@meshy.ai" }]
 readme = "README.md"

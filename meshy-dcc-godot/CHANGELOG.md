@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 (unreleased)
+
+- Support Meshy DCC Core 0.4.x.
+
 ## 0.1.4 (2026-12-05)
 
 - Negotiate WebSocket message capacity, resolve global scripts and scene paths, and report structured skill errors and timeouts.
