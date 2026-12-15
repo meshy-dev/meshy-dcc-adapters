@@ -1445,3 +1445,64 @@ def test_find_server_executable_uses_interpreter_scripts_directory(tmp_path, mon
     monkeypatch.setattr(install.shutil, "which", lambda name: None)
 
     assert install._find_server_executable() == executable.resolve()
+
+
+@pytest.mark.parametrize("folder", ["SketchUp", "SketchUp 2022"])
+def test_native_year_selects_windows_profile_even_after_relocation(tmp_path, monkeypatch, folder):
+    host = tmp_path / folder / "SketchUp" / "SketchUp.exe"
+    host.parent.mkdir(parents=True)
+    host.write_bytes(b"MZ")
+    profile = tmp_path / "Roaming" / "SketchUp" / "SketchUp 2027" / "SketchUp" / "Plugins"
+    profile.parent.mkdir(parents=True)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(install, "_windows_file_version", lambda _: "27.0.264.0")
+
+    assert install._resolve_host_and_plugins(None, host) == (profile.resolve(), host.resolve())
+    other = tmp_path / "SketchUp 2022" / "Plugins"
+    other.parent.mkdir(exist_ok=True)
+    with pytest.raises(install.InstallFailure, match="different SketchUp versions"):
+        install._resolve_host_and_plugins(other, host)
+
+
+def test_native_year_from_macos_bundle_with_path_fallback(tmp_path, monkeypatch):
+    import plistlib
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    bundle = tmp_path / "SketchUp.app"
+    host = bundle / "Contents" / "MacOS" / "SketchUp"
+    host.parent.mkdir(parents=True)
+    host.write_bytes(b"host")
+    profile = tmp_path / "SketchUp 2027" / "SketchUp" / "Plugins"
+    profile.parent.mkdir(parents=True)
+    info = bundle / "Contents" / "Info.plist"
+    info.write_bytes(plistlib.dumps({"CFBundleName": "SketchUp", "CFBundleVersion": "27.0.1"}))
+    assert install._resolve_host_and_plugins(profile, bundle) == (profile.resolve(), host.resolve())
+
+    info.write_bytes(plistlib.dumps({"CFBundleName": "SketchUp"}))
+    relocated = profile.parent.parent / "SketchUp.app"
+    bundle.rename(relocated)
+    assert install._resolve_host_and_plugins(profile, relocated)[0] == profile.resolve()
+
+
+def test_native_year_uses_windows_file_version_over_product_version(tmp_path, monkeypatch):
+    import ctypes
+    from ctypes import wintypes
+
+    host = tmp_path / "SketchUp.exe"
+    host.write_bytes(b"MZ")
+    fixed = (wintypes.DWORD * 6)(0xFEEF04BD, 0, 27 << 16, 264 << 16, 26 << 16, 0)
+    translation = (wintypes.WORD * 2)(0x409, 1200)
+    name = ctypes.create_unicode_buffer("SketchUp")
+
+    def query(buffer, key, pointer, length):
+        field = {"\\": fixed, "\\VarFileInfo\\Translation": translation}.get(key, name)
+        pointer._obj.value = ctypes.addressof(field)
+        length._obj.value = ctypes.sizeof(field)
+        return True
+
+    dll = Mock()
+    dll.GetFileVersionInfoSizeW.return_value = 256
+    dll.VerQueryValueW.side_effect = query
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **kw: dll, raising=False)
+    assert install._windows_file_version(host) == "27.0.264.0"

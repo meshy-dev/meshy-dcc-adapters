@@ -194,11 +194,11 @@ def pending_addon_backups(destination: Path) -> list[Path]:
     return pending
 
 
-def _editor_plugins_bodies(content: str) -> list[tuple[int, int]]:
+def _section_bodies(content: str, name: str) -> list[tuple[int, int]]:
     sections = list(_SECTION_RE.finditer(content))
     bodies = []
     for index, section in enumerate(sections):
-        if section.group(1).strip() != "editor_plugins":
+        if section.group(1).strip() != name:
             continue
         bodies.append(
             (
@@ -209,15 +209,43 @@ def _editor_plugins_bodies(content: str) -> list[tuple[int, int]]:
     return bodies
 
 
+_RUNTIME_PEER = re.compile(
+    r'(?m)^[ \t]*MeshyDccRuntimePeer[ \t]*=[ \t]*'
+    r'"\*res://addons/meshy_dcc_godot/runtime_peer\.gd"[ \t]*(?:\r?\n|$)'
+)
+
+
+def remove_runtime_peer(content: str) -> str:
+    """Remove only the exact singleton registered by the editor plugin."""
+    for start, end in reversed(_section_bodies(content, "autoload")):
+        content = content[:start] + _RUNTIME_PEER.sub("", content[start:end]) + content[end:]
+    return content
+
+
+def generated_uids(owned_files: Iterable[Path]) -> dict[Path, str]:
+    """Bind editor-generated UID files to their receipt-owned scripts."""
+    generated = {}
+    for script in owned_files:
+        if script.suffix != ".gd":
+            continue
+        uid = script.with_suffix(".gd.uid")
+        if not uid.exists() or uid.stat().st_size > 64:
+            continue
+        data = read_regular_bytes(uid, "uid_not_regular")
+        if re.fullmatch(rb"uid://[a-z0-9]+(?:\r?\n)?", data):
+            generated[uid] = hashlib.sha256(data).hexdigest()
+    return generated
+
+
 def _editor_plugins_body(content: str) -> tuple[int, int] | None:
-    bodies = _editor_plugins_bodies(content)
+    bodies = _section_bodies(content, "editor_plugins")
     return bodies[-1] if bodies else None
 
 
 def _enabled_assignment(content: str) -> re.Match[str] | None:
     assignments = [
         assignment
-        for start, end in _editor_plugins_bodies(content)
+        for start, end in _section_bodies(content, "editor_plugins")
         for assignment in _ENABLED_RE.finditer(content, start, end)
     ]
     return assignments[-1] if assignments else None
@@ -571,6 +599,9 @@ def write_receipt(
     destination: Path,
     *,
     plugin_config_action: str,
+    runtime_peer_preexisting: bool | None,
+    owns_ignore: bool,
+    launch_hashes: dict[str, str],
     godot: dict[str, Any],
     python: Path,
 ) -> Path:
@@ -600,9 +631,13 @@ def write_receipt(
         "destination": str(destination),
         "owned_files": owned_files,
         "plugin_config_action": plugin_config_action,
+        "owns_ignore": owns_ignore,
+        "launch_hashes": launch_hashes,
         "godot": {"path": str(godot["path"]), "version": str(godot["version"])},
         "python": str(python.absolute()),
     }
+    if runtime_peer_preexisting is not None:
+        receipt["runtime_peer_preexisting"] = runtime_peer_preexisting
     atomic_write(target, json.dumps(receipt, indent=2, sort_keys=True) + "\n")
     return target
 
@@ -614,6 +649,8 @@ def validate_receipt(project: Path) -> tuple[dict[str, Any], list[Path]]:
     target = receipt_path(project)
     _lstat_directory(project, "project_root_not_regular")
     _ensure_tree_safe(destination)
+    _lstat_directory(target.parent.parent, "metadata_not_regular")
+    _lstat_directory(target.parent, "receipts_not_regular")
     try:
         loaded = json.loads(read_regular_bytes(target, "receipt_not_regular").decode("utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
@@ -632,6 +669,19 @@ def validate_receipt(project: Path) -> tuple[dict[str, Any], list[Path]]:
         "godot": dict,
         "python": str,
     }
+    # Older receipts predate ownership tracking for these two files/settings.
+    for key in ("runtime_peer_preexisting", "owns_ignore"):
+        if key in loaded:
+            required_types[key] = bool
+    if "launch_hashes" in loaded:
+        required_types["launch_hashes"] = dict
+        hashes = loaded["launch_hashes"]
+        if (
+            not isinstance(hashes, dict)
+            or set(hashes) - {"plan", "config"}
+            or any(not isinstance(h, str) or not _SHA256_RE.fullmatch(h) for h in hashes.values())
+        ):
+            raise ReceiptError("receipt_launch_hashes_invalid")
     if set(loaded) != set(required_types):
         raise ReceiptError("receipt_fields_invalid")
     if any(type(loaded.get(key)) is not value for key, value in required_types.items()):

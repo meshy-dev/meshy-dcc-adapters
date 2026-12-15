@@ -43,12 +43,13 @@ def _lifecycle_main(argv: list[str]) -> int:
         "--dry-run", action="store_true", help="Run preflight and print the plan without changing files"
     )
     parser.add_argument("--dcc-path", type=Path, default=os.environ.get("ZBRUSH_EXECUTABLE"))
+    parser.add_argument("--project", type=Path, help="Project folder to uninstall from")
     parser.add_argument("--python", type=Path, default=Path(sys.executable), dest="python_path")
     parser.add_argument(
         "--asset-dir",
         type=Path,
-        default=_asset_dir_from_environment(),
-        help="ZBrush Asset Directory (or set ZBRUSH_USER_ASSETS_DIR)",
+        default=None,
+        help="ZBrush Asset Directory (required for shared-plugin uninstall)",
     )
     parser.add_argument("--socket-host", default="127.0.0.1")
     parser.add_argument("--socket-port", type=int, default=19876)
@@ -59,6 +60,10 @@ def _lifecycle_main(argv: list[str]) -> int:
     )
     parser.add_argument("--sha256", help="Expected SHA-256 for --plugin-archive")
     args = parser.parse_args(argv)
+    if args.project is not None and (args.operation != "uninstall" or args.asset_dir is not None):
+        parser.error("--project is for uninstall and cannot be combined with --asset-dir")
+    if args.asset_dir is None and args.operation != "uninstall":
+        args.asset_dir = _asset_dir_from_environment()
     request = LifecycleRequest(
         operation=args.operation,
         mode=args.mode,
@@ -66,6 +71,7 @@ def _lifecycle_main(argv: list[str]) -> int:
         dcc_path=Path(args.dcc_path) if args.dcc_path else None,
         python_path=args.python_path,
         asset_dir=args.asset_dir,
+        project=args.project,
         yes=args.yes,
         dry_run=args.dry_run,
         socket_host=args.socket_host,

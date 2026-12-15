@@ -873,19 +873,10 @@ def _resolve_explicit_host_path(value: Path) -> Path:
         host = next((path for path in choices if path.is_file()), host)
     if not host.is_file():
         raise InstallFailure(EXIT_PREFLIGHT, "host", f"SketchUp host path not found: {host}")
-    version = _plugin_dir_version(host)
-    if version < MIN_SKETCHUP_VERSION:
-        raise InstallFailure(
-            EXIT_PREFLIGHT,
-            "host_version",
-            f"SketchUp {version or 'unknown'} is unsupported; "
-            f"version {MIN_SKETCHUP_VERSION} or newer is required",
-        )
-    _probe_sketchup_host(host, version)
     return host
 
 
-def _probe_sketchup_host(host: Path, expected_year: int) -> str:
+def _probe_sketchup_host(host: Path, expected_year: Optional[int]) -> int:
     try:
         size = host.stat().st_size
     except OSError as exc:
@@ -897,21 +888,22 @@ def _probe_sketchup_host(host: Path, expected_year: int) -> str:
     if size <= 0:
         raise InstallFailure(EXIT_PREFLIGHT, "host", "SketchUp host executable is empty")
     version = _native_host_version(host)
-    parsed = _numeric_version_tuple(version, minimum_components=1, maximum_components=4)
-    if parsed is None:
+    # A folder name is only a hint when a verified product has no version.
+    year = _sketchup_product_year(version) if version else _plugin_dir_version(host)
+    if not year or year < MIN_SKETCHUP_VERSION:
         raise InstallFailure(
             EXIT_PREFLIGHT,
             "host_version",
-            "SketchUp host returned a noncanonical native version",
+            f"SketchUp {year or 'unknown'} is unsupported; "
+            f"version {MIN_SKETCHUP_VERSION} or newer is required",
         )
-    product_year = parsed[0] if parsed[0] >= 2000 else 2000 + parsed[0]
-    if product_year != expected_year:
+    if expected_year is not None and year != expected_year:
         raise InstallFailure(
             EXIT_PREFLIGHT,
             "host_version",
-            f"SketchUp native version {version} does not match the {expected_year} profile",
+            "--dcc-path and --plugins-dir select different SketchUp versions",
         )
-    return version
+    return year
 
 
 def _native_host_version(host: Path) -> str:
@@ -1027,11 +1019,13 @@ def _windows_file_version(host: Path) -> str:
         or not ctypes.wstring_at(product_name).strip().lower().startswith("sketchup")
     ):
         raise InstallFailure(EXIT_PREFLIGHT, "host", "native executable is not SketchUp")
+    if not info.file_version_ms and not info.file_version_ls:
+        return ""
     components = (
-        info.product_version_ms >> 16,
-        info.product_version_ms & 0xFFFF,
-        info.product_version_ls >> 16,
-        info.product_version_ls & 0xFFFF,
+        info.file_version_ms >> 16,
+        info.file_version_ms & 0xFFFF,
+        info.file_version_ls >> 16,
+        info.file_version_ls & 0xFFFF,
     )
     return ".".join(str(component) for component in components)
 
@@ -1063,6 +1057,8 @@ def _discover_host_for_version(version: int) -> Optional[Path]:
                 folder = Path(os.environ[variable]) / "SketchUp" / f"SketchUp {version}"
                 candidates.append(folder / "SketchUp" / "SketchUp.exe")
                 candidates.append(folder / "SketchUp.exe")
+                candidates.append(folder.parent / "SketchUp" / "SketchUp.exe")
+                candidates.append(folder.parent / "SketchUp.exe")
     elif sys.platform == "darwin":
         # The system Applications folder first, then the user's own.
         for applications in (Path("/Applications"), Path.home() / "Applications"):
@@ -1093,17 +1089,13 @@ def _resolve_host_and_plugins(
     if plugins_value is not None:
         plugins_dir = _resolve_plan_plugins_dir(plugins_value)
         host = _resolve_explicit_host_path(dcc_path) if dcc_path is not None else None
-        if host is not None and _plugin_dir_version(host) != _plugin_dir_version(plugins_dir):
-            raise InstallFailure(
-                EXIT_PREFLIGHT,
-                "host_version",
-                "--dcc-path and --plugins-dir select different SketchUp versions",
-            )
+        if host is not None:
+            _probe_sketchup_host(host, _plugin_dir_version(plugins_dir))
         return plugins_dir, host
 
     if dcc_path is not None:
         host = _resolve_explicit_host_path(dcc_path)
-        version = _plugin_dir_version(host)
+        version = _probe_sketchup_host(host, None)
         plugins_dir = next(
             (path for path in discover_plugin_dirs() if _plugin_dir_version(path) == version),
             None,

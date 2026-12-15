@@ -99,6 +99,7 @@ class LifecycleRequest:
     dry_run: bool = False
     socket_host: str = "127.0.0.1"
     socket_port: int = 19876
+    project: Optional[Path] = None
 
 
 class LifecycleFailure(RuntimeError):
@@ -2805,6 +2806,10 @@ def run_lifecycle(
         operation = request.operation.lower()
         if operation not in {"install", "status", "verify", "uninstall", "upgrade"}:
             raise LifecycleFailure(EXIT_PREFLIGHT, "operation", f"Unsupported lifecycle operation: {operation}")
+        if operation == "uninstall" and request.asset_dir is None:
+            from meshy_dcc_zbrush.project_setup import uninstall_project
+
+            return uninstall_project(request)
         detected = _preflight(request, require_paths=True)
         if operation == "status":
             return _status(request, detected)

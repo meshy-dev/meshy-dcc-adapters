@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Sequence
 
+from .__version__ import __version__
 from .install_contract import (
     INSTALL_EXIT_INSTALL,
     INSTALL_EXIT_OK,
@@ -30,7 +31,7 @@ from .install_contract import (
 from .install_project import (
     PLUGIN_PATH as PLUGIN_PATH,
 )
-from .install_project import ReceiptError
+from .install_project import ReceiptError, generated_uids, remove_runtime_peer
 from .install_project import (
     addon_source as addon_source,
 )
@@ -80,7 +81,6 @@ from .install_project import (
     write_receipt as _write_receipt,
 )
 from .install_verify import verify as _run_verify
-from .__version__ import __version__
 
 MIN_GODOT_VERSION = (4, 4, 0)
 MIN_CORE_VERSION = (0, 2, 0)
@@ -1026,6 +1026,16 @@ def _run_install(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     except UnicodeDecodeError as exc:
         raise ReceiptError("project_file_unreadable") from exc
     updated_config, config_action = _enable_plugin(original_config)
+    prior = state["receipt"] or {}
+    if config_action == "preexisting" and prior:
+        config_action = prior["plugin_config_action"]
+    # An upgrade cannot establish whether a legacy registration predated install.
+    peer_existed = (
+        prior.get("runtime_peer_preexisting")
+        if prior
+        else remove_runtime_peer(original_config) != original_config
+    )
+    owns_ignore = prior.get("owns_ignore", False)
     previous_receipt_bytes = (
         _read_regular_bytes(previous_receipt, "receipt_not_regular")
         if os.path.lexists(previous_receipt)
@@ -1054,6 +1064,9 @@ def _run_install(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             project,
             destination,
             plugin_config_action=config_action,
+            runtime_peer_preexisting=peer_existed,
+            owns_ignore=owns_ignore,
+            launch_hashes=_recorded_launch_hashes(project, prior),
             godot=godot,
             python=args.python,
         )
@@ -1216,7 +1229,20 @@ def _installed_result(
         # On Windows the EditorPlugin starts the package's Python itself: the
         # sidecar launcher is a .cmd, which CreateProcess would hand to cmd.exe.
         python = Path(sys.executable) if os.name == "nt" else None
-        _write_launch_files(project, godot, args.sidecar, python)
+        identity = _regular_file_identity(receipt, "receipt_not_regular")
+        original = _read_regular_bytes(receipt, "receipt_not_regular")
+        record = json.loads(original)
+        hashes, created_ignore = _write_launch_files(project, godot, args.sidecar, python)
+        if hashes != record.get("launch_hashes") or created_ignore:
+            record["launch_hashes"] = hashes
+            if created_ignore:
+                record["owns_ignore"] = True
+            _atomic_write(
+                receipt,
+                json.dumps(record, indent=2, sort_keys=True) + "\n",
+                expected_identity=identity,
+                expected_content=original,
+            )
     result = _plan_result(project)
     result.update(
         status="requires_restart",
@@ -1271,6 +1297,7 @@ def _install_is_current(state: dict[str, Any], godot: dict[str, Any], python: Pa
         receipt is None
         or receipt["adapter_version"] != __version__
         or receipt["godot"]["path"] != str(godot["path"])
+        or receipt["godot"]["version"] != str(godot["version"])
         or receipt["python"] != str(python.absolute())
     ):
         return False
@@ -1287,9 +1314,30 @@ def _install_is_current(state: dict[str, Any], godot: dict[str, Any], python: Pa
     return owned == packaged
 
 
+def _launch_plan(godot: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "dcc_type": "godot",
+        "executable": str(godot["path"]),
+        "argv": ["{executable}", "--editor", "--path", "{project}"],
+        "version": str(godot["version"]),
+        "project_markers": ["project.godot"],
+    }
+
+
+def _launch_hash(data: dict[str, Any]) -> str:
+    return _sha256_bytes(json.dumps(data, sort_keys=True).encode("utf-8"))
+
+
+def _plan_hash(plan: dict[str, Any]) -> str:
+    # Godot may have been updated in place. Bind the executable, arguments
+    # and project markers independently of the reported release number.
+    return _launch_hash({k: v for k, v in plan.items() if k != "version"})
+
+
 def _write_launch_files(
     project: Path, godot: dict[str, Any], sidecar: Path, python: Path | None = None
-) -> None:
+) -> tuple[dict[str, str], bool]:
     """Record how start-instance opens this project and where the sidecar lives.
 
     Rewritten on every install: a newer adapter package moves the sidecar.
@@ -1299,16 +1347,11 @@ def _write_launch_files(
     state_dir = project / ".meshy-dcc"
     state_dir.mkdir(parents=True, exist_ok=True)
     ignore = state_dir / ".gitignore"
-    if not ignore.exists():
-        ignore.write_text("*\n", encoding="utf-8")
-    plan = {
-        "schema_version": 1,
-        "dcc_type": "godot",
-        "executable": str(godot["path"]),
-        "argv": ["{executable}", "--editor", "--path", "{project}"],
-        "version": str(godot["version"]),
-        "project_markers": ["project.godot"],
-    }
+    created_ignore = not os.path.lexists(ignore)
+    if created_ignore:
+        with ignore.open("x", encoding="utf-8") as stream:
+            stream.write("*\n")
+    plan = _launch_plan(godot)
     config = {
         "schema_version": 1,
         "owner": CONFIG_OWNER,
@@ -1319,24 +1362,75 @@ def _write_launch_files(
         config["python"] = str(python)
     _atomic_write(project / LAUNCH_PLAN_RELATIVE_PATH, json.dumps(plan, indent=2) + "\n")
     _atomic_write(project / SIDECAR_CONFIG_RELATIVE_PATH, json.dumps(config, indent=2) + "\n")
+    return {"plan": _plan_hash(plan), "config": _launch_hash(config)}, created_ignore
 
 
-def _remove_launch_files(project: Path) -> None:
-    """Remove the launch plan and sidecar config that install wrote."""
-    config = project / SIDECAR_CONFIG_RELATIVE_PATH
+def _remove_bootstrap_status(project: Path) -> None:
+    status = project / ".godot" / "meshy_dcc_godot_bootstrap.json"
     try:
-        owned = json.loads(config.read_text(encoding="utf-8")).get("owner") == CONFIG_OWNER
-    except (OSError, ValueError, AttributeError):
-        owned = False
-    if not owned:
+        _directory_identity(status.parent)
+        data = json.loads(_read_regular_bytes(status, "bootstrap_not_regular"))
+    except (OSError, ValueError):
         return
-    plan_path = project / LAUNCH_PLAN_RELATIVE_PATH
+    if (
+        isinstance(data, dict)
+        and set(data) == {"status", "message", "engine_version"}
+        and data["status"] in ("starting", "ready", "stopped")
+        and data["message"] == ""
+        and isinstance(data["engine_version"], str)
+    ):
+        status.unlink()
+
+
+def _launch_data(path: Path) -> dict[str, Any]:
     try:
-        if json.loads(plan_path.read_text(encoding="utf-8")).get("dcc_type") == "godot":
-            plan_path.unlink()
-    except (OSError, ValueError, AttributeError):
-        pass
-    config.unlink()
+        data = json.loads(_read_regular_bytes(path, "launch_file_not_regular"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _recorded_launch_hashes(project: Path, receipt: dict[str, Any]) -> dict[str, str]:
+    if not receipt:
+        return {}
+    if "launch_hashes" in receipt:
+        return receipt["launch_hashes"]
+    # Migrate older package installs before replacing their host metadata.
+    data = _launch_data(project / SIDECAR_CONFIG_RELATIVE_PATH)
+    if (
+        data.get("owner") != CONFIG_OWNER
+        or data.get("schema_version") != 1
+        or data.get("adapter_version") != receipt["adapter_version"]
+        or not isinstance(data.get("sidecar"), str)
+        or ("python" in data and not isinstance(data["python"], str))
+        or set(data) - {"owner", "adapter_version", "schema_version", "sidecar", "python"}
+    ):
+        return {}
+    return {"plan": _plan_hash(_launch_plan(receipt["godot"])), "config": _launch_hash(data)}
+
+
+def _remove_launch_files(project: Path, receipt: dict[str, Any]) -> None:
+    """Check each file against the last package install that actually wrote it."""
+    hashes = _recorded_launch_hashes(project, receipt)
+    plan_path = project / LAUNCH_PLAN_RELATIVE_PATH
+    plan = _launch_data(plan_path)
+    version = plan.get("version")
+    if (
+        isinstance(version, str)
+        and len(version) <= 256
+        and _version_tuple(version) is not None
+        and plan == _launch_plan({"path": plan.get("executable"), "version": version})
+        and _plan_hash(plan) == hashes.get("plan")
+    ):
+        plan_path.unlink()
+    config = project / SIDECAR_CONFIG_RELATIVE_PATH
+    data = _launch_data(config)
+    if data.get("owner") == CONFIG_OWNER and _launch_hash(data) == hashes.get("config"):
+        config.unlink()
+    ignore = config.parent / ".gitignore"
+    if receipt.get("owns_ignore") and ignore.is_file() and not ignore.is_symlink():
+        if _read_regular_bytes(ignore, "ignore_not_regular") in (b"*\n", b"*\r\n"):
+            ignore.unlink()
 
 
 def _run_status(project: Path) -> tuple[int, dict[str, Any]]:
@@ -1415,6 +1509,13 @@ def _run_uninstall(project: Path) -> tuple[int, dict[str, Any]]:
     except UnicodeDecodeError as exc:
         raise ReceiptError("project_file_unreadable") from exc
     updated_config = _disable_plugin(original_config, receipt["plugin_config_action"])
+    preexisting = receipt.get("runtime_peer_preexisting")
+    # A legacy receipt can still prove we are deleting the exact script the
+    # editor registered. Do not leave a dangling singleton pointing at it.
+    if preexisting is False or (
+        preexisting is None and destination / "runtime_peer.gd" in owned_files
+    ):
+        updated_config = remove_runtime_peer(updated_config)
     target_receipt = _receipt_path(project)
     receipt_bytes = _read_regular_bytes(target_receipt, "receipt_not_regular")
     parent_identities = _capture_owned_parents(destination, owned_files)
@@ -1425,7 +1526,9 @@ def _run_uninstall(project: Path) -> tuple[int, dict[str, Any]]:
     try:
         backup.mkdir(parents=False)
         receipt_entries = {entry["path"]: entry["sha256"] for entry in receipt["owned_files"]}
-        for owned in owned_files:
+        uids = generated_uids(owned_files)
+        receipt_entries.update({p.relative_to(project).as_posix(): h for p, h in uids.items()})
+        for owned in [*owned_files, *uids]:
             _assert_owned_parents(parent_identities)
             relative = owned.relative_to(destination)
             staged = backup / "owned" / relative
@@ -1451,7 +1554,10 @@ def _run_uninstall(project: Path) -> tuple[int, dict[str, Any]]:
             applied_project_snapshot = _write_project_file(
                 project_file, updated_config, original_snapshot
             )
-            if _inspect_install(project)["plugin_enabled"]:
+            if (
+                receipt["plugin_config_action"] != "preexisting"
+                and _inspect_install(project)["plugin_enabled"]
+            ):
                 raise OSError("project settings readback failed")
         receipt_backup.parent.mkdir(parents=True)
         os.replace(target_receipt, receipt_backup)
@@ -1532,7 +1638,14 @@ def _run_uninstall(project: Path) -> tuple[int, dict[str, Any]]:
             "failure_reason": "cleanup_locked",
         }
         return INSTALL_EXIT_REQUIRES_RESTART, result
-    _remove_launch_files(project)
+    _remove_bootstrap_status(project)
+    _remove_launch_files(project, receipt)
+    metadata = target_receipt.parent.parent
+    for directory in (target_receipt.parent, metadata / _CONFIG_PROVENANCE_DIR, metadata):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
     result = _plan_result(project)
     result.update(status="ok", receipt_path=None, install_state="absent")
     result["steps"] = [

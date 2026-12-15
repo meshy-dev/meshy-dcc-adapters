@@ -30,7 +30,19 @@ meshy-dcc-zbrush setup-project /path/to/folder --dcc-path <ZBrush> --json
 writes one file, `<folder>/.meshy-dcc/launch-plan.json` (the `.meshy-dcc`
 folder ignores itself for version control). The plan starts
 `ZBrush -script <package>/…/meshy_dcc_zbrush/plugin/mcp_socket_bridge.py`.
-Running it again rewrites the plan; to remove the setup, delete that file.
+Running it again rewrites the plan.
+
+To remove the setup, use the same package that wrote the plan. The command
+looks up installed projects by their recorded ZBrush executable. Pass
+`--project /path/to/folder` when more than one project matches or when you
+ran `setup-project` directly without a Core receipt. If a shared installation
+receipt is also present in a configured ZBrush folder, choose the target
+explicitly with `--project` or `--asset-dir`. Only `--asset-dir` selects the
+shared installer for removal.
+
+```bash
+meshy-dcc-zbrush uninstall --dcc-path <ZBrush> --yes --json
+```
 
 When ZBrush runs the bridge, the bridge listens on a free loopback port and
 starts `python -m meshy_dcc_zbrush serve --watch-pid <ZBrush pid>

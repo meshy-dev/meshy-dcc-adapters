@@ -157,3 +157,156 @@ def test_safe_stop_quits_only_saved_or_consented_editors(body, editor, status, r
     assert reply.get("reason") == reason
     quits = [params for method, params in editor.calls if method == "meshy.quit"]
     assert quits == ([quit_params] if quit_params else [])
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_runtime_cleanup_only_removes_generated_files(project, tmp_path, capsys, existing):
+    settings = project / "project.godot"
+    state = project / ".meshy-dcc"
+    peer = 'MeshyDccRuntimePeer="*res://addons/meshy_dcc_godot/runtime_peer.gd"\r\n'
+    other = '[autoload]\r\nPlayer="*res://player.gd"\r\n'
+    original = other + (peer if existing else "") + "[application]\r\n" + peer
+    settings.write_bytes(original.encode())
+    if existing:
+        state.mkdir()
+        (state / ".gitignore").write_bytes(b"*\n")
+        (state / "notes").write_text("keep")
+    sidecar = executable(tmp_path / "sidecar")
+    args = ["install", str(project), "--files-only", "--yes", "--json", "--sidecar", str(sidecar)]
+    assert run(capsys, *args)[0] == 0
+    addon = project / "addons" / "meshy_dcc_godot"
+    uid = addon / "runtime_peer.gd.uid"
+    uid.write_bytes(b"uid://cv0a8b4z2bqnt\n")
+    if not existing:
+        settings.write_bytes(settings.read_bytes().replace(other.encode(), (other + peer).encode()))
+    else:
+        (addon / "custom.gd.uid").write_bytes(b"uid://custom\n")
+        (addon / "plugin.gd.uid").write_bytes(b"user content\n")
+    assert run(capsys, *args)[0] == 0
+    assert run(capsys, "uninstall", str(project), "--yes", "--json")[0] == 0
+    assert settings.read_bytes() == original.encode()
+    assert not uid.exists()
+    if existing:
+        assert (state / ".gitignore").read_bytes() == b"*\n"
+        assert (state / "notes").read_text() == "keep"
+        assert (addon / "custom.gd.uid").exists()
+        assert (addon / "plugin.gd.uid").read_bytes() == b"user content\n"
+    else:
+        assert not addon.exists()
+        assert not state.exists()
+
+
+def test_runtime_cleanup_preserves_replaced_autoload_and_custom_plan(project, tmp_path, capsys):
+    sidecar = executable(tmp_path / "sidecar")
+    args = ["install", str(project), "--files-only", "--yes", "--json", "--sidecar", str(sidecar)]
+    assert run(capsys, *args)[0] == 0
+    settings = project / "project.godot"
+    custom = '[autoload]\nMeshyDccRuntimePeer="*res://custom.gd"\n'
+    settings.write_text(settings.read_text() + custom)
+    plan = project / LAUNCH_PLAN_RELATIVE_PATH
+    plan.write_text('{"dcc_type":"godot", "argv":["custom"]}')
+    bootstrap = project / ".godot" / "meshy_dcc_godot_bootstrap.json"
+    bootstrap.parent.mkdir(exist_ok=True)
+    bootstrap.write_text('{"status":"stopped","message":"","engine_version":"4.7.2"}')
+    assert run(capsys, "uninstall", str(project), "--yes", "--json")[0] == 0
+    assert custom in settings.read_text()
+    assert plan.is_file()
+    assert not bootstrap.exists()
+
+
+@pytest.mark.parametrize(
+    "change", ["host", "adapter", "older_plan", "edited_config", "missing_plan", "missing_config"]
+)
+def test_runtime_cleanup_after_reinstall_without_sidecar(
+    project, tmp_path, monkeypatch, capsys, change
+):
+    from meshy_dcc_godot import install_project
+
+    sidecar = executable(tmp_path / "sidecar")
+    args = [str(project), "--files-only", "--yes", "--json"]
+    assert run(capsys, "install", *args, "--sidecar", str(sidecar))[0] == 0
+    plan = project / LAUNCH_PLAN_RELATIVE_PATH
+    config = project / SIDECAR_CONFIG_RELATIVE_PATH
+    if change == "host":
+        monkeypatch.setattr(
+            install_module,
+            "_probe_godot",
+            lambda p: {"path": str(p), "version": "4.7.3.stable", "version_tuple": (4, 7, 3)},
+        )
+    elif change == "adapter":
+        monkeypatch.setattr(install_project, "__version__", "1.2.3")
+        monkeypatch.setattr(install_module, "__version__", "1.2.3")
+    elif change == "older_plan":
+        plan.write_text(json.dumps({**json.loads(plan.read_text()), "version": "4.7.1"}))
+    elif change == "edited_config":
+        config.write_text(json.dumps({**json.loads(config.read_text()), "sidecar": "custom"}))
+    elif change == "missing_plan":
+        plan.unlink()
+    else:
+        config.unlink()
+
+    assert run(capsys, "install", *args)[0] == 0
+    assert run(capsys, "uninstall", str(project), "--yes", "--json")[0] == 0
+    assert not plan.exists()
+    if change == "edited_config":
+        assert json.loads(config.read_text())["sidecar"] == "custom"
+    else:
+        assert not (project / ".meshy-dcc").exists()
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_runtime_cleanup_legacy_receipt_only_removes_exact_addon_peer(
+    project, tmp_path, capsys, monkeypatch, upgrade
+):
+    from meshy_dcc_godot import install_project
+
+    args = [str(project), "--files-only", "--yes", "--json"]
+    sidecar = executable(tmp_path / "sidecar")
+    assert run(capsys, "install", *args, "--sidecar", str(sidecar))[0] == 0
+    receipt = install_project.receipt_path(project)
+    data = json.loads(receipt.read_text())
+    for key in ("runtime_peer_preexisting", "owns_ignore", "launch_hashes"):
+        data.pop(key, None)
+    receipt.write_text(json.dumps(data))
+    settings = project / "project.godot"
+    settings.write_text(
+        settings.read_text() + '[autoload]\nPlayer="*res://player.gd"\n'
+        'MeshyDccRuntimePeer="*res://addons/meshy_dcc_godot/runtime_peer.gd"\n'
+    )
+    if upgrade:
+        monkeypatch.setattr(install_module, "__version__", "1.2.0")
+        monkeypatch.setattr(install_project, "__version__", "1.2.0")
+        assert run(capsys, "upgrade", *args)[0] == 0
+        assert json.loads(receipt.read_text())["adapter_version"] == "1.2.0"
+        assert "runtime_peer_preexisting" not in json.loads(receipt.read_text())
+    assert run(capsys, "uninstall", str(project), "--yes", "--json")[0] == 0
+    assert "MeshyDccRuntimePeer" not in settings.read_text()
+    assert 'Player="*res://player.gd"' in settings.read_text()
+    assert not (project / LAUNCH_PLAN_RELATIVE_PATH).exists()
+    assert not (project / SIDECAR_CONFIG_RELATIVE_PATH).exists()
+    assert (project / ".meshy-dcc" / ".gitignore").exists()
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_runtime_cleanup_preserves_unverified_legacy_sidecar(
+    project, tmp_path, capsys, monkeypatch, upgrade
+):
+    from meshy_dcc_godot import install_project
+
+    args = [str(project), "--files-only", "--yes", "--json"]
+    sidecar = executable(tmp_path / "sidecar")
+    assert run(capsys, "install", *args, "--sidecar", str(sidecar))[0] == 0
+    receipt = install_project.receipt_path(project)
+    data = json.loads(receipt.read_text())
+    del data["launch_hashes"]
+    receipt.write_text(json.dumps(data))
+    config = project / SIDECAR_CONFIG_RELATIVE_PATH
+    custom = {**json.loads(config.read_text()), "sidecar": "custom", "adapter_version": "1.1.0"}
+    config.write_text(json.dumps(custom))
+    monkeypatch.setattr(install_module, "__version__", "1.2.0")
+    monkeypatch.setattr(install_project, "__version__", "1.2.0")
+    if upgrade:
+        assert run(capsys, "upgrade", *args)[0] == 0
+        assert "config" not in json.loads(receipt.read_text())["launch_hashes"]
+    assert run(capsys, "uninstall", str(project), "--yes", "--json")[0] == 0
+    assert json.loads(config.read_text()) == custom
