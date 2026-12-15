@@ -1400,8 +1400,9 @@ def _recorded_launch_hashes(project: Path, receipt: dict[str, Any]) -> dict[str,
     if (
         data.get("owner") != CONFIG_OWNER
         or data.get("schema_version") != 1
-        or not isinstance(data.get("adapter_version"), str)
+        or data.get("adapter_version") != receipt["adapter_version"]
         or not isinstance(data.get("sidecar"), str)
+        or ("python" in data and not isinstance(data["python"], str))
         or set(data) - {"owner", "adapter_version", "schema_version", "sidecar", "python"}
     ):
         return {}

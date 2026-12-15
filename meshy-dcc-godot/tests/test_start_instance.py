@@ -256,14 +256,14 @@ def test_runtime_cleanup_after_reinstall_without_sidecar(
 
 @pytest.mark.parametrize("upgrade", [False, True])
 def test_runtime_cleanup_legacy_receipt_only_removes_exact_addon_peer(
-    project, tmp_path, capsys, upgrade
+    project, tmp_path, capsys, monkeypatch, upgrade
 ):
-    from meshy_dcc_godot.install_project import receipt_path
+    from meshy_dcc_godot import install_project
 
     args = [str(project), "--files-only", "--yes", "--json"]
     sidecar = executable(tmp_path / "sidecar")
     assert run(capsys, "install", *args, "--sidecar", str(sidecar))[0] == 0
-    receipt = receipt_path(project)
+    receipt = install_project.receipt_path(project)
     data = json.loads(receipt.read_text())
     for key in ("runtime_peer_preexisting", "owns_ignore", "launch_hashes"):
         data.pop(key, None)
@@ -274,7 +274,10 @@ def test_runtime_cleanup_legacy_receipt_only_removes_exact_addon_peer(
         'MeshyDccRuntimePeer="*res://addons/meshy_dcc_godot/runtime_peer.gd"\n'
     )
     if upgrade:
+        monkeypatch.setattr(install_module, "__version__", "1.2.0")
+        monkeypatch.setattr(install_project, "__version__", "1.2.0")
         assert run(capsys, "upgrade", *args)[0] == 0
+        assert json.loads(receipt.read_text())["adapter_version"] == "1.2.0"
         assert "runtime_peer_preexisting" not in json.loads(receipt.read_text())
     assert run(capsys, "uninstall", str(project), "--yes", "--json")[0] == 0
     assert "MeshyDccRuntimePeer" not in settings.read_text()
@@ -282,3 +285,28 @@ def test_runtime_cleanup_legacy_receipt_only_removes_exact_addon_peer(
     assert not (project / LAUNCH_PLAN_RELATIVE_PATH).exists()
     assert not (project / SIDECAR_CONFIG_RELATIVE_PATH).exists()
     assert (project / ".meshy-dcc" / ".gitignore").exists()
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_runtime_cleanup_preserves_unverified_legacy_sidecar(
+    project, tmp_path, capsys, monkeypatch, upgrade
+):
+    from meshy_dcc_godot import install_project
+
+    args = [str(project), "--files-only", "--yes", "--json"]
+    sidecar = executable(tmp_path / "sidecar")
+    assert run(capsys, "install", *args, "--sidecar", str(sidecar))[0] == 0
+    receipt = install_project.receipt_path(project)
+    data = json.loads(receipt.read_text())
+    del data["launch_hashes"]
+    receipt.write_text(json.dumps(data))
+    config = project / SIDECAR_CONFIG_RELATIVE_PATH
+    custom = {**json.loads(config.read_text()), "sidecar": "custom", "adapter_version": "1.1.0"}
+    config.write_text(json.dumps(custom))
+    monkeypatch.setattr(install_module, "__version__", "1.2.0")
+    monkeypatch.setattr(install_project, "__version__", "1.2.0")
+    if upgrade:
+        assert run(capsys, "upgrade", *args)[0] == 0
+        assert "config" not in json.loads(receipt.read_text())["launch_hashes"]
+    assert run(capsys, "uninstall", str(project), "--yes", "--json")[0] == 0
+    assert json.loads(config.read_text()) == custom
