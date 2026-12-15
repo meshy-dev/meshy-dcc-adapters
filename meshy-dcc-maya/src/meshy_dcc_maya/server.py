@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 # Import third-party modules
+import meshy_dcc_core
 from meshy_dcc_core import DccServerOptions, HostExecutionBridge, scan_and_load_strict
 from meshy_dcc_core.factory import create_dcc_server
 from meshy_dcc_core.server_base import DccServerBase
@@ -136,7 +137,10 @@ class MayaServerOptions:
         return DccServerOptions.from_env(
             dcc_name="maya",
             # ``""`` asks for in-memory jobs.
-            enable_job_persistence=_env.resolve_job_storage(self.job_storage_path) != "",
+            enable_job_persistence=(
+                meshy_dcc_core._core.job_persistence_feature_enabled()
+                and _env.resolve_job_storage(self.job_storage_path) != ""
+            ),
             builtin_skills_dir=_BUILTIN_SKILLS_DIR,
             port=_env.resolve_port(self.port),
             server_name=self.server_name,
@@ -230,6 +234,10 @@ class MayaMcpServer(DccServerBase):
         # ``__init__``; an explicit store has to be in place before that.
         job_store = _env.resolve_job_storage(options.job_storage_path)
         previous_store = os.environ.get(_CORE_JOB_STORAGE_ENV)
+        if not meshy_dcc_core._core.job_persistence_feature_enabled():
+            if job_store or (job_store is None and previous_store):
+                logger.warning("Core cannot persist job history. Ignoring the job storage path and using memory.")
+            job_store = None
         if job_store:
             os.environ[_CORE_JOB_STORAGE_ENV] = job_store
         try:

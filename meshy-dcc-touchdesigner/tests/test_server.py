@@ -39,6 +39,8 @@ class TestTouchDesignerMcpServerBasic:
     def test_core_options_identify_gui_adapter_and_current_process(self):
         import os
 
+        from meshy_dcc_core import _core
+
         from meshy_dcc_touchdesigner.server import SERVER_VERSION, TouchDesignerServerOptions
 
         options = TouchDesignerServerOptions(port=0).to_core_options()
@@ -46,7 +48,7 @@ class TestTouchDesignerMcpServerBasic:
         assert options.instance_type == "gui"
         assert options.diagnostics.dcc_pid == os.getpid()
         assert options.sidecar.adapter_version == SERVER_VERSION
-        assert options.observability.enable_job_persistence is True
+        assert options.observability.enable_job_persistence is _core.job_persistence_feature_enabled()
 
     def test_custom_port(self):
         from meshy_dcc_touchdesigner.server import TouchDesignerMcpServer

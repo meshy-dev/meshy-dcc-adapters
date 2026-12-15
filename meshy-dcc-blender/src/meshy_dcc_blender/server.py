@@ -23,10 +23,12 @@ Usage (inside Blender Python console or startup script)::
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import meshy_dcc_core
 from meshy_dcc_core import DccServerOptions, HostExecutionBridge
 from meshy_dcc_core.server_base import DccServerBase
 
@@ -149,7 +151,10 @@ class BlenderServerOptions:
             enable_gateway_failover=_env.resolve_enable_gateway_failover(self.enable_gateway_failover),
             # Observability kwargs
             enable_file_logging=True,  # default
-            enable_job_persistence=_env.resolve_job_storage(self.job_storage_path) is not None,
+            enable_job_persistence=(
+                meshy_dcc_core._core.job_persistence_feature_enabled()
+                and _env.resolve_job_storage(self.job_storage_path) is not None
+            ),
             enable_telemetry=True,  # default
             # Diagnostics kwargs (new in 0.17+)
             dcc_pid=self.dcc_pid,
@@ -279,12 +284,18 @@ class BlenderMcpServer(DccServerBase):
             self._config.enable_prometheus = True
             logger.info("[%s] Prometheus /metrics endpoint enabled", _DCC_NAME)
 
-        effective_job_path = _env.resolve_job_storage(options.job_storage_path)
-        if effective_job_path:
-            self._config.job_storage_path = effective_job_path
-            logger.info("[%s] Job storage: %s", _DCC_NAME, effective_job_path)
-        elif effective_job_path == "":
-            self._config.job_storage_path = ""
+        if meshy_dcc_core._core.job_persistence_feature_enabled():
+            effective_job_path = _env.resolve_job_storage(options.job_storage_path)
+            if effective_job_path is not None:
+                self._config.job_storage_path = effective_job_path
+            if effective_job_path:
+                logger.info("[%s] Job storage: %s", _DCC_NAME, effective_job_path)
+        else:
+            requested = options.job_storage_path
+            if requested is None:
+                requested = os.environ.get(_env.ENV_JOB_STORAGE, os.environ.get("MESHY_DCC_JOB_STORAGE_PATH"))
+            if requested:
+                logger.warning("Core cannot persist job history. Ignoring the job storage path and using memory.")
 
         if _env.resolve_enable_workflows(options.enable_workflows):
             try:
