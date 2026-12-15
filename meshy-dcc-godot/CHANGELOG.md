@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.5 (unreleased)
+## 0.1.5 (2026-12-15)
 
 - Support Meshy DCC Core 0.4.x.
 

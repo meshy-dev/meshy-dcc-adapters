@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.5 (unreleased)
+## 0.1.5 (2026-12-15)
 
 - When Core cannot save job history, the connector keeps it in memory until you quit and warns if you set a storage path.
 
