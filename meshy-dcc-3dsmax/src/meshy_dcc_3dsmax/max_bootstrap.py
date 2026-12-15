@@ -70,7 +70,7 @@ def start_sidecar_server(
     display_name: Optional[str] = None,
     discovery_mcp_url: Optional[str] = None,
 ) -> subprocess.Popen:
-    """Start ``meshy-dcc-server.exe sidecar`` for gateway/admin registration."""
+    """Start ``meshy-dcc sidecar`` for gateway/admin registration."""
     global _sidecar_launch_contract, _sidecar_process
 
     if _sidecar_process is not None and _sidecar_process.poll() is None:
@@ -201,6 +201,23 @@ def start_embedded_sidecar_bridge(
     return {"bridge": bridge, "dispatcher": dispatcher, "pump": pump, "server": server}
 
 
+def _supports_sidecar(binary: Path) -> bool:
+    # Ask for the actual subcommand. A client-only CLI can still report a version.
+    try:
+        result = subprocess.run(
+            [str(binary), "sidecar", "--help"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=dict(os.environ, MESHY_DCC_LEAVE_STAGED_UPDATE="1"),
+            timeout=3,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and b"--host-rpc" in result.stdout
+
+
 def _server_binary_path() -> Path:
     override = os.environ.get("MESHY_DCC_SERVER_BIN")
     if override:
@@ -208,9 +225,29 @@ def _server_binary_path() -> Path:
         if path.is_file():
             return path
 
-    binary_name = "meshy-dcc-server.exe" if os.name == "nt" else "meshy-dcc-server"
-    candidates = []
-    candidates.extend(_bundled_server_binary_candidates(binary_name))
+    suffix = ".exe" if sys.platform == "win32" else ""
+    for name in ("meshy-dcc", "meshy-dcc-server"):
+        for candidate in _server_candidates(name + suffix):
+            if candidate.is_file() and (name == "meshy-dcc-server" or _supports_sidecar(candidate)):
+                return candidate.absolute()
+
+    try:
+        from meshy_dcc_server import binary_path  # noqa: PLC0415
+
+        candidate = Path(binary_path())
+        if candidate.is_file():
+            return candidate
+    except Exception:  # noqa: BLE001
+        pass
+
+    raise FileNotFoundError(
+        "No sidecar executable found. Install the desktop meshy-dcc CLI, put meshy-dcc-server "
+        "on PATH or set MESHY_DCC_SERVER_BIN to an explicit executable."
+    )
+
+
+def _server_candidates(binary_name: str) -> list[Path]:
+    candidates = _bundled_server_binary_candidates(binary_name)
     server_root = os.environ.get("MESHY_DCC_SERVER_ROOT")
     if server_root:
         root = Path(server_root).expanduser()
@@ -223,37 +260,21 @@ def _server_binary_path() -> Path:
             ]
         )
 
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-
-    current_scripts_binary = Path(sysconfig.get_path("scripts") or "") / binary_name
-    if current_scripts_binary.is_file():
-        return current_scripts_binary
-
-    try:
-        from meshy_dcc_server import binary_path  # noqa: PLC0415
-
-        candidate = Path(binary_path())
-        if candidate.is_file():
-            return candidate
-    except Exception:  # noqa: BLE001
-        pass
-
-    fallback_candidates = [Path(site.USER_BASE) / ("Scripts" if os.name == "nt" else "bin") / binary_name]
+    scripts = sysconfig.get_path("scripts")
+    if scripts:
+        candidates.append(Path(scripts) / binary_name)
+    candidates.extend(Path(item.strip('"')) / binary_name for item in os.get_exec_path() if item)
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if sys.platform == "win32" and local_appdata and Path(local_appdata).is_absolute():
+        candidates.append(Path(local_appdata) / "meshy-dcc" / "bin" / binary_name)
+    if site.USER_BASE:
+        candidates.append(Path(site.USER_BASE) / ("Scripts" if os.name == "nt" else "bin") / binary_name)
     try:
         user_site = Path(site.getusersitepackages())
-        fallback_candidates.append(user_site.parent / ("Scripts" if os.name == "nt" else "bin") / binary_name)
+        candidates.append(user_site.parent / ("Scripts" if os.name == "nt" else "bin") / binary_name)
     except Exception:  # noqa: BLE001
         pass
-    for candidate in fallback_candidates:
-        if candidate.is_file():
-            return candidate
-
-    raise FileNotFoundError(
-        "meshy-dcc-server binary not found. Set MESHY_DCC_SERVER_BIN to an explicit executable "
-        "or install a payload that includes meshy-dcc-server."
-    )
+    return list(dict.fromkeys(candidates))
 
 
 def _bundled_server_binary_candidates(binary_name: str) -> list[Path]:
@@ -402,7 +423,7 @@ def main() -> Any:
     The default, ``server``, runs the MCP server inside 3ds Max and registers it
     with the gateway, as the Blender adapter does; it needs nothing but this
     package and ``meshy_dcc_core``. ``sidecar`` starts an external
-    ``meshy-dcc-server`` and needs that binary (``MESHY_DCC_SERVER_BIN``).
+    ``meshy-dcc sidecar`` process. To override its executable, set ``MESHY_DCC_SERVER_BIN``.
     """
     mode = os.environ.get("MESHY_DCC_3DSMAX_BOOT_MODE", "server").strip().lower()
     if mode in {"runtime", "sidecar"}:

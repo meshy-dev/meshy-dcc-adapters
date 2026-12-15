@@ -1,6 +1,6 @@
 """Out-of-process sidecar integration for meshy-dcc-maya (RFC #998).
 
-This sub-package wires Maya's plug-in into the ``meshy-dcc-server sidecar``
+This sub-package wires Maya's plug-in into the ``meshy-dcc sidecar``
 binary that ships from ``meshy-dcc-core`` (see PRs upstream core issue 1003,
 #1005, #1010, #1012). The sidecar runs as a **separate OS process**,
 supervised by the Maya plug-in's PID, and survives Maya's C++ aborts /
@@ -25,7 +25,7 @@ The plug-in flow:
    :mod:`meshy_dcc_maya.sidecar._dispatcher.dispatch_payload` —
    same action-lookup contract as the in-process path.
 3. The supervisor asks :mod:`meshy_dcc_core.install_lifecycle` for the
-   canonical ``meshy-dcc-server sidecar`` launch contract, spawns that
+   canonical ``meshy-dcc sidecar`` launch contract, spawns that
    command, and the sidecar binary connects back to Maya over the
    JSON-line wire.
 
@@ -33,11 +33,8 @@ No ``commandPort`` is opened on the Maya side.
 
 ## Activation
 
-Sidecar mode is enabled by default and does not replace the in-process
-MCP HTTP server. Operators can disable it by setting
-``MESHY_DCC_MAYA_SIDECAR=0`` before launching Maya. The default plug-in
-(``meshy_dcc_maya_plugin``) reads the env var inside ``_post_start`` and
-spawns the supervisor automatically unless disabled.
+Set MESHY_DCC_MAYA_SIDECAR=1 before launching Maya to opt in. The
+sidecar runs alongside the in-process MCP HTTP server.
 
 ## Public surface
 

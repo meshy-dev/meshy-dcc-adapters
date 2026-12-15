@@ -390,11 +390,8 @@ def _version_gte(version: str, minimum: str) -> bool:
     return [int(part) for part in version.split(".")] >= [int(part) for part in minimum.split(".")]
 
 
-def _core_wheel_patterns() -> List[Tuple[str, str]]:
-    return [
-        ("cp37-cp37m-win_amd64", "Python 3.7 / 3ds Max 2022"),
-        ("cp38-abi3-win_amd64", "Python 3.8+ / modern 3ds Max"),
-    ]
+def _modern_core(version: str) -> bool:
+    return Version(version).release[:2] == (0, 4)
 
 
 def _parsed_wheel(filename: str):
@@ -443,7 +440,7 @@ def _has_required_non_yanked_wheels(distribution: str, version: str, files) -> b
     normalized = _normalized_distribution(distribution)
     if normalized == "meshy-dcc-core":
         return all(
-            sum(_wheel_has_exact_tag(filename, *tag) for filename in filenames) == 1 for tag in _core_wheel_tags()
+            sum(_wheel_has_exact_tag(filename, *tag) for filename in filenames) == 1 for tag in _core_wheel_tags(version)
         )
     if normalized == "meshy-dcc-server":
         return sum(_wheel_has_exact_tag(filename, "py3", "none", "win_amd64") for filename in filenames) == 1
@@ -470,7 +467,9 @@ def _non_yanked_wheel_map(distribution: str, version: str, files):
     }
 
 
-def _core_wheel_tags() -> List[Tuple[str, str, str]]:
+def _core_wheel_tags(version: str) -> List[Tuple[str, str, str]]:
+    if _modern_core(version):
+        return [("cp38", "abi3", "win_amd64")]
     return [
         ("cp37", "cp37m", "win_amd64"),
         ("cp38", "abi3", "win_amd64"),
@@ -499,7 +498,9 @@ def download_core_wheels(version: str, dest: Path) -> List[Path]:
     wheel_map = _non_yanked_wheel_map("meshy-dcc-core", version, files)
 
     downloaded: List[Path] = []
-    for (pattern, label), tag in zip(_core_wheel_patterns(), _core_wheel_tags()):
+    for tag in _core_wheel_tags(version):
+        pattern = "-".join(tag)
+        label = "Python 3.7" if tag[0] == "cp37" else "modern 3ds Max"
         matches = [filename for filename in wheel_map if _wheel_has_exact_tag(filename, *tag)]
         if len(matches) != 1:
             raise RuntimeError(f"Expected one meshy-dcc-core wheel for {label} ({pattern}), found {sorted(matches)}")
@@ -615,8 +616,14 @@ def _runtime_manifest_document(root: Path):
     return {"schema_version": 1, "root": root.name, "files": _runtime_manifest_entries(root)}
 
 
+def _runtime_lanes(payload: Path):
+    if not (payload / "python37").exists() and any((payload / "python").glob("meshy_dcc_core-0.4.*.dist-info/METADATA")):
+        return ("python",)
+    return ("python", "python37")
+
+
 def write_runtime_manifests(payload: Path) -> None:
-    for lane in ("python", "python37"):
+    for lane in _runtime_lanes(payload):
         root = payload / lane
         if not root.is_dir():
             raise RuntimeError(f"MZP payload is missing required runtime root: {lane}")
@@ -718,6 +725,9 @@ def _verify_mzp_archive_integrity(zf: zipfile.ZipFile, source: str, expected_ver
     _verify_mzp_control_members(zf, members, source, expected_version)
     for lane in ("python", "python37"):
         prefix = f"payload/{lane}/"
+        if lane == "python37" and not any(name.startswith(prefix) for name in members):
+            if any(re.fullmatch(r"payload/python/meshy_dcc_core-0\.4\.\d+\.dist-info/METADATA", name) for name in members):
+                continue
         manifest_path = prefix + RUNTIME_MANIFEST_NAME
         manifest_info = members.get(manifest_path)
         if manifest_info is None or manifest_info.is_dir():
@@ -960,17 +970,25 @@ def assemble(project_root: Path, version: str, output: Path) -> Path:
     _assert_archive_root(archive_root, archive_root_identity)
 
     core_version = resolve_core_version(project_root)
-    server_version = resolve_server_version(project_root)
     with tempfile.TemporaryDirectory() as tmp:
         temporary = Path(tmp)
         wheels = download_core_wheels(core_version, temporary)
-        server_wheel = download_server_wheel(server_version, temporary)
-        verify_python37_runtime_contract(
-            wheels,
-            server_wheel,
-            expected_core_version=core_version,
-            expected_server_version=server_version,
-        )
+        server_wheel = None
+        if _modern_core(core_version):
+            metadata = _verified_wheel_metadata(wheels[0], "meshy-dcc-core", core_version)
+            for minor in range(9, 15):
+                requirements = _runtime_requirements(metadata, f"3.{minor}.0")
+                if requirements:
+                    raise RuntimeError(f"unclosed meshy-dcc-core runtime dependencies: {requirements}")
+        else:
+            server_version = resolve_server_version(project_root)
+            server_wheel = download_server_wheel(server_version, temporary)
+            verify_python37_runtime_contract(
+                wheels,
+                server_wheel,
+                expected_core_version=core_version,
+                expected_server_version=server_version,
+            )
         abi3_wheels = [wheel for wheel in wheels if "abi3" in wheel.name]
         cp37_wheels = [wheel for wheel in wheels if "cp37-cp37m" in wheel.name]
 
@@ -989,15 +1007,16 @@ def assemble(project_root: Path, version: str, output: Path) -> Path:
                 print(f"Extracting {wheel.name} extension files to python37/")
                 extract_wheel(wheel, python37_dir, extensions_only=True)
 
-        print(f"Extracting {server_wheel.name} to python/")
-        _assert_output_root(output, output_identity)
-        _assert_archive_root(archive_root, archive_root_identity)
-        extract_wheel(server_wheel, python_dir)
-        if python37_dir.exists():
+        if server_wheel is not None:
+            print(f"Extracting {server_wheel.name} to python/")
             _assert_output_root(output, output_identity)
             _assert_archive_root(archive_root, archive_root_identity)
-            print(f"Extracting {server_wheel.name} to python37/")
-            extract_wheel(server_wheel, python37_dir)
+            extract_wheel(server_wheel, python_dir)
+            if python37_dir.exists():
+                _assert_output_root(output, output_identity)
+                _assert_archive_root(archive_root, archive_root_identity)
+                print(f"Extracting {server_wheel.name} to python37/")
+                extract_wheel(server_wheel, python37_dir)
 
     _assert_output_root(output, output_identity)
     _assert_archive_root(archive_root, archive_root_identity)
@@ -1011,7 +1030,8 @@ def assemble(project_root: Path, version: str, output: Path) -> Path:
     _assert_archive_root(archive_root, archive_root_identity)
     write_runtime_manifests(payload)
 
-    for payload_root in (python_dir, python37_dir):
+    for lane in _runtime_lanes(payload):
+        payload_root = payload / lane
         if not payload_root.is_dir():
             raise RuntimeError(f"MZP payload is missing required runtime root: {payload_root.name}")
         assert_no_typing_extensions(

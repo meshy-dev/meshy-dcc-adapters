@@ -386,15 +386,18 @@ def render_startup_script(log_dir: Path) -> str:
         "        raise RuntimeError('ambiguous ' + distribution + ' metadata')\n"
         "    return matches[0]\n"
         "def _require_runtime_versions():\n"
-        "    import meshy_dcc_core, meshy_dcc_server\n"
+        "    import meshy_dcc_core\n"
         "    core_root = Path(meshy_dcc_core.__file__).resolve().parent.parent\n"
-        "    server_root = Path(meshy_dcc_server.__file__).resolve().parent.parent\n"
         "    core = _release_version(_distribution_version(core_root, 'meshy-dcc-core'))\n"
-        "    server = _release_version(_distribution_version(server_root, 'meshy-dcc-server'))\n"
         "    if not (_release_version(min_core_version) <= core < _release_version(max_core_version)):\n"
         "        raise RuntimeError('unsupported meshy-dcc-core version')\n"
-        "    if not (_release_version(min_server_version) <= server < _release_version(max_server_version)):\n"
-        "        raise RuntimeError('unsupported meshy-dcc-server version')\n"
+        "    import importlib.util\n"
+        "    if importlib.util.find_spec('meshy_dcc_server') is not None:\n"
+        "        import meshy_dcc_server\n"
+        "        server_root = Path(meshy_dcc_server.__file__).resolve().parent.parent\n"
+        "        server = _release_version(_distribution_version(server_root, 'meshy-dcc-server'))\n"
+        "        if not (_release_version(min_server_version) <= server < _release_version(max_server_version)):\n"
+        "            raise RuntimeError('unsupported meshy-dcc-server version')\n"
         "with capture_bootstrap_errors(\n"
         "    '3dsmax', adapter_version=%r, min_core_version=%r,\n"
         "    phase='startup', log_dir=bootstrap_error_dir):\n"
@@ -600,7 +603,8 @@ def _plan(ctx: InstallContext, command: str) -> Dict[str, Any]:
 
 
 def _runtime_metadata_probe_code() -> str:
-    return """import re
+    return """import importlib.util
+import re
 from email.parser import Parser
 from pathlib import Path
 
@@ -621,6 +625,12 @@ def _distribution_version(module, distribution):
     if len(matches) != 1:
         raise RuntimeError('ambiguous %s metadata' % distribution)
     return matches[0]
+
+def _server_version():
+    if importlib.util.find_spec('meshy_dcc_server') is None:
+        return None
+    import meshy_dcc_server
+    return _distribution_version(meshy_dcc_server, 'meshy-dcc-server')
 """
 
 
@@ -631,14 +641,13 @@ def _probe_target(python: Path) -> Dict[str, Any]:
 import json
 import sys
 import meshy_dcc_core
-import meshy_dcc_server
 import meshy_dcc_3dsmax
 
 print(json.dumps({
     'python_version': sys.version.split()[0],
     'adapter_version': meshy_dcc_3dsmax.__version__,
     'core_version': _distribution_version(meshy_dcc_core, 'meshy-dcc-core'),
-    'server_version': _distribution_version(meshy_dcc_server, 'meshy-dcc-server'),
+    'server_version': _server_version(),
 }))
 """
     )
@@ -667,21 +676,15 @@ import json
 import sys
 
 core_version = None
-server_version = None
 try:
     import meshy_dcc_core
     core_version = _distribution_version(meshy_dcc_core, 'meshy-dcc-core')
 except ImportError:
     pass
-try:
-    import meshy_dcc_server
-    server_version = _distribution_version(meshy_dcc_server, 'meshy-dcc-server')
-except ImportError:
-    pass
 print(json.dumps({
     'python_version': sys.version.split()[0],
     'core_version': core_version,
-    'server_version': server_version,
+    'server_version': _server_version(),
 }))
 """
     )
@@ -723,16 +726,12 @@ def _validate_dependency_versions(versions: Dict[str, Any], *, allow_both_missin
     core_present = _validate_dependency_version(
         versions.get("core_version"), "core", MIN_CORE_VERSION, MAX_CORE_VERSION, allow_missing=allow_both_missing
     )
-    server_present = _validate_dependency_version(
-        versions.get("server_version"),
-        "server",
-        MIN_SERVER_VERSION,
-        MAX_SERVER_VERSION,
-        allow_missing=allow_both_missing,
-    )
-    if allow_both_missing and core_present != server_present:
-        missing = "server" if core_present else "core"
-        raise LifecycleError(INSTALL_EXIT_PREFLIGHT, "preflight", "%s_version_unavailable" % missing)
+    if versions.get("server_version") is not None:
+        _validate_dependency_version(
+            versions["server_version"], "server", MIN_SERVER_VERSION, MAX_SERVER_VERSION, allow_missing=False
+        )
+        if not core_present:
+            raise LifecycleError(INSTALL_EXIT_PREFLIGHT, "preflight", "core_version_unavailable")
 
 
 def _validate_compatibility(compatibility: Dict[str, Any]) -> None:

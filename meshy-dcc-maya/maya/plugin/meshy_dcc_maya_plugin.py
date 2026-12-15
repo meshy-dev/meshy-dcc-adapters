@@ -26,7 +26,7 @@ sessions).
 
 Gateway mode (default ON)
 -------------------------
-By default the plugin starts a per-Maya ``meshy-dcc-server sidecar``. The sidecar
+With MESHY_DCC_MAYA_SIDECAR=1 the plugin starts a per-Maya ``meshy-dcc sidecar``. The sidecar
 ensures a standalone machine-wide gateway is running on port ``19765`` and then
 registers this Maya instance as a backend. Every Maya sidecar gets an explicit
 ``--display-name`` and, when available, ``--instance-id``; the gateway gets a machine-level
@@ -257,7 +257,7 @@ _host_startup = None
 _menu_name = "MeshyDccMenu"
 _restart_lock = threading.Lock()  # prevent overlapping restart calls
 _shutdown_coordinator = None  # Issue #186 — safety-net composition root
-_sidecar_handle = None  # RFC #998 — default-on meshy-dcc-server sidecar subprocess
+_sidecar_handle = None  # RFC #998 — optional meshy-dcc sidecar subprocess
 _original_autosave_enabled = None  # Maya AutoSave persistent snooze — see _disable_autosave_for_session
 _crash_reporter_suppressed_by_plugin = False
 _crash_reporter_previous_option_var = None
@@ -890,7 +890,7 @@ def _restore_autosave_for_session() -> None:
 
 
 def _maybe_spawn_sidecar() -> bool:
-    """Spawn the default ``meshy-dcc-server sidecar`` subprocess.
+    """Spawn the optional ``meshy-dcc sidecar`` subprocess.
 
     Sidecar mode is the **strategic** direction for crash-isolated
     actions (RFC #998 — Maya / Blender / Houdini C++ aborts and
@@ -900,9 +900,7 @@ def _maybe_spawn_sidecar() -> bool:
     cooperative Maya shutdowns so the gateway can emit structured
     ``host-died`` envelopes instead of transport-error cascades.
 
-    Activation is enabled by default and can be disabled with
-    :data:`meshy_dcc_maya.sidecar.ENV_SIDECAR_MODE`
-    (``MESHY_DCC_MAYA_SIDECAR=0``). When the binary cannot be resolved,
+    Set MESHY_DCC_MAYA_SIDECAR=1 to opt in. If no binary is available,
     the failure is logged structurally and the in-process server keeps
     running; sidecar spawn never blocks plug-in init.
 
@@ -955,11 +953,9 @@ def _maybe_spawn_sidecar() -> bool:
         _record_bootstrap_stage("sidecar_spawn", "failed", error_type=type(exc).__name__)
         logger.error(
             "meshy-dcc-maya: sidecar spawn failed; continuing with the in-process "
-            "Maya server only. Default sidecar gateway startup requires the "
-            "meshy-dcc-server binary. Install with `mayapy -m pip install "
-            "meshy-dcc-server`, set MESHY_DCC_SERVER_BIN, put meshy-dcc-server on "
-            "PATH, or set MESHY_DCC_MAYA_SIDECAR=0 before loading the plugin to "
-            "use the legacy in-process gateway. Cause: %s",
+            "Maya server only. Install the desktop meshy-dcc CLI or put meshy-dcc-server "
+            "on PATH, set MESHY_DCC_SERVER_BIN to an executable, or disable sidecar mode "
+            "with MESHY_DCC_MAYA_SIDECAR=0. Cause: %s",
             exc,
         )
         _sidecar_handle = None
@@ -1075,8 +1071,8 @@ def _probe_gateway_health_deferred(
                     print(  # noqa: T201
                         f"[meshy-dcc-maya] Gateway NOT reachable at {url}; "
                         f"{_format_sidecar_exit_message(handle, returncode=returncode)} "
-                        f"Last probe error: {last_error}. Check meshy-dcc-server "
-                        f"logs or run: meshy-dcc-server gateway --port {gateway_port}"
+                        f"Last probe error: {last_error}. Check sidecar "
+                        f"logs or run: meshy-dcc gateway ensure --port {gateway_port}"
                     )
                     return
 
@@ -1087,7 +1083,7 @@ def _probe_gateway_health_deferred(
             f"[meshy-dcc-maya] Gateway NOT reachable at {url} after {attempts} "
             f"attempt(s). Last probe error: {last_error}. The sidecar may still "
             f"be starting the gateway, stale registry state may need cleanup, "
-            f"or the meshy-dcc-server binary may be missing the gateway-daemon "
+            f"or the sidecar executable may be missing the gateway-daemon "
             f"feature."
         )
 
@@ -1227,7 +1223,7 @@ def _stop_sidecar_if_running() -> None:
     """Terminate the supervised sidecar subprocess and clear ``_sidecar_handle``.
 
     Shared by plugin unload, menu Stop, and Restart MCP Server so we never
-    orphan a ``meshy-dcc-server sidecar`` child (and its FileRegistry row)
+    orphan a ``meshy-dcc sidecar`` child (and its FileRegistry row)
     when the in-process HTTP server is torn down and respawned.
     """
     global _sidecar_handle
@@ -1501,7 +1497,7 @@ def _restart_deferred() -> None:
     cmds.inViewMessage(amg="Meshy DCC: restarting…", pos="topCenter", fade=True)
 
     # Tear down the prior sidecar before stop_server/_start respawn a new one.
-    # Without this, Restart MCP Server orphans the old meshy-dcc-server sidecar
+    # Without this, Restart MCP Server orphans the old meshy-dcc sidecar
     # process and its FileRegistry row (menu Stop/unload already call
     # _stop_sidecar_if_running via _stop_blocking).
     _stop_sidecar_if_running()

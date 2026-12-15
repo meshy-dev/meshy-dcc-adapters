@@ -1,24 +1,10 @@
-"""Locate the ``meshy-dcc-server`` Rust binary that powers sidecar mode.
-
-Resolution order (first match wins):
-
-1. ``MESHY_DCC_SERVER_BIN`` env var — operator override. Useful for dev
-   builds where the binary lives outside any installed package.
-2. ``from meshy_dcc_server import binary_path`` — the ``meshy-dcc-server``
-   PyPI wheel installs a tiny Python locator alongside the binary.
-3. ``shutil.which("meshy-dcc-server")`` — any binary on ``PATH`` (covers
-   ``cargo install``, OS package managers, etc.).
-4. Fallback: raise :class:`SidecarBinaryError`.
-
-This module is **stdlib only** so it can be imported from the Maya
-plug-in entry point before any heavyweight dependency is loaded.
-"""
+"""Find a sidecar executable using only the standard library at plug-in startup."""
 
 from __future__ import annotations
 
-import logging
 import os
-import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 __all__ = [
@@ -27,44 +13,60 @@ __all__ = [
     "resolve_sidecar_binary",
 ]
 
-logger = logging.getLogger(__name__)
-
 ENV_SIDECAR_BINARY = "MESHY_DCC_SERVER_BIN"
 
 
 class SidecarBinaryError(RuntimeError):
-    """Raised when the ``meshy-dcc-server`` binary cannot be located."""
+    """Raised when no sidecar executable can be located."""
+
+
+def _supports_sidecar(binary: Path) -> bool:
+    # Ask for the actual subcommand. A client-only CLI can still report a version.
+    try:
+        result = subprocess.run(
+            [str(binary), "sidecar", "--help"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=dict(os.environ, MESHY_DCC_LEAVE_STAGED_UPDATE="1"),
+            timeout=3,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and b"--host-rpc" in result.stdout
 
 
 def resolve_sidecar_binary() -> Path:
-    """Return the absolute path of the ``meshy-dcc-server`` binary.
-
-    Raises:
-        SidecarBinaryError: when no installation is found anywhere on the
-            search path. The message lists every location that was probed
-            so operators can diagnose without re-running with extra logs.
-    """
+    """Prefer an explicit override, then a desktop CLI, legacy executable or wheel."""
     probed: list[str] = []
-
     override = os.environ.get(ENV_SIDECAR_BINARY)
     if override:
         candidate = Path(override).expanduser()
         if candidate.is_file():
-            logger.debug("sidecar binary resolved via %s=%s", ENV_SIDECAR_BINARY, candidate)
             return candidate
-        raise SidecarBinaryError(
-            "Could not locate the meshy-dcc-server binary. Explicit "
-            + ENV_SIDECAR_BINARY
-            + " override is not a file: "
-            + override
-        )
+        raise SidecarBinaryError(f"Explicit {ENV_SIDECAR_BINARY} override is not a file: {override}")
+
+    suffix = ".exe" if sys.platform == "win32" else ""
+    directories = dict.fromkeys(Path(item.strip('"')) for item in os.get_exec_path() if item)
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if sys.platform == "win32" and local_appdata and Path(local_appdata).is_absolute():
+        directories[Path(local_appdata) / "meshy-dcc" / "bin"] = None
+    for name in ("meshy-dcc", "meshy-dcc-server"):
+        for directory in directories:
+            binary = directory / (name + suffix)
+            if not binary.is_file() or not os.access(binary, os.X_OK):
+                continue
+            if name == "meshy-dcc-server" or _supports_sidecar(binary):
+                return binary.absolute()
+            probed.append(f"{binary} does not support sidecar")
+    probed.append("no usable meshy-dcc or meshy-dcc-server on PATH")
 
     try:
         from meshy_dcc_server import binary_path  # type: ignore[import-not-found]
 
         candidate = Path(binary_path())
         if candidate.is_file():
-            logger.debug("sidecar binary resolved via meshy_dcc_server.binary_path()=%s", candidate)
             return candidate
         probed.append(f"meshy_dcc_server.binary_path()={candidate} (not a file)")
     except ImportError as exc:
@@ -74,17 +76,8 @@ def resolve_sidecar_binary() -> Path:
         # forward the message for diagnostics.
         probed.append(f"meshy_dcc_server.binary_path() raised: {exc}")
 
-    on_path = shutil.which("meshy-dcc-server")
-    if on_path:
-        candidate = Path(on_path)
-        logger.debug("sidecar binary resolved via PATH lookup=%s", candidate)
-        return candidate
-    probed.append('shutil.which("meshy-dcc-server") returned None')
-
     raise SidecarBinaryError(
-        "Could not locate the meshy-dcc-server binary. Probed:\n  - "
+        "Could not locate a sidecar executable. Probed:\n  - "
         + "\n  - ".join(probed)
-        + "\nInstall via `pip install meshy-dcc-server`, set "
-        + ENV_SIDECAR_BINARY
-        + " to an explicit path, or put the binary on PATH."
+        + f"\nInstall the desktop meshy-dcc CLI or set {ENV_SIDECAR_BINARY} to a sidecar executable."
     )
