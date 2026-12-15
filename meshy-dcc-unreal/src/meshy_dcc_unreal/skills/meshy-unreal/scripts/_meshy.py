@@ -128,14 +128,18 @@ def material_info(unreal: Any, material: Any, slot: Optional[str] = None) -> Dic
 def mesh_info(unreal: Any, mesh: Any) -> Dict[str, Any]:
     info: Dict[str, Any] = {"asset": mesh.get_path_name(), "class": mesh.get_class().get_name()}
     if isinstance(mesh, unreal.StaticMesh):
-        info["lods"] = _try(mesh.get_num_lods)
-        info["vertices"] = _try(mesh.get_num_vertices, 0)
-        info["triangles"] = _try(mesh.get_num_triangles, 0)
-        info["sections"] = _try(mesh.get_num_sections, 0)
+        info["lods"] = _try(lambda: mesh.get_num_lods())
+        vertices = _try(lambda: mesh.get_num_vertices(0))
+        if vertices is None or vertices < 0:
+            # Older editors expose the LOD vertex count on the editor subsystem.
+            vertices = _try(lambda: unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem).get_number_verts(mesh, 0))
+        info["vertices"] = vertices if vertices is not None and vertices >= 0 else None
+        info["triangles"] = _try(lambda: mesh.get_num_triangles(0))
+        info["sections"] = _try(lambda: mesh.get_num_sections(0))
         nanite = _try(mesh.get_editor_property, "nanite_settings")
         # With Nanite on, the counts above come from the fallback mesh once the editor has reloaded it.
         info["nanite"] = None if nanite is None else bool(nanite.get_editor_property("enabled"))
-        bounds = _try(mesh.get_bounds)
+        bounds = _try(lambda: mesh.get_bounds())
         if bounds is not None:
             info["bounds"] = {"origin": vec(bounds.origin), "extent": vec(bounds.box_extent)}
         slots = _try(mesh.get_editor_property, "static_materials") or []

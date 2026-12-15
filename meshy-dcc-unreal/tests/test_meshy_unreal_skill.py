@@ -68,3 +68,37 @@ def test_capture_views_match_the_tool_schema(scripts):
     assert views == list(scripts.capture.VIEWS)
     # An imported Meshy model faces +Y: the front camera sits on +Y.
     assert scripts.capture.VIEWS["front"][:2] == (0.0, 1.0)
+
+
+@pytest.mark.parametrize("fallback, expected", [(8, 8), (-1, None), (None, None)])
+def test_mesh_vertex_count_without_static_mesh_getter(scripts, fallback, expected):
+    mesh = SimpleNamespace(
+        get_path_name=lambda: "/Game/Cube",
+        get_class=lambda: SimpleNamespace(get_name=lambda: "StaticMesh"),
+        get_num_lods=lambda: 1,
+        get_num_sections=lambda lod: 1,
+        get_editor_property=lambda key: None,
+        get_bounds=lambda: None,
+    )
+    calls = []
+
+    def get_number_verts(asset, lod):
+        calls.append((asset, lod))
+        return fallback
+
+    unreal = SimpleNamespace(
+        StaticMesh=type(mesh),
+        StaticMeshEditorSubsystem=object,
+        get_editor_subsystem=lambda cls: SimpleNamespace(get_number_verts=get_number_verts),
+    )
+    info = scripts.meshy.mesh_info(unreal, mesh)
+    assert calls == [(mesh, 0)]
+    assert info["vertices"] == expected
+    assert info["triangles"] is None
+    assert info["sections"] == 1
+
+    mesh.get_num_vertices = lambda lod: 0
+    mesh.get_num_triangles = lambda lod: 12
+    info = scripts.meshy.mesh_info(unreal, mesh)
+    assert info["vertices"] == 0 and info["triangles"] == 12
+    assert len(calls) == 1
