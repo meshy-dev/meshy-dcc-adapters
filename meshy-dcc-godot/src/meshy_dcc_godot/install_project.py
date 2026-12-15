@@ -599,8 +599,9 @@ def write_receipt(
     destination: Path,
     *,
     plugin_config_action: str,
-    runtime_peer_preexisting: bool,
+    runtime_peer_preexisting: bool | None,
     owns_ignore: bool,
+    launch_hashes: dict[str, str],
     godot: dict[str, Any],
     python: Path,
 ) -> Path:
@@ -630,11 +631,13 @@ def write_receipt(
         "destination": str(destination),
         "owned_files": owned_files,
         "plugin_config_action": plugin_config_action,
-        "runtime_peer_preexisting": runtime_peer_preexisting,
         "owns_ignore": owns_ignore,
+        "launch_hashes": launch_hashes,
         "godot": {"path": str(godot["path"]), "version": str(godot["version"])},
         "python": str(python.absolute()),
     }
+    if runtime_peer_preexisting is not None:
+        receipt["runtime_peer_preexisting"] = runtime_peer_preexisting
     atomic_write(target, json.dumps(receipt, indent=2, sort_keys=True) + "\n")
     return target
 
@@ -670,6 +673,15 @@ def validate_receipt(project: Path) -> tuple[dict[str, Any], list[Path]]:
     for key in ("runtime_peer_preexisting", "owns_ignore"):
         if key in loaded:
             required_types[key] = bool
+    if "launch_hashes" in loaded:
+        required_types["launch_hashes"] = dict
+        hashes = loaded["launch_hashes"]
+        if (
+            not isinstance(hashes, dict)
+            or set(hashes) - {"plan", "config"}
+            or any(not isinstance(h, str) or not _SHA256_RE.fullmatch(h) for h in hashes.values())
+        ):
+            raise ReceiptError("receipt_launch_hashes_invalid")
     if set(loaded) != set(required_types):
         raise ReceiptError("receipt_fields_invalid")
     if any(type(loaded.get(key)) is not value for key, value in required_types.items()):
