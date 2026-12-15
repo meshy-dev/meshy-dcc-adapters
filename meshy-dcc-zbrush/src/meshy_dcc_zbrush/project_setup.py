@@ -163,7 +163,7 @@ def uninstall_project(request: LifecycleRequest) -> dict[str, Any]:
         # An environment hint can signal ambiguity, never consent to remove shared files.
         roots = [os.environ.get("ZBRUSH_USER_ASSETS_DIR")]
         roots.extend(os.environ.get("ZBRUSH_PLUGIN_PATH", "").split(os.pathsep))
-        if any((Path(root) / RECEIPT_RELATIVE).is_file() for root in roots if root):
+        if any((Path(os.path.expanduser(root)) / RECEIPT_RELATIVE).is_file() for root in roots if root):
             raise LifecycleFailure(
                 EXIT_PREFLIGHT,
                 "project",

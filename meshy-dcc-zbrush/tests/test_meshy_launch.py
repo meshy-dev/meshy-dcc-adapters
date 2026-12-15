@@ -363,7 +363,7 @@ def test_project_uninstall_rejects_redirected_state_and_wrong_executable(tmp_pat
 
 
 @pytest.mark.parametrize("env_name", ["ZBRUSH_PLUGIN_PATH", "ZBRUSH_USER_ASSETS_DIR"])
-@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("shared", [None, "absolute", "home"])
 def test_project_uninstall_requires_explicit_shared_target(tmp_path, monkeypatch, capsys, env_name, shared):
     from meshy_dcc_core import get_data_dir
 
@@ -386,7 +386,9 @@ def test_project_uninstall_requires_explicit_shared_target(tmp_path, monkeypatch
     assets.mkdir()
     monkeypatch.delenv("ZBRUSH_PLUGIN_PATH", raising=False)
     monkeypatch.delenv("ZBRUSH_USER_ASSETS_DIR", raising=False)
-    monkeypatch.setenv(env_name, str(assets))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv(env_name, "~/plugins" if shared == "home" else str(assets))
     legacy = assets / lifecycle.RECEIPT_RELATIVE
     args = ["uninstall", "--dcc-path", str(host), "--yes", "--json"]
     if shared:
@@ -396,6 +398,7 @@ def test_project_uninstall_requires_explicit_shared_target(tmp_path, monkeypatch
         reason = json.loads(capsys.readouterr().out)["reason"]
         assert "--asset-dir" in reason and "--project" in reason
         assert plan.exists() and receipt.exists()
+        assert legacy.exists()
         args.extend(["--project", str(project)])
     assert main(args) == 0
     assert json.loads(capsys.readouterr().out)["state"] == "uninstalled"
