@@ -10,7 +10,7 @@ allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:
     dcc: openusd
-    version: "0.1.2"
+    version: "0.1.3"
     layer: domain
     search-hint: "openusd project folder create resume snapshot assets scene.usda package portable"
     tags: "openusd, usd, project, stage, asset-pipeline"

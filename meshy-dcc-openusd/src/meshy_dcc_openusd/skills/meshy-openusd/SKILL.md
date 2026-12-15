@@ -13,7 +13,7 @@ metadata:
   meshy-dcc:
     dcc: openusd
     layer: domain
-    version: "0.1.2"
+    version: "0.1.3"
     search-hint: >-
       Meshy import model usdz usd stage reference payload material texture
       UsdPreviewSurface UV readback validate package self-contained usdz glb

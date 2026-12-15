@@ -5,7 +5,7 @@ metadata:
   meshy-dcc:
     dcc: touchdesigner
     layer: authoring
-    version: "0.1.0"
+    version: "0.1.1"
     tags: [touchdesigner, scripting, project, operator, node-graph]
     search-hint: "TouchDesigner inspect create connect operator TOP parameter save project capture"
     tools: tools.yaml
