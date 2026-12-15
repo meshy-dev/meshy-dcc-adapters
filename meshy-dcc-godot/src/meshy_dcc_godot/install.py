@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Sequence
 
+from .__version__ import __version__
 from .install_contract import (
     INSTALL_EXIT_INSTALL,
     INSTALL_EXIT_OK,
@@ -30,7 +31,7 @@ from .install_contract import (
 from .install_project import (
     PLUGIN_PATH as PLUGIN_PATH,
 )
-from .install_project import ReceiptError
+from .install_project import ReceiptError, generated_uids, remove_runtime_peer
 from .install_project import (
     addon_source as addon_source,
 )
@@ -80,7 +81,6 @@ from .install_project import (
     write_receipt as _write_receipt,
 )
 from .install_verify import verify as _run_verify
-from .__version__ import __version__
 
 MIN_GODOT_VERSION = (4, 4, 0)
 MIN_CORE_VERSION = (0, 2, 0)
@@ -1026,6 +1026,17 @@ def _run_install(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     except UnicodeDecodeError as exc:
         raise ReceiptError("project_file_unreadable") from exc
     updated_config, config_action = _enable_plugin(original_config)
+    prior = state["receipt"] or {}
+    if config_action == "preexisting" and prior:
+        config_action = prior["plugin_config_action"]
+    peer_existed = (
+        prior.get("runtime_peer_preexisting", False)
+        if prior
+        else remove_runtime_peer(original_config) != original_config
+    )
+    owns_ignore = prior.get("owns_ignore", False) or (
+        args.sidecar is not None and not os.path.lexists(project / ".meshy-dcc" / ".gitignore")
+    )
     previous_receipt_bytes = (
         _read_regular_bytes(previous_receipt, "receipt_not_regular")
         if os.path.lexists(previous_receipt)
@@ -1054,6 +1065,8 @@ def _run_install(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             project,
             destination,
             plugin_config_action=config_action,
+            runtime_peer_preexisting=peer_existed,
+            owns_ignore=owns_ignore,
             godot=godot,
             python=args.python,
         )
@@ -1271,6 +1284,7 @@ def _install_is_current(state: dict[str, Any], godot: dict[str, Any], python: Pa
         receipt is None
         or receipt["adapter_version"] != __version__
         or receipt["godot"]["path"] != str(godot["path"])
+        or receipt["godot"]["version"] != str(godot["version"])
         or receipt["python"] != str(python.absolute())
     ):
         return False
@@ -1287,6 +1301,17 @@ def _install_is_current(state: dict[str, Any], godot: dict[str, Any], python: Pa
     return owned == packaged
 
 
+def _launch_plan(godot: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "dcc_type": "godot",
+        "executable": str(godot["path"]),
+        "argv": ["{executable}", "--editor", "--path", "{project}"],
+        "version": str(godot["version"]),
+        "project_markers": ["project.godot"],
+    }
+
+
 def _write_launch_files(
     project: Path, godot: dict[str, Any], sidecar: Path, python: Path | None = None
 ) -> None:
@@ -1301,14 +1326,7 @@ def _write_launch_files(
     ignore = state_dir / ".gitignore"
     if not ignore.exists():
         ignore.write_text("*\n", encoding="utf-8")
-    plan = {
-        "schema_version": 1,
-        "dcc_type": "godot",
-        "executable": str(godot["path"]),
-        "argv": ["{executable}", "--editor", "--path", "{project}"],
-        "version": str(godot["version"]),
-        "project_markers": ["project.godot"],
-    }
+    plan = _launch_plan(godot)
     config = {
         "schema_version": 1,
         "owner": CONFIG_OWNER,
@@ -1321,22 +1339,51 @@ def _write_launch_files(
     _atomic_write(project / SIDECAR_CONFIG_RELATIVE_PATH, json.dumps(config, indent=2) + "\n")
 
 
-def _remove_launch_files(project: Path) -> None:
+def _remove_bootstrap_status(project: Path) -> None:
+    status = project / ".godot" / "meshy_dcc_godot_bootstrap.json"
+    try:
+        _directory_identity(status.parent)
+        data = json.loads(_read_regular_bytes(status, "bootstrap_not_regular"))
+    except (OSError, ValueError):
+        return
+    if (
+        isinstance(data, dict)
+        and set(data) == {"status", "message", "engine_version"}
+        and data["status"] in ("starting", "ready", "stopped")
+        and data["message"] == ""
+        and isinstance(data["engine_version"], str)
+    ):
+        status.unlink()
+
+
+def _remove_launch_files(project: Path, receipt: dict[str, Any]) -> None:
     """Remove the launch plan and sidecar config that install wrote."""
     config = project / SIDECAR_CONFIG_RELATIVE_PATH
     try:
-        owned = json.loads(config.read_text(encoding="utf-8")).get("owner") == CONFIG_OWNER
-    except (OSError, ValueError, AttributeError):
-        owned = False
-    if not owned:
+        data = json.loads(_read_regular_bytes(config, "config_not_regular"))
+    except (OSError, ValueError):
+        return
+    if (
+        not isinstance(data, dict)
+        or data.get("owner") != CONFIG_OWNER
+        or data.get("adapter_version") not in (receipt["adapter_version"], __version__)
+        or data.get("schema_version") != 1
+        or not isinstance(data.get("sidecar"), str)
+        or set(data) - {"owner", "adapter_version", "schema_version", "sidecar", "python"}
+    ):
         return
     plan_path = project / LAUNCH_PLAN_RELATIVE_PATH
     try:
-        if json.loads(plan_path.read_text(encoding="utf-8")).get("dcc_type") == "godot":
-            plan_path.unlink()
-    except (OSError, ValueError, AttributeError):
-        pass
+        plan = json.loads(_read_regular_bytes(plan_path, "plan_not_regular"))
+    except (OSError, ValueError):
+        plan = None
+    if plan == _launch_plan(receipt["godot"]):
+        plan_path.unlink()
     config.unlink()
+    ignore = config.parent / ".gitignore"
+    if receipt.get("owns_ignore") and ignore.is_file() and not ignore.is_symlink():
+        if _read_regular_bytes(ignore, "ignore_not_regular") in (b"*\n", b"*\r\n"):
+            ignore.unlink()
 
 
 def _run_status(project: Path) -> tuple[int, dict[str, Any]]:
@@ -1415,6 +1462,8 @@ def _run_uninstall(project: Path) -> tuple[int, dict[str, Any]]:
     except UnicodeDecodeError as exc:
         raise ReceiptError("project_file_unreadable") from exc
     updated_config = _disable_plugin(original_config, receipt["plugin_config_action"])
+    if not receipt.get("runtime_peer_preexisting"):
+        updated_config = remove_runtime_peer(updated_config)
     target_receipt = _receipt_path(project)
     receipt_bytes = _read_regular_bytes(target_receipt, "receipt_not_regular")
     parent_identities = _capture_owned_parents(destination, owned_files)
@@ -1425,7 +1474,9 @@ def _run_uninstall(project: Path) -> tuple[int, dict[str, Any]]:
     try:
         backup.mkdir(parents=False)
         receipt_entries = {entry["path"]: entry["sha256"] for entry in receipt["owned_files"]}
-        for owned in owned_files:
+        uids = generated_uids(owned_files)
+        receipt_entries.update({p.relative_to(project).as_posix(): h for p, h in uids.items()})
+        for owned in [*owned_files, *uids]:
             _assert_owned_parents(parent_identities)
             relative = owned.relative_to(destination)
             staged = backup / "owned" / relative
@@ -1451,7 +1502,10 @@ def _run_uninstall(project: Path) -> tuple[int, dict[str, Any]]:
             applied_project_snapshot = _write_project_file(
                 project_file, updated_config, original_snapshot
             )
-            if _inspect_install(project)["plugin_enabled"]:
+            if (
+                receipt["plugin_config_action"] != "preexisting"
+                and _inspect_install(project)["plugin_enabled"]
+            ):
                 raise OSError("project settings readback failed")
         receipt_backup.parent.mkdir(parents=True)
         os.replace(target_receipt, receipt_backup)
@@ -1532,7 +1586,14 @@ def _run_uninstall(project: Path) -> tuple[int, dict[str, Any]]:
             "failure_reason": "cleanup_locked",
         }
         return INSTALL_EXIT_REQUIRES_RESTART, result
-    _remove_launch_files(project)
+    _remove_bootstrap_status(project)
+    _remove_launch_files(project, receipt)
+    metadata = target_receipt.parent.parent
+    for directory in (target_receipt.parent, metadata / _CONFIG_PROVENANCE_DIR, metadata):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
     result = _plan_result(project)
     result.update(status="ok", receipt_path=None, install_state="absent")
     result["steps"] = [

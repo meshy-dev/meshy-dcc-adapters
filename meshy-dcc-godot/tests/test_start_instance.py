@@ -157,3 +157,58 @@ def test_safe_stop_quits_only_saved_or_consented_editors(body, editor, status, r
     assert reply.get("reason") == reason
     quits = [params for method, params in editor.calls if method == "meshy.quit"]
     assert quits == ([quit_params] if quit_params else [])
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_runtime_cleanup_only_removes_generated_files(project, tmp_path, capsys, existing):
+    settings = project / "project.godot"
+    state = project / ".meshy-dcc"
+    peer = 'MeshyDccRuntimePeer="*res://addons/meshy_dcc_godot/runtime_peer.gd"\r\n'
+    other = '[autoload]\r\nPlayer="*res://player.gd"\r\n'
+    original = other + (peer if existing else "") + "[application]\r\n" + peer
+    settings.write_bytes(original.encode())
+    if existing:
+        state.mkdir()
+        (state / ".gitignore").write_bytes(b"*\n")
+        (state / "notes").write_text("keep")
+    sidecar = executable(tmp_path / "sidecar")
+    args = ["install", str(project), "--files-only", "--yes", "--json", "--sidecar", str(sidecar)]
+    assert run(capsys, *args)[0] == 0
+    addon = project / "addons" / "meshy_dcc_godot"
+    uid = addon / "runtime_peer.gd.uid"
+    uid.write_bytes(b"uid://cv0a8b4z2bqnt\n")
+    if not existing:
+        settings.write_bytes(settings.read_bytes().replace(other.encode(), (other + peer).encode()))
+    else:
+        (addon / "custom.gd.uid").write_bytes(b"uid://custom\n")
+        (addon / "plugin.gd.uid").write_bytes(b"user content\n")
+    assert run(capsys, *args)[0] == 0
+    assert run(capsys, "uninstall", str(project), "--yes", "--json")[0] == 0
+    assert settings.read_bytes() == original.encode()
+    assert not uid.exists()
+    if existing:
+        assert (state / ".gitignore").read_bytes() == b"*\n"
+        assert (state / "notes").read_text() == "keep"
+        assert (addon / "custom.gd.uid").exists()
+        assert (addon / "plugin.gd.uid").read_bytes() == b"user content\n"
+    else:
+        assert not addon.exists()
+        assert not state.exists()
+
+
+def test_runtime_cleanup_preserves_replaced_autoload_and_custom_plan(project, tmp_path, capsys):
+    sidecar = executable(tmp_path / "sidecar")
+    args = ["install", str(project), "--files-only", "--yes", "--json", "--sidecar", str(sidecar)]
+    assert run(capsys, *args)[0] == 0
+    settings = project / "project.godot"
+    custom = '[autoload]\nMeshyDccRuntimePeer="*res://custom.gd"\n'
+    settings.write_text(settings.read_text() + custom)
+    plan = project / LAUNCH_PLAN_RELATIVE_PATH
+    plan.write_text('{"dcc_type":"godot", "argv":["custom"]}')
+    bootstrap = project / ".godot" / "meshy_dcc_godot_bootstrap.json"
+    bootstrap.parent.mkdir(exist_ok=True)
+    bootstrap.write_text('{"status":"stopped","message":"","engine_version":"4.7.2"}')
+    assert run(capsys, "uninstall", str(project), "--yes", "--json")[0] == 0
+    assert custom in settings.read_text()
+    assert plan.is_file()
+    assert not bootstrap.exists()
