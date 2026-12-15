@@ -6,7 +6,7 @@ description: >-
   saves, and importing an FBX or OBJ model into the scene. Not for asset
   settings or other asset imports — use unity-project.
 license: MIT
-compatibility: "Unity 2018.4.25f1+ (.NET 4.x); meshy-dcc-core 0.2.x or 0.3.x"
+compatibility: "Unity 2018.4.25f1+ (.NET 4.x); meshy-dcc-core 0.2.x, 0.3.x or 0.4.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:

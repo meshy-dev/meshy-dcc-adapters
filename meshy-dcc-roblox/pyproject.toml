@@ -20,7 +20,7 @@ classifiers = [
 ]
 # Pillow decodes the JPEG/PNG textures inside Meshy GLBs; without it the
 # import still builds the meshes and reports the textures as skipped.
-dependencies = ["meshy-dcc-core>=0.2.0,<0.4.0", "websockets>=14,<18", "pillow>=10"]
+dependencies = ["meshy-dcc-core>=0.2.0,<0.5.0", "websockets>=14,<18", "pillow>=10"]
 
 [project.urls]
 Homepage = "https://github.com/meshy-dev/meshy-dcc-adapters/tree/main/meshy-dcc-roblox"

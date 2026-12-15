@@ -207,7 +207,7 @@ def build_startup_script(*, source: str, repo_root: Path) -> str:
         + "from meshy_dcc_core import capture_bootstrap_errors\n"
         + "bootstrap_error_dir = base64.b64decode({!r}).decode('utf-8')\n".format(encoded_log_dir)
         + "min_core_version = '0.2.0'\n"
-        + "max_core_version = '0.4.0'\n"
+        + "max_core_version = '0.5.0'\n"
         + "min_server_version = '0.2.0'\n"
         + "max_server_version = '0.4.0'\n"
         + "def _release_version(value):\n"

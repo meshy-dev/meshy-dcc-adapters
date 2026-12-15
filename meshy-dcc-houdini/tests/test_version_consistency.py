@@ -8,7 +8,7 @@ from pathlib import Path
 from meshy_dcc_houdini import __version__, _installer
 
 ROOT = Path(__file__).resolve().parents[1]
-CORE_RANGE = "meshy-dcc-core>=0.2.0,<0.4.0"
+CORE_RANGE = "meshy-dcc-core>=0.2.0,<0.5.0"
 
 
 def test_core_range_is_declared_once_everywhere() -> None:
@@ -16,7 +16,7 @@ def test_core_range_is_declared_once_everywhere() -> None:
     assert _installer.MIN_CORE_VERSION == "0.2.0"
     packaging = (ROOT / "packaging" / "build_package.py").read_text(encoding="utf-8")
     assert 'MIN_CORE_VERSION = "0.2.0"' in packaging
-    assert 'MAX_CORE_VERSION_EXCLUSIVE = "0.4.0"' in packaging
+    assert 'MAX_CORE_VERSION_EXCLUSIVE = "0.5.0"' in packaging
     assert CORE_RANGE in (ROOT / "README.md").read_text(encoding="utf-8").replace(" ", "")
 
 
