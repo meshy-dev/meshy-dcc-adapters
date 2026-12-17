@@ -580,6 +580,7 @@ local alive = true
 local client = nil -- the WebStreamClient being opened or in use
 local bound = false -- the sidecar accepted this place
 local refusedUntil = {}
+local warned = {} -- failure kinds already reported; cleared once an agent session binds
 
 local toolbar = plugin:CreateToolbar("Meshy DCC")
 local connectButton = toolbar:CreateButton("MeshyDccConnect", "Let a local Meshy DCC agent work in this place", "", "Meshy DCC")
@@ -634,6 +635,7 @@ local function onMessage(ws, port: number, text: string)
 	end
 	if message.type == "hello_ack" then
 		bound = true
+		warned = {}
 		refreshButtons()
 		print(`Meshy DCC: connected; the agent can now work in {game.Name}.`)
 	elseif message.type == "hello_reject" then
@@ -648,13 +650,11 @@ end
 -- always addressed by name.
 local HOST = "localhost"
 
-local warned = {}
-
--- One warning per distinct reason, so the 5-second scan does not flood Output.
-local function warnOnce(reason)
-	reason = tostring(reason)
-	if not warned[reason] then
-		warned[reason] = true
+-- One warning per failure kind and port, so the 5-second scan does not flood Output
+-- even when the detail text changes between scans.
+local function warnOnce(key, reason)
+	if not warned[key] then
+		warned[key] = true
 		warn(`Meshy DCC: {reason}`)
 	end
 end
@@ -665,7 +665,7 @@ local function tryPort(port: number)
 	if not reached then
 		-- Nothing listening is the normal idle state; any other refusal is worth saying once.
 		if not string.find(tostring(response), "ConnectFail", 1, true) then
-			warnOnce(`cannot reach the agent on {HOST}:{port} ({tostring(response)})`)
+			warnOnce(`probe:{port}`, `cannot reach the agent on {HOST}:{port} ({tostring(response)})`)
 		end
 		return
 	end
@@ -683,7 +683,7 @@ local function tryPort(port: number)
 		{ Url = `ws://{HOST}:{port}/` }
 	)
 	if not created then
-		warnOnce(`cannot open a connection to {HOST}:{port} ({tostring(ws)})`)
+		warnOnce(`create:{port}`, `cannot open a connection to {HOST}:{port} ({tostring(ws)})`)
 		return
 	end
 	client = ws
@@ -695,7 +695,7 @@ local function tryPort(port: number)
 	end)
 	ws.Error:Connect(function(statusCode, errorMessage)
 		if client == ws and not bound then
-			warnOnce(`connection to {HOST}:{port} failed ({tostring(errorMessage)})`)
+			warnOnce(`socket:{port}`, `connection to {HOST}:{port} failed ({tostring(errorMessage)})`)
 		end
 		closeClient(ws)
 	end)
@@ -704,7 +704,7 @@ local function tryPort(port: number)
 	end)
 	task.delay(HELLO_TIMEOUT, function()
 		if client == ws and not bound then
-			warnOnce(`the agent on {HOST}:{port} did not answer the hello in {HELLO_TIMEOUT} s`)
+			warnOnce(`hello:{port}`, `the agent on {HOST}:{port} did not answer the hello in {HELLO_TIMEOUT} s`)
 			closeClient(ws)
 		end
 	end)

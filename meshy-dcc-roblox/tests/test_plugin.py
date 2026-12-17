@@ -54,10 +54,12 @@ def test_plugin_reaches_the_sidecar_as_localhost():
 
 def test_plugin_warns_once_per_failure_reason():
     source = PLUGIN.read_text(encoding="utf-8")
-    body = re.search(r"local function warnOnce\(reason\)\n(.*?)\nend\n", source, re.DOTALL).group(1)
-    assert "if not warned[reason] then" in body and "warned[reason] = true" in body
-    # Probe, socket creation, socket error and hello timeout all report through it.
-    assert len(re.findall(r"\bwarnOnce\(", source)) >= 5
+    body = re.search(r"local function warnOnce\(key, reason\)\n(.*?)\nend\n", source, re.DOTALL).group(1)
+    assert "if not warned[key] then" in body and "warned[key] = true" in body
+    # Probe, socket creation, socket error and hello timeout each report through it.
+    assert len(re.findall(r"^\t+warnOnce\(", source, re.MULTILINE)) == 4
+    # A bound session starts over: the next failure is reported again.
+    assert re.search(r'message.type == "hello_ack" then\n\t\tbound = true\n\t\twarned = \{\}', source)
     # An idle port (nothing listening) stays quiet.
     assert '"ConnectFail"' in source
 
