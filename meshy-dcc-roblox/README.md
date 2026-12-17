@@ -13,7 +13,7 @@ two parts:
 
 - **Studio plugin** (`MeshyDcc.lua`, one Luau file in Studio's local plugins
   folder). In the edit DataModel of every place it probes ports 13890-13893 on
-  127.0.0.1, opens a WebSocket to a Meshy DCC sidecar that accepts it and runs
+  localhost, opens a WebSocket to a Meshy DCC sidecar that accepts it and runs
   that sidecar's requests inside Studio as undoable steps.
 - **Sidecar** (Python package `meshy_dcc_roblox`, run by the CPython bundled in
   the package). `meshy-dcc start-instance` runs it with `launch`: it takes the
@@ -39,7 +39,7 @@ This extracts the package and runs its installer, which:
 - writes `.meshy-dcc/roblox.json` (the place) and `.meshy-dcc/launch-plan.json`
   in the project.
 
-The first time the plugin reaches 127.0.0.1, Studio may ask whether it may; the
+The first time the plugin reaches localhost, Studio may ask whether it may; the
 answer is kept in Studio's plugin management. `meshy-dcc-roblox uninstall
 --project <dir> --plugin` removes both.
 

@@ -1,7 +1,7 @@
--- Meshy DCC for Roblox Studio 0.1.5 (installed by meshy-dcc; edits are overwritten)
+-- Meshy DCC for Roblox Studio 0.1.6 (installed by meshy-dcc; edits are overwritten)
 --!nonstrict
 --[[
-Connects this Studio place to a Meshy DCC sidecar on this computer (127.0.0.1
+Connects this Studio place to a Meshy DCC sidecar on this computer (loopback
 only) and runs the scene requests of the agent working through it. The
 sidecar was started for one place and refuses every other, so a request never
 reaches a different place. Running Luau sent by the agent stays off until the
@@ -14,7 +14,7 @@ local EncodingService = game:GetService("EncodingService")
 local HttpService = game:GetService("HttpService")
 local RunService = game:GetService("RunService")
 
-local VERSION = "0.1.5"
+local VERSION = "0.1.6"
 -- Keep in step with PORTS in meshy_dcc_roblox/bridge.py.
 local PORTS = { 13890, 13891, 13892, 13893 }
 local SCAN_SECONDS = 5
@@ -644,10 +644,32 @@ local function onMessage(ws, port: number, text: string)
 	end
 end
 
+-- Studio blocks plugin requests to numeric loopback addresses, so the sidecar is
+-- always addressed by name.
+local HOST = "localhost"
+
+local warned = {}
+
+-- One warning per distinct reason, so the 5-second scan does not flood Output.
+local function warnOnce(reason)
+	reason = tostring(reason)
+	if not warned[reason] then
+		warned[reason] = true
+		warn(`Meshy DCC: {reason}`)
+	end
+end
+
 local function tryPort(port: number)
 	-- A plain GET first: a closed port fails here quietly, without a socket error.
-	local reached, response = pcall(HttpService.RequestAsync, HttpService, { Url = `http://127.0.0.1:{port}/`, Method = "GET" })
-	if not reached or response.StatusCode ~= 200 then
+	local reached, response = pcall(HttpService.RequestAsync, HttpService, { Url = `http://{HOST}:{port}/`, Method = "GET" })
+	if not reached then
+		-- Nothing listening is the normal idle state; any other refusal is worth saying once.
+		if not string.find(tostring(response), "ConnectFail", 1, true) then
+			warnOnce(`cannot reach the agent on {HOST}:{port} ({tostring(response)})`)
+		end
+		return
+	end
+	if response.StatusCode ~= 200 then
 		return
 	end
 	local decoded, probe = pcall(HttpService.JSONDecode, HttpService, response.Body)
@@ -658,9 +680,10 @@ local function tryPort(port: number)
 		HttpService.CreateWebStreamClient,
 		HttpService,
 		Enum.WebStreamClientType.WebSocket,
-		{ Url = `ws://127.0.0.1:{port}/` }
+		{ Url = `ws://{HOST}:{port}/` }
 	)
 	if not created then
+		warnOnce(`cannot open a connection to {HOST}:{port} ({tostring(ws)})`)
 		return
 	end
 	client = ws
@@ -670,7 +693,10 @@ local function tryPort(port: number)
 	ws.MessageReceived:Connect(function(text)
 		onMessage(ws, port, text)
 	end)
-	ws.Error:Connect(function()
+	ws.Error:Connect(function(statusCode, errorMessage)
+		if client == ws and not bound then
+			warnOnce(`connection to {HOST}:{port} failed ({tostring(errorMessage)})`)
+		end
 		closeClient(ws)
 	end)
 	ws.Closed:Connect(function()
@@ -678,6 +704,7 @@ local function tryPort(port: number)
 	end)
 	task.delay(HELLO_TIMEOUT, function()
 		if client == ws and not bound then
+			warnOnce(`the agent on {HOST}:{port} did not answer the hello in {HELLO_TIMEOUT} s`)
 			closeClient(ws)
 		end
 	end)

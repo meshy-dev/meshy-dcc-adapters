@@ -16,7 +16,7 @@ PLUGIN = PACKAGE / "plugin" / "MeshyDcc.lua"
 # Globals and types that Studio provides and plain Luau does not know.
 ROBLOX_NAMES = (
     "game|workspace|plugin|task|Enum|Instance|Vector3|Vector2|CFrame|Color3|BrickColor|"
-    "Content|version|loadstring|EditableMesh|EditableImage|SurfaceAppearance"
+    "Content|warn|version|loadstring|EditableMesh|EditableImage|SurfaceAppearance"
 )
 
 
@@ -43,6 +43,23 @@ def test_plugin_version_and_marker_match_the_package():
     first, *_ = PLUGIN.read_text(encoding="utf-8").splitlines()
     assert first.startswith(f"{PLUGIN_MARKER} {__version__}")
     assert f'local VERSION = "{__version__}"' in PLUGIN.read_text(encoding="utf-8")
+
+
+def test_plugin_reaches_the_sidecar_as_localhost():
+    source = PLUGIN.read_text(encoding="utf-8")
+    assert "127.0.0.1" not in source
+    assert 'local HOST = "localhost"' in source
+    assert "`http://{HOST}:{port}/`" in source and "`ws://{HOST}:{port}/`" in source
+
+
+def test_plugin_warns_once_per_failure_reason():
+    source = PLUGIN.read_text(encoding="utf-8")
+    body = re.search(r"local function warnOnce\(reason\)\n(.*?)\nend\n", source, re.DOTALL).group(1)
+    assert "if not warned[reason] then" in body and "warned[reason] = true" in body
+    # Probe, socket creation, socket error and hello timeout all report through it.
+    assert len(re.findall(r"\bwarnOnce\(", source)) >= 5
+    # An idle port (nothing listening) stays quiet.
+    assert '"ConnectFail"' in source
 
 
 def test_luau_analyze_finds_nothing_but_studio_globals():
