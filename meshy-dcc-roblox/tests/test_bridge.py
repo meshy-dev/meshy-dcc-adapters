@@ -44,6 +44,15 @@ def probe(port):
         return json.loads(response.read())
 
 
+def test_probe_and_websocket_accept_the_localhost_host_name(running):
+    bridge, _ = running({"place_file": "Castle.rbxl"})
+    port = bridge._port
+    with urllib.request.urlopen(f"http://localhost:{port}/", timeout=5) as response:
+        assert json.loads(response.read())["server"] == "meshy-dcc-roblox"
+    with connect(f"ws://localhost:{port}/") as ws:
+        assert hello(ws)["type"] == "hello_ack"
+
+
 def test_place_matching():
     assert place_matches({}, {"name": "anything"})
     assert place_matches({"place_file": "Castle.rbxl"}, {"name": "Castle", "place_id": 0})
