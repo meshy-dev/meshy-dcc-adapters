@@ -1331,17 +1331,23 @@ def _transport_warnings(items: Any) -> list[ImportWarning]:
     ]
 
 
-def _failure(
+def import_failure(
     code: str,
     message: str,
     prompt: str = "",
     warnings: Optional[list[ImportWarning]] = None,
     extra: Optional[dict[str, Any]] = None,
+    *,
+    exc: Optional[Exception] = None,
 ) -> dict[str, Any]:
     result = ImportToSceneResult(
         success=False, warnings=list(warnings or []), error_message=message, extra=extra or {}
     )
-    return skill_error(message, code, prompt=prompt or None, **result.to_dict())
+    name = type(exc).__name__ if exc is not None else ""
+    meta = {"dcc.error": {"type": name}} if re.fullmatch(r"[A-Z][A-Za-z0-9_]{1,47}", name) else None
+    if not isinstance(code, str) or not re.fullmatch(r"[a-z][a-z0-9_]{1,47}", code):
+        code = "import_failed"
+    return skill_error(message, code, _meta=meta, prompt=prompt or None, **result.to_dict())
 
 
 def import_model(
@@ -1379,11 +1385,12 @@ def import_model(
         )
     except Exception as exc:  # noqa: BLE001 - the caller gets a result, the log the details
         logger.exception("cinema4d_scene import_model failed")
-        return _failure(
+        return import_failure(
             "import_failed",
             "The import stopped on an unexpected %s; the connector log has the details"
             % type(exc).__name__,
             "Import again; if it fails again, send the connector log to support.",
+            exc=exc,
         )
 
 
@@ -1409,40 +1416,44 @@ def _import_model(
         if mode not in (MaterialMode.AS_AUTHORED, MaterialMode.DEFAULT_GRAY, MaterialMode.SKIP):
             raise ImportRefused("invalid_material_mode", "Unknown material_mode: %s" % mode)
     except ImportRefused as exc:
-        return _failure(exc.code, exc.message, exc.prompt, warnings)
+        return import_failure(exc.code, exc.message, exc.prompt, warnings, exc=exc)
 
     try:
         document = transport.import_document(host_health or transport.health(), deadline)
     except TransportError as exc:
-        return _failure(
+        return import_failure(
             "host_unavailable",
             "Cinema 4D is not reachable: %s" % exc,
             "Check that Cinema 4D is running with the Meshy DCC plugin loaded, or with its "
             "own MCP server allowed when the connector uses that.",
             warnings,
+            exc=exc,
         )
     if not document:
-        return _failure("no_document", "Cinema 4D has no active document", "", warnings)
+        return import_failure("no_document", "Cinema 4D has no active document", "", warnings)
 
     try:
         root, stored_in, where_warnings = destination_root(document, environ)
         textures = _texture_paths(parsed.extra or {})
         persisted = persist_sources(model, textures, root, parsed.asset_id, deadline)
     except ImportRefused as exc:
-        return _failure(exc.code, exc.message, exc.prompt, warnings)
+        return import_failure(exc.code, exc.message, exc.prompt, warnings, exc=exc)
     except OSError as exc:
-        return _failure(
+        return import_failure(
             "copy_failed",
             "Could not keep a copy of the model for the scene: %s" % exc,
             "Free disk space or save the document in a writable folder, then import again.",
             warnings,
+            exc=exc,
         )
     try:
         # The copy is what Cinema 4D merges, so the copy is what is checked.
         check_references(persisted.model, deadline)
     except ImportRefused as exc:
         shutil.rmtree(persisted.folder, ignore_errors=True)
-        return _failure(exc.code, exc.message, exc.prompt, warnings + persisted.warnings)
+        return import_failure(
+            exc.code, exc.message, exc.prompt, warnings + persisted.warnings, exc=exc
+        )
     warnings.extend(where_warnings)
     warnings.extend(persisted.warnings)
     if persisted.textures:
@@ -1468,7 +1479,7 @@ def _import_model(
     if remaining < MIN_MERGE_SECS:
         shutil.rmtree(persisted.folder, ignore_errors=True)
         details.pop("import_folder")
-        return _failure(
+        return import_failure(
             "timeout",
             "The import ran out of time before Cinema 4D could merge %s" % model.name,
             "Import again; if the model is very large, save the document on a faster disk.",
@@ -1492,12 +1503,13 @@ def _import_model(
             )
         else:
             message = "Cinema 4D did not import %s: %s" % (model.name, exc)
-        return _failure(
+        return import_failure(
             exc.code if exc.code != "host_error" else "import_failed",
             message,
             "Check the Cinema 4D console, then import again.",
             warnings + _settings_warnings(exc.data.get("restored_settings")),
             details,
+            exc=exc,
         )
 
     copy = dict(details)
@@ -1505,13 +1517,14 @@ def _import_model(
         return _merged(result, model, root, list(warnings), details, persisted.folder)
     except Exception as exc:  # noqa: BLE001 - the model is in the scene; say so
         logger.exception("cinema4d_scene import_model could not read the merge result")
-        return _failure(
+        return import_failure(
             "import_failed",
             "Cinema 4D merged %s, but its answer could not be read (%s); check the scene "
             "before importing again" % (model.name, type(exc).__name__),
             "Use cinema4d_scene__get_scene to see what the import added.",
             warnings,
             copy,
+            exc=exc,
         )
 
 
@@ -1553,14 +1566,14 @@ def _merged(
             shutil.rmtree(folder, ignore_errors=True)
             details.pop("import_folder")
         if failed:
-            return _failure(
+            return import_failure(
                 "merge_failed",
                 "Cinema 4D could not merge %s" % model.name,
                 "Check the Cinema 4D console and the scene, then import again.",
                 warnings,
                 details,
             )
-        return _failure(
+        return import_failure(
             "nothing_imported",
             "Cinema 4D merged %s but no object was added to the scene" % model.name,
             "Check that the file holds geometry Cinema 4D can read.",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Dict, List, Optional
 
 from meshy_dcc_core.asset_import import (
@@ -23,7 +24,8 @@ from meshy_dcc_zbrush._obj_preflight import (
     scan_obj_oversized_faces,
 )
 from meshy_dcc_zbrush._skill_host import run_quiet_ui, subtool_name_from_path
-from meshy_dcc_zbrush.api import with_zbrush, zb_error, zb_success
+from meshy_dcc_zbrush.api import ZBrushNotAvailableError, zb_error, zb_success
+from meshy_dcc_zbrush.bridge import ZBrushBlockedError, ZBrushBridgeError
 
 _SUPPORTED_FORMATS = {AssetFormat.OBJ, AssetFormat.UNKNOWN}
 
@@ -140,6 +142,26 @@ def _import(zbc: Any, file_path: str) -> Dict[str, Any]:
     }
 
 
+def _error_meta(exc: BaseException) -> dict:
+    name = type(exc).__name__
+    return {"dcc.error": {"type": name}} if re.fullmatch(r"[A-Z][A-Za-z0-9_]{1,47}", name) else {}
+
+
+def _import_code(error: Any) -> str:
+    # Both the socket plugin and the embedded importer use upper-case identifiers.
+    if error in (
+        "FILE_PATH_MISSING",
+        "FILE_NOT_FOUND",
+        "UNSUPPORTED_FORMAT",
+        "OBJ_FACE_TOO_LARGE",
+        "OBJ_PREFLIGHT_FAILED",
+        "NOTHING_IMPORTED",
+        "SUBTOOL_CREATE_FAILED",
+    ):
+        return error.lower()
+    return "import_failed"
+
+
 def _failed(message: str) -> Dict[str, Any]:
     """A failed ImportToSceneResult for an error envelope's context, so callers get error_message."""
     return ImportToSceneResult(success=False, error_message=message).to_dict()
@@ -169,8 +191,6 @@ def _unapplied_hints(
     ]
 
 
-@skill_entry
-@with_zbrush
 def import_to_scene(
     descriptor: Optional[Dict[str, Any]] = None,
     material_mode: str = MaterialMode.AS_AUTHORED,
@@ -196,7 +216,7 @@ def import_to_scene(
     if descriptor is not None and (asset_id is not None or variants is not None):
         return zb_error(
             "Pass either descriptor or the older asset_id and variants, not both",
-            "INVALID_DESCRIPTOR",
+            "invalid_descriptor",
             prompt="Send the standard request: descriptor, material_mode and extra.",
             **_failed("Pass either descriptor or the older asset_id and variants, not both"),
         )
@@ -204,7 +224,7 @@ def import_to_scene(
         if asset_id is None and variants is None:
             return zb_error(
                 "descriptor is required",
-                "INVALID_DESCRIPTOR",
+                "invalid_descriptor",
                 prompt="Provide descriptor with asset_id and at least one variant with a local_path.",
                 **_failed("descriptor is required"),
             )
@@ -213,7 +233,7 @@ def import_to_scene(
             message = "The older flat payload needs both asset_id and variants"
             return zb_error(
                 message,
-                "INVALID_DESCRIPTOR",
+                "invalid_descriptor",
                 prompt="Send the standard request: descriptor, material_mode and extra.",
                 **_failed(message),
             )
@@ -225,8 +245,9 @@ def import_to_scene(
     except (AssetImportValidationError, AttributeError, KeyError, TypeError, ValueError) as exc:
         return zb_error(
             f"Invalid AssetDescriptor: {exc}",
-            "INVALID_DESCRIPTOR",
+            "invalid_descriptor",
             prompt="Provide asset_id and at least one variant with a local_path.",
+            _meta=_error_meta(exc),
             **_failed(f"Invalid AssetDescriptor: {exc}"),
         )
 
@@ -234,7 +255,7 @@ def import_to_scene(
     if variant is None:
         return zb_error(
             "No usable variant found in AssetDescriptor",
-            "NO_VARIANT",
+            "no_variant",
             prompt="Add at least one variant with a non-empty local_path.",
             **_failed("No usable variant found in AssetDescriptor"),
         )
@@ -242,19 +263,60 @@ def import_to_scene(
     if not _is_supported_variant(variant):
         return zb_error(
             "Only OBJ files can be imported without opening an interactive ZBrush dialog.",
-            "UNSUPPORTED_FORMAT",
+            "unsupported_format",
             prompt="Convert the asset to OBJ, then call import_to_scene again.",
             **_failed("Only OBJ files can be imported without opening an interactive ZBrush dialog."),
         )
 
     asset_id = desc.asset_id
     warnings = _unapplied_hints(placement, target_collection, skip_existing, (desc.extra or {}).get("textures"))
-    payload = run_in_zbrush(
-        lambda zbc: _import(zbc, variant.local_path),
-        "import_to_scene",
-        allow_domain_failure=True,
-        file_path=variant.local_path,
-    )
+    try:
+        payload = run_in_zbrush(
+            lambda zbc: _import(zbc, variant.local_path),
+            "import_to_scene",
+            allow_domain_failure=True,
+            file_path=variant.local_path,
+        )
+    except ZBrushNotAvailableError as exc:
+        message = "ZBrush is not available in this environment"
+        return zb_error(
+            message,
+            "host_unavailable",
+            prompt="Start ZBrush with the connector before importing.",
+            _meta=_error_meta(exc),
+            **_failed(message),
+        )
+    except ZBrushBlockedError as exc:
+        return zb_error(
+            str(exc),
+            "zbrush_blocked",
+            prompt="Do not retry automatically. ZBrush may be showing a dialog that needs a human.",
+            blocked=exc.detail,
+            _meta=_error_meta(exc),
+            **_failed(str(exc)),
+        )
+    except ZBrushBridgeError as exc:
+        # Preserve the bridge's retry guidance and execution state.
+        codes: Dict[Optional[int], str] = {
+            -32001: "zbrush_busy",
+            -32002: "zbrush_timeout_still_running",
+            -32004: "zbrush_request_expired",
+        }
+        return zb_error(
+            str(exc),
+            codes.get(exc.code, "zbrush_bridge_error"),
+            prompt=(
+                "The outcome is unknown. Inspect ZBrush before retrying; the operation may have side effects."
+                if exc.code == -32002
+                else "Wait for the active ZBrush operation to finish before retrying."
+            ),
+            bridge_code=exc.code,
+            _meta=_error_meta(exc),
+            **{**exc.data, **_failed(str(exc))},
+        )
+    except Exception as exc:  # noqa: BLE001 - the embedded SDK raises host-specific errors
+        message = "ZBrush could not import the model"
+        return zb_error(message, "import_failed", _meta=_error_meta(exc), **_failed(message))
 
     if not payload.get("success", True):
         result = ImportToSceneResult(
@@ -266,7 +328,7 @@ def import_to_scene(
         )
         return zb_error(
             result.error_message or "Import failed",
-            payload.get("error", "IMPORT_FAILED"),
+            _import_code(payload.get("error")),
             prompt=(
                 "Fix the reported faces, then call import_to_scene again."
                 if payload.get("error") == "OBJ_FACE_TOO_LARGE"
@@ -280,7 +342,7 @@ def import_to_scene(
         # ZBrush reported no subtool for the import: nothing landed in the scene.
         return zb_error(
             f"Import finished but ZBrush reported no subtool for {variant.local_path}",
-            "NOTHING_IMPORTED",
+            "nothing_imported",
             prompt="Use zbrush_scene__list_subtools to inspect the tool before retrying.",
             **ImportToSceneResult(success=False, warnings=warnings, error_message="No subtool was imported").to_dict(),
         )
@@ -303,8 +365,13 @@ def import_to_scene(
     )
 
 
+@skill_entry
 def main(**kwargs: Any) -> dict:
-    return import_to_scene(**kwargs)
+    try:
+        return import_to_scene(**kwargs)
+    except Exception as exc:  # noqa: BLE001 - host errors outside the known failure paths
+        message = "The model import failed unexpectedly"
+        return zb_error(message, "import_failed", _meta=_error_meta(exc), **_failed(message))
 
 
 if __name__ == "__main__":

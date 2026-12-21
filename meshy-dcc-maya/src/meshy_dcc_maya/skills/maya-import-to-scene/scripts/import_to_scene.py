@@ -44,7 +44,7 @@ from meshy_dcc_core.asset_import import (
     MaterialMode,
     PlacementHint,
 )
-from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
+from meshy_dcc_core.skill import skill_entry, skill_error, skill_success
 
 logger = logging.getLogger(__name__)
 
@@ -522,19 +522,19 @@ def _import_asset(  # noqa: PLR0913
         # Validate asset descriptor
         # ------------------------------------------------------------------
         if not asset:
-            return skill_error("Missing asset", "asset descriptor is required")
+            return skill_error("Missing asset", "invalid_descriptor")
 
         path = asset.get("path", "")
         fmt = (asset.get("format") or "").lower()
 
         if not path:
-            return skill_error("Missing asset.path", "asset.path is required")
+            return skill_error("Missing asset.path", "invalid_descriptor")
         if not fmt:
-            return skill_error("Missing asset.format", "asset.format is required")
+            return skill_error("Missing asset.format", "invalid_descriptor")
         if fmt not in _FORMAT_TYPE:
             return skill_error(
                 "Unsupported format",
-                "Format '{}' is not supported. Supported: {}".format(fmt, ", ".join(sorted(_FORMAT_TYPE))),
+                "unsupported_format",
                 format=fmt,
             )
 
@@ -542,7 +542,7 @@ def _import_asset(  # noqa: PLR0913
         if not os.path.isfile(normalized):
             return skill_error(
                 "Asset file not found",
-                "{} does not exist on disk".format(normalized),
+                "file_not_found",
                 path=normalized,
                 possible_solutions=["Verify the path in the AssetDescriptor"],
             )
@@ -557,7 +557,8 @@ def _import_asset(  # noqa: PLR0913
             except Exception as exc:  # noqa: BLE001
                 return skill_error(
                     "Plugin unavailable",
-                    "loadPlugin('{}') failed: {}".format(plugin, exc),
+                    "plugin_unavailable",
+                    _meta=_error_meta(exc),
                     format=fmt,
                     plugin=plugin,
                 )
@@ -632,7 +633,9 @@ def _import_asset(  # noqa: PLR0913
             cmds.file(normalized, **import_kwargs)
         except Exception as exc:  # noqa: BLE001
             _restore_scene_time_settings(cmds, time_before)
-            return skill_exception(exc, message="cmds.file import raised", path=normalized, format=fmt)
+            return skill_error(
+                "cmds.file import raised", "import_failed", _meta=_error_meta(exc), path=normalized, format=fmt
+            )
         time_warning = _restore_scene_time_settings(cmds, time_before)
         if time_warning:
             semantics["warnings"].append(time_warning)
@@ -646,7 +649,7 @@ def _import_asset(  # noqa: PLR0913
             # A finished import that adds nothing (empty or unreadable file) is not an import.
             return skill_error(
                 "Import added nothing",
-                "{} imported no nodes into the scene".format(normalized),
+                "nothing_imported",
                 path=normalized,
                 format=fmt,
             )
@@ -735,14 +738,15 @@ def _import_asset(  # noqa: PLR0913
             ),
         )
 
-    except ImportError:
+    except ImportError as exc:
         return skill_error(
             "Maya not available",
-            "maya.cmds could not be imported",
+            "host_unavailable",
+            _meta=_error_meta(exc),
             possible_solutions=["Run inside Maya or mayapy"],
         )
     except Exception as exc:  # noqa: BLE001
-        return skill_exception(exc, message="Failed to import asset to scene")
+        return skill_error("Failed to import asset to scene", "import_failed", _meta=_error_meta(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -991,6 +995,11 @@ def _channel_textures(desc: AssetDescriptor) -> Dict[str, str]:
     return {str(channel): path for channel, path in textures.items() if isinstance(path, str) and path}
 
 
+def _error_meta(exc: BaseException) -> dict:
+    name = type(exc).__name__
+    return {"dcc.error": {"type": name}} if re.fullmatch(r"[A-Z][A-Za-z0-9_]{1,47}", name) else {}
+
+
 def _failed(message: str) -> Dict[str, Any]:
     """A failed ImportToSceneResult for an error envelope's context, so callers get error_message."""
     return ImportToSceneResult(success=False, error_message=message).to_dict()
@@ -1125,17 +1134,19 @@ def _import_descriptor(  # noqa: PLR0913
         placement_hint = PlacementHint.from_dict(placement) if placement else None
     except Exception as exc:  # noqa: BLE001
         message = "Invalid AssetDescriptor: {}".format(exc)
-        return skill_error(message, "invalid_descriptor", **_failed(message))
+        return skill_error(message, "invalid_descriptor", _meta=_error_meta(exc), **_failed(message))
 
     mode = material_mode or MaterialMode.AS_AUTHORED
     if mode not in _MATERIAL_MODES:
         message = "Unsupported material_mode '{}'".format(mode)
-        return skill_error(message, "material_mode must be one of: as_authored, default_gray, skip", **_failed(message))
+        return skill_error(message, "invalid_material_mode", **_failed(message))
 
     try:
         import maya.cmds as cmds  # noqa: PLC0415
-    except ImportError:
-        return skill_error("Maya not available", "maya.cmds could not be imported", **_failed("Maya not available"))
+    except ImportError as exc:
+        return skill_error(
+            "Maya not available", "host_unavailable", _meta=_error_meta(exc), **_failed("Maya not available")
+        )
 
     if skip_existing:
         existing = _nodes_with_asset_id(cmds, desc.asset_id)
@@ -1257,22 +1268,28 @@ def import_to_scene(  # noqa: PLR0913
     mixed = "Pass either descriptor (with host hints in extra) or the older asset payload, not both"
     if descriptor is not None:
         if asset is not None or legacy_options:
-            return skill_error("Mixed request shapes", mixed, **_failed("Mixed request shapes"))
+            return skill_error(
+                "Mixed request shapes", "invalid_arguments", prompt=mixed, **_failed("Mixed request shapes")
+            )
         return _import_descriptor(descriptor, material_mode, placement, target_collection, skip_existing, extra)
     if asset is None:
         message = "Missing descriptor"
-        return skill_error(message, "descriptor (an AssetDescriptor) is required", **_failed(message))
+        return skill_error(message, "invalid_descriptor", **_failed(message))
     if placement is not None or skip_existing or extra is not None:
         # The older payload has no placement, skip_existing or extra; dropping them would be silent.
-        return skill_error("Mixed request shapes", mixed, **_failed("Mixed request shapes"))
+        return skill_error("Mixed request shapes", "invalid_arguments", prompt=mixed, **_failed("Mixed request shapes"))
     legacy_mode = _MATERIAL_MODES.get(material_mode or "preserve", material_mode)
     return _import_asset(asset, material_mode=legacy_mode, target_collection=target_collection, **legacy_options)
 
 
 @skill_entry
 def main(**kwargs: Any) -> Dict[str, Any]:
-    """Entry point; delegates to :func:`import_to_scene`."""
-    return import_to_scene(**kwargs)
+    """Keep unexpected host exceptions in the scene import result format."""
+    try:
+        return import_to_scene(**kwargs)
+    except Exception as exc:  # noqa: BLE001 - host errors outside the known failure paths
+        message = "The model import failed unexpectedly"
+        return skill_error(message, "import_failed", _meta=_error_meta(exc), **_failed(message))
 
 
 if __name__ == "__main__":

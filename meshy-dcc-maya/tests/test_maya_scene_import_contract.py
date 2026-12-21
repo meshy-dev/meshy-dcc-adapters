@@ -228,6 +228,7 @@ def test_standard_request_imports_and_reports_nodes(tmp_path, fmt):
 def test_an_import_that_adds_nothing_is_a_failure(tmp_path):
     result = _call(FakeCmds(adds=[]), **_standard_request(_model(tmp_path), "fbx"))
 
+    assert result["error"] == "nothing_imported"
     assert result["success"] is False
     # The context is a failed ImportToSceneResult, so callers can show error_message.
     assert result["context"]["imported_nodes"] == []
@@ -362,12 +363,14 @@ def test_scene_time_is_restored_when_the_importer_raises(tmp_path):
 
     def broken(path, **kwargs):
         change_time(path, **kwargs)
-        raise ValueError("unreadable file")
+        raise ValueError("unreadable file /Users/alice/private.fbx")
 
     cmds.file.side_effect = broken
 
     result = _call(cmds, **_standard_request(_model(tmp_path), "fbx"))
 
+    assert result["error"] == "import_failed"
+    assert result["_meta"] == {"dcc.error": {"type": "ValueError"}}
     assert result["success"] is False
     assert (cmds.time["time"], cmds.playback["maxTime"]) == ("film", 120.0)
 

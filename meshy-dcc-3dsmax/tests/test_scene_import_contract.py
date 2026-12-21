@@ -166,6 +166,7 @@ def test_an_import_that_adds_nothing_is_a_failure(tmp_path, runtime_factory):
 
     result = _executor.run_skill_script(SCRIPT, _standard_request(_model(tmp_path, ".fbx"), "fbx"))
 
+    assert result["error"] == "nothing_imported"
     assert result["success"] is False
     assert result["data"]["imported_nodes"] == []
 
@@ -188,12 +189,14 @@ def test_scene_timeline_is_restored_when_the_importer_raises(tmp_path, runtime_f
     def importer_changes_rate_then_fails(*_args, **_kwargs):
         runtime.frameRate = 24.0
         runtime.animationRange = _Interval(0, 48)
-        raise RuntimeError("unreadable file")
+        raise RuntimeError("unreadable file /Users/alice/private.fbx")
 
     monkeypatch.setattr(runtime, "importFile", importer_changes_rate_then_fails)
 
     result = _executor.run_skill_script(SCRIPT, _standard_request(_model(tmp_path, ".fbx"), "fbx"))
 
+    assert result["error"] == "import_failed"
+    assert result["_meta"] == {"dcc.error": {"type": "RuntimeError"}}
     assert result["success"] is False
     assert runtime.frameRate == 30.0
     assert (runtime.animationRange.start, runtime.animationRange.end) == (0, 100)

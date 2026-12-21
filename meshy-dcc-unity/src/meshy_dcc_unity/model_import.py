@@ -120,7 +120,7 @@ def run_import_tool(**arguments: Any) -> Dict[str, Any]:
 # ── the standard request ──────────────────────────────────────────────────────
 
 
-class _ImportError(Exception):
+class ModelImportError(Exception):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
@@ -136,12 +136,19 @@ def _warning(code: str, message: str) -> ImportWarning:
 
 
 def _failed(
-    message: str, code: str, warnings: Optional[List[ImportWarning]] = None, **context: Any
+    message: str,
+    code: str,
+    warnings: Optional[List[ImportWarning]] = None,
+    *,
+    exc: Optional[Exception] = None,
+    **context: Any,
 ) -> Dict[str, Any]:
     result = ImportToSceneResult(
         success=False, warnings=list(warnings or []), error_message=message
     )
-    return skill_error(message, code, **context, **result.to_dict())
+    name = type(exc).__name__ if exc is not None else ""
+    meta = {"dcc.error": {"type": name}} if re.fullmatch(r"[A-Z][A-Za-z0-9_]{1,47}", name) else None
+    return skill_error(message, code, _meta=meta, **context, **result.to_dict())
 
 
 def _importable(variant: AssetFileVariant) -> bool:
@@ -256,17 +263,21 @@ def _model_file(variant: AssetFileVariant) -> Path:
     text = variant.local_path
     given = Path(text)
     if "\x00" in text or not given.is_absolute():
-        raise _ImportError("file_not_found", f"The model file does not exist: {given.name}")
+        raise ModelImportError("file_not_found", f"The model file does not exist: {given.name}")
     # Before any file system access: opening a network path authenticates to the remote host.
     if remote(given):
-        raise _ImportError("file_not_found", f"{given.name} is on a network share; copy it first")
+        raise ModelImportError(
+            "file_not_found", f"{given.name} is on a network share; copy it first"
+        )
     if not given.is_file():
-        raise _ImportError("file_not_found", f"The model file does not exist: {given.name}")
+        raise ModelImportError("file_not_found", f"The model file does not exist: {given.name}")
     real = Path(os.path.realpath(given))
     if network_path(str(real)):
-        raise _ImportError("file_not_found", f"{given.name} is on a network share; copy it first")
+        raise ModelImportError(
+            "file_not_found", f"{given.name} is on a network share; copy it first"
+        )
     if real.suffix.lower() != given.suffix.lower():
-        raise _ImportError(
+        raise ModelImportError(
             "unsupported_format", f"{given.name} leads to {real.name}, not an fbx or obj model"
         )
     return given
@@ -276,17 +287,17 @@ def _import_root(workspace: str) -> Path:
     """``<project>/Assets/Imports``, refusing links that would lead outside the project."""
     project = Path(workspace)
     if not project.is_absolute() or not project.is_dir():
-        raise _ImportError("import_failed", "Unity did not report its project folder")
+        raise ModelImportError("import_failed", "Unity did not report its project folder")
     current = project
     for part in IMPORT_ROOT:
         current = current / part
         if is_link(current):
-            raise _ImportError(
+            raise ModelImportError(
                 "copy_failed",
                 f"{_asset_path(current.relative_to(project))} is a link; refusing to copy into it",
             )
         if current.exists() and not current.is_dir():
-            raise _ImportError(
+            raise ModelImportError(
                 "copy_failed", f"{_asset_path(current.relative_to(project))} is not a folder"
             )
     current.mkdir(parents=True, exist_ok=True)
@@ -400,6 +411,13 @@ def _wait_until_dispatching() -> bool:
 
 def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     """Import the file an ImportToSceneRequest names and return an ImportToSceneResult."""
+    try:
+        return _import_to_scene(arguments)
+    except Exception as exc:  # noqa: BLE001 - host errors outside the known failure paths
+        return _failed("The model import failed unexpectedly", "import_failed", exc=exc)
+
+
+def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     mixed = sorted(key for key in LEGACY_KEYS if arguments.get(key) is not None)
     if mixed:
         return _failed(
@@ -411,7 +429,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         desc = AssetDescriptor.from_dict(arguments["descriptor"])
         desc.validate()
     except (AssetImportValidationError, AttributeError, KeyError, TypeError, ValueError) as exc:
-        return _failed(f"Invalid AssetDescriptor: {exc}", "invalid_descriptor")
+        return _failed(f"Invalid AssetDescriptor: {exc}", "invalid_descriptor", exc=exc)
     extra = {} if arguments.get("extra") is None else arguments["extra"]
     if not isinstance(extra, dict):
         return _failed("extra must be an object", "invalid_arguments")
@@ -422,8 +440,8 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         return _failed(f"Unity imports fbx, obj, not {', '.join(formats)}", "unsupported_format")
     try:
         model = _model_file(variant)
-    except _ImportError as exc:
-        return _failed(str(exc), exc.code)
+    except ModelImportError as exc:
+        return _failed(str(exc), exc.code, exc=exc)
     model_format = FORMATS[model.suffix.lower()]
 
     warnings = _unapplied(arguments, material_mode)
@@ -438,7 +456,9 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     try:
         session = bridge.call_host("meshy.session")
     except (BridgeConnectionError, BridgeTimeoutError, BridgeRpcError) as exc:
-        return _failed(f"Unity did not answer: {_reason(exc)}", "host_unavailable", warnings)
+        return _failed(
+            f"Unity did not answer: {_reason(exc)}", "host_unavailable", warnings, exc=exc
+        )
     if session.get("is_playing") or session.get("is_compiling") or session.get("is_updating"):
         return _failed(
             "Unity is compiling, updating or in Play Mode; "
@@ -462,15 +482,17 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             missing, skipped = fbx_companions(model, plan)
         textures, refused = listed_textures(descriptor_extra.get("textures"), plan)
     except OSError as exc:
-        return _failed(f"Could not read {model.name}: {exc}", "copy_failed", warnings)
+        return _failed(f"Could not read {model.name}: {exc}", "copy_failed", warnings, exc=exc)
 
     try:
         root = _import_root(str(session.get("workspace") or ""))
         folder = _new_folder(root, safe_name(label))
-    except _ImportError as exc:
-        return _failed(str(exc), exc.code, warnings)
+    except ModelImportError as exc:
+        return _failed(str(exc), exc.code, warnings, exc=exc)
     except OSError as exc:
-        return _failed(f"Could not create the import folder: {exc}", "copy_failed", warnings)
+        return _failed(
+            f"Could not create the import folder: {exc}", "copy_failed", warnings, exc=exc
+        )
     project = root.parent.parent
     folder_asset = _asset_path(folder.relative_to(project))
 
@@ -487,7 +509,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     except OSError as exc:
         _remove_folder(folder)
         return _failed(
-            f"Could not copy {model.name} into the project: {exc}", "copy_failed", warnings
+            f"Could not copy {model.name} into the project: {exc}", "copy_failed", warnings, exc=exc
         )
     warnings.extend(missing_warnings(model.name, missing, refused, skipped))
     warnings.extend(material_warnings)
@@ -520,26 +542,36 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
                 "outcome_unknown",
                 warnings,
                 folder=folder_asset,
+                exc=exc,
             )
         # Every other refusal comes before the model is added to the scene.
         _remove_folder(folder)
         if _reason(exc).startswith(EMPTY_GEOMETRY):
             return _failed(
-                f"{model.name} has no geometry; nothing was imported", "nothing_imported", warnings
+                f"{model.name} has no geometry; nothing was imported",
+                "nothing_imported",
+                warnings,
+                exc=exc,
             )
         return _failed(
-            f"Unity could not import {model.name}: {_reason(exc)}", "import_failed", warnings
+            f"Unity could not import {model.name}: {_reason(exc)}",
+            "import_failed",
+            warnings,
+            exc=exc,
         )
     except (BridgeConnectionError, BridgeTimeoutError) as exc:
         if getattr(exc, "outcome", "unknown") == "not_dispatched":
             _remove_folder(folder)
-            return _failed(f"Unity did not receive the import: {exc}", "host_unavailable", warnings)
+            return _failed(
+                f"Unity did not receive the import: {exc}", "host_unavailable", warnings, exc=exc
+            )
         return _failed(
             f"Unity did not answer the import of {model.name} ({exc}); "
             "inspect the scene before trying again",
             "outcome_unknown",
             warnings,
             folder=folder_asset,
+            exc=exc,
         )
 
     name = str(result.get("name") or "")

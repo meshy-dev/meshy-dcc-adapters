@@ -65,6 +65,61 @@ def _run(zbc: MagicMock, **kwargs):
         return module.main(**kwargs)
 
 
+def test_unavailable_host_never_exposes_the_exception_representation_as_a_code(tmp_path):
+    from meshy_dcc_zbrush.api import ZBrushNotAvailableError
+
+    error = ZBrushNotAvailableError("/Users/alice/private.obj")
+    with patch("meshy_dcc_zbrush._skill_host.run_in_zbrush", side_effect=error):
+        result = _load_script().main(**_standard_request(_obj(tmp_path)))
+
+    assert result["error"] == "host_unavailable"
+    assert result["_meta"] == {"dcc.error": {"type": "ZBrushNotAvailableError"}}
+
+
+def test_blocked_host_keeps_the_dialog_warning(tmp_path):
+    from meshy_dcc_zbrush.bridge import ZBrushBlockedError
+
+    error = ZBrushBlockedError("busy", detail={"message": "dialog"})
+    with patch("meshy_dcc_zbrush._skill_host.run_in_zbrush", side_effect=error):
+        result = _load_script().main(**_standard_request(_obj(tmp_path)))
+
+    assert result["error"] == "zbrush_blocked"
+    assert result["_meta"] == {"dcc.error": {"type": "ZBrushBlockedError"}}
+    assert result["context"]["blocked"]["message"] == "dialog"
+    assert "Do not retry automatically" in result["prompt"]
+
+
+def test_bridge_timeout_preserves_the_unknown_outcome_and_recovery_prompt(tmp_path):
+    from meshy_dcc_zbrush.bridge import ZBrushBridgeError
+
+    error = ZBrushBridgeError("/Users/alice/private.obj", code=-32002, data={"retryable": False})
+    with patch("meshy_dcc_zbrush._skill_host.run_in_zbrush", side_effect=error):
+        result = _load_script().main(**_standard_request(_obj(tmp_path)))
+
+    assert result["error"] == "zbrush_timeout_still_running"
+    assert result["_meta"] == {"dcc.error": {"type": "ZBrushBridgeError"}}
+    assert result["context"]["retryable"] is False
+    assert "Inspect ZBrush before retrying" in result["prompt"]
+
+
+def test_bridge_text_is_never_used_as_an_import_code(tmp_path):
+    payload = {"success": False, "error": "/Users/alice/private.obj"}
+    with patch("meshy_dcc_zbrush._skill_host.run_in_zbrush", return_value=payload):
+        result = _load_script().main(**_standard_request(_obj(tmp_path)))
+
+    assert result["error"] == "import_failed"
+
+
+def test_import_error_reports_only_the_exception_class(tmp_path):
+    zbc = _zbc()
+    zbc.press.side_effect = ValueError("/Users/alice/private.obj")
+
+    result = _run(zbc, **_standard_request(_obj(tmp_path)))
+
+    assert result["error"] == "import_failed"
+    assert result["_meta"] == {"dcc.error": {"type": "ValueError"}}
+
+
 def test_tool_schema_accepts_the_standard_request():
     tool = yaml.safe_load((SKILL_DIR / "tools.yaml").read_text(encoding="utf-8"))["tools"][0]
 
@@ -96,7 +151,7 @@ def test_an_import_that_names_no_subtool_is_a_failure(tmp_path):
     result = _run(_zbc(active_path=""), **_standard_request(_obj(tmp_path)))
 
     assert result["success"] is False
-    assert result["error"] == "NOTHING_IMPORTED"
+    assert result["error"] == "nothing_imported"
 
 
 def test_import_only_presses_import_buttons(tmp_path):
@@ -131,7 +186,7 @@ def test_a_format_zbrush_cannot_import_fails_with_an_error_message(tmp_path):
     result = _run(_zbc(), **request)
 
     assert result["success"] is False
-    assert result["error"] == "UNSUPPORTED_FORMAT"
+    assert result["error"] == "unsupported_format"
     assert result["context"]["imported_nodes"] == []
     assert result["context"]["error_message"].startswith("Only OBJ files")
 
@@ -164,7 +219,7 @@ def test_an_obj_without_faces_is_refused_before_anything_is_pressed(tmp_path):
     result = _run(zbc, **_standard_request(str(empty)))
 
     assert result["success"] is False
-    assert result["error"] == "NOTHING_IMPORTED"
+    assert result["error"] == "nothing_imported"
     assert result["context"]["imported_nodes"] == []
     zbc.press.assert_not_called()
 
@@ -177,7 +232,7 @@ def test_an_obj_zbrush_cannot_read_does_not_report_the_old_subtool(tmp_path):
     result = _run(zbc, **_standard_request(_obj(tmp_path)))
 
     assert result["success"] is False
-    assert result["error"] == "NOTHING_IMPORTED"
+    assert result["error"] == "nothing_imported"
     assert result["context"]["imported_nodes"] == []
     assert "did not read" in result["context"]["error_message"]
     # The copy made as the import target is not removed (that would open a blocking Note); the message says so.
@@ -215,7 +270,7 @@ def test_the_flat_shape_needs_both_asset_id_and_variants(tmp_path, flat):
     result = _run(_zbc(), **flat)
 
     assert result["success"] is False
-    assert result["error"] == "INVALID_DESCRIPTOR"
+    assert result["error"] == "invalid_descriptor"
     assert result["context"]["error_message"]
 
 
@@ -223,7 +278,7 @@ def test_a_descriptor_that_is_not_an_object_is_refused():
     result = _run(_zbc(), descriptor="Golem.obj")
 
     assert result["success"] is False
-    assert result["error"] == "INVALID_DESCRIPTOR"
+    assert result["error"] == "invalid_descriptor"
     assert result["context"]["error_message"].startswith("Invalid AssetDescriptor")
 
 

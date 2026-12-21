@@ -21,13 +21,20 @@ def host_matrix(health: dict[str, Any]) -> dict[str, Any]:
 def import_model(**kwargs: Any) -> dict[str, Any]:
     # Core's 120 s for the call start now; the health check below counts too.
     deadline = time.monotonic() + scene_import.IMPORT_BUDGET_SECS
-    transport = transport_from_env()
+    try:
+        transport = transport_from_env()
+    except TransportError as exc:
+        return scene_import.import_failure(exc.code, "Cannot connect to Cinema 4D", exc=exc)
     health = None
     try:
         health = transport.health()
         verdict = host_matrix(health)
     except TransportError:
         verdict = None  # import_model reports the unreachable host itself
+    except Exception as exc:  # noqa: BLE001 - host health may be unreadable
+        return scene_import.import_failure(
+            "host_unavailable", "Cannot check Cinema 4D health", exc=exc
+        )
     if verdict is not None and not host_allowed(verdict):
         message = unsupported_reason(verdict)
         return skill_error(

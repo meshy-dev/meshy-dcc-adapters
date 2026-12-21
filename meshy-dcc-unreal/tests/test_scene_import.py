@@ -327,13 +327,14 @@ def test_an_editor_error_fails_the_import_and_removes_the_folder(downloads):
     editor = FakeEditor()
 
     def boom(*_args, **_kwargs):
-        raise RuntimeError("Interchange failed")
+        raise RuntimeError("Interchange failed /Users/alice/private.fbx")
 
     editor.import_file = boom
     model = _glb(downloads / "golem.glb")
 
     result = scene_import.import_to_scene(_request(model), editor)
 
+    assert result["_meta"] == {"dcc.error": {"type": "RuntimeError"}}
     assert result["error"] == "import_failed"
     assert "Interchange failed" in result["context"]["error_message"]
     assert editor.deleted == ["/Game/Imports/Stone_Golem"]

@@ -146,6 +146,16 @@ def _schema():
 # ── the standard request ─────────────────────────────────────────────────────
 
 
+def test_bridge_text_is_never_used_as_an_import_code(tmp_path, monkeypatch):
+    error = bridge_module.BridgeError("refused", code="/Users/alice/private.glb")
+    monkeypatch.setattr(scene_import, "get_bridge", lambda: FakeBridge(error=error))
+
+    result = _main()(**_request(_glb(tmp_path / "chair.glb")))
+
+    assert result["error"] == "import_failed"
+    assert result["_meta"] == {"dcc.error": {"type": "BridgeError"}}
+
+
 def test_tool_schema_accepts_the_standard_request_and_the_older_path(tmp_path):
     validator = Draft202012Validator(_schema()["input_schema"])
 
@@ -222,6 +232,7 @@ def test_an_import_that_places_nothing_is_a_failure(tmp_path, bridge):
 
     result = _main()(**_request(model))
 
+    assert result["error"] == "nothing_imported"
     assert result["success"] is False
     assert result["context"]["success"] is False
     assert result["context"]["imported_nodes"] == []
@@ -419,12 +430,17 @@ def test_a_read_back_mismatch_says_the_import_ran(tmp_path, monkeypatch):
 
 
 def test_a_host_error_is_a_failure_with_an_error_message(tmp_path, monkeypatch):
-    fake = FakeBridge(error=bridge_module.BridgeError("no model is open", code="no_active_model"))
+    fake = FakeBridge(
+        error=bridge_module.BridgeError(
+            "no model is open /Users/alice/private.fbx", code="no_active_model"
+        )
+    )
     monkeypatch.setattr(scene_import, "get_bridge", lambda: fake)
     model = _glb(tmp_path / "chair.glb")
 
     result = _main()(**_request(model))
 
+    assert result["_meta"] == {"dcc.error": {"type": "BridgeError"}}
     assert (result["success"], result["error"]) == (False, "no_active_model")
     assert "no model is open" in result["context"]["error_message"]
 
