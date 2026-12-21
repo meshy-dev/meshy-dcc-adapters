@@ -18,18 +18,18 @@ Supports ZBrush 2026.1 to 2026.2 on macOS (Apple Silicon) and Windows x64.
 
 ## With Meshy DCC
 
-The adapter installs per project folder; the folder holds the work (models to
-import, saved `.zpr` and `.ztl` files):
+Install once for this user with a catalog that supports global setup.
 
 ```bash
-meshy-dcc install --dcc-type zbrush --project /path/to/folder --execute
-meshy-dcc start-instance --dcc-type zbrush --project /path/to/folder --wait-ready
+meshy-dcc install --dcc-type zbrush --execute
 ```
 
-`install` extracts the package and runs `meshy-dcc-zbrush setup-project`,
-which checks ZBrush (version and Maxon signature) and writes
-`<folder>/.meshy-dcc/launch-plan.json`. `start-instance` then starts
-`ZBrush -script <bridge>`; the bridge listens on a free loopback port and
+The package runs `meshy-dcc-zbrush setup-global`, checks the ZBrush version
+and Maxon signature, and writes `launch-plans/zbrush.json` in the Core registry.
+Use Send To to launch ZBrush and import a model. Existing project plans
+still work with `start-instance --project`.
+
+Meshy DCC starts `ZBrush -script <bridge>`; the bridge listens on a free loopback port and
 starts the sidecar from the package's Python with that port and a per-launch
 token. Nothing is written into the ZBrush installation or ZBrush's own
 settings, so a ZBrush opened by hand does not load the bridge.
@@ -85,7 +85,7 @@ the user agreed to `--discard-unsaved`; save with `zbrush-file` first.
 |----------|---------|---------|
 | `MESHY_DCC_ZBRUSH_SOCKET_PORT` | free port (19876 for a bridge without a package) | Bridge port |
 | `MESHY_DCC_ZBRUSH_BRIDGE_TOKEN` | per launch | Token the bridge requires; set the same value for a hand-started sidecar |
-| `MESHY_DCC_ZBRUSH_EXECUTABLE` | | ZBrush for `setup-project` when `--dcc-path` is not given |
+| `MESHY_DCC_ZBRUSH_EXECUTABLE` | | ZBrush for `setup-global` or `setup-project` when `--dcc-path` is not given |
 | `MESHY_DCC_ZBRUSH_BRIDGE_LOG` | | File the bridge appends startup notes to |
 | `MESHY_DCC_ZBRUSH_PORT` | free port | Fixed MCP port for the sidecar |
 | `MESHY_DCC_GATEWAY_PORT` | `19765` | Gateway port |

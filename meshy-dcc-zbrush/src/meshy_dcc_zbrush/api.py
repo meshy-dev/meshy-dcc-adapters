@@ -112,7 +112,7 @@ def with_zbrush(func: _F) -> _F:
                 repr(exc),
                 prompt="Start ZBrush 2026.1+ with `meshy-dcc start-instance --dcc-type zbrush --project <folder>`.",
                 possible_solutions=[
-                    "Set up the folder once: meshy-dcc install --dcc-type zbrush --project <folder> --execute",
+                    "Install once with meshy-dcc install --dcc-type zbrush --execute",
                     "Then start ZBrush: meshy-dcc start-instance --dcc-type zbrush --project <folder>",
                     "Set MESHY_DCC_ZBRUSH_MODE=embedded when running inside ZBrush",
                 ],
@@ -132,11 +132,12 @@ def with_zbrush(func: _F) -> _F:
                 blocked=exc.detail,
             )
         except ZBrushBridgeError as exc:
-            error_code = {
+            error_codes: dict[Optional[int], str] = {
                 -32001: "ZBRUSH_BUSY",
                 -32002: "ZBRUSH_TIMEOUT_STILL_RUNNING",
                 -32004: "ZBRUSH_REQUEST_EXPIRED",
-            }.get(exc.code, "ZBRUSH_BRIDGE_ERROR")
+            }
+            error_code = error_codes.get(exc.code, "ZBRUSH_BRIDGE_ERROR")
             return zb_error(
                 str(exc),
                 error_code,

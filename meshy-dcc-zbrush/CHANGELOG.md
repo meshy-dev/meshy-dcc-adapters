@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.6 (Unreleased)
+
+- Add per-user setup and removal for the ZBrush script launch plan.
+- Keep project plans usable without modifying ZBrush startup folders.
+
 ## 0.1.5 (2026-12-15)
 
 - Support Meshy DCC Core 0.4.x.
