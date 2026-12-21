@@ -12,10 +12,10 @@ from meshy_dcc_c4d import server
 from meshy_dcc_c4d.gui import plugin_install
 
 
-def _prefs(root: Path, name: str, *, gui: bool = True) -> Path:
+def _prefs(root: Path, name: str, *, fresh: bool = False) -> Path:
     folder = root / name
     (folder / "prefs").mkdir(parents=True)
-    if gui:
+    if not fresh:
         (folder / "plugins").mkdir()
         (folder / "library").mkdir()
     return folder
@@ -62,6 +62,50 @@ def test_dcc_path_narrows_discovery_to_that_installation(maxon, executable):
     found = plugin_install.discover_plugin_dirs(dcc_path=Path(executable), environ=maxon)
 
     assert [path.parent.name for path in found] == ["Maxon Cinema 4D 2027_C7F976AA"]
+
+
+def test_fresh_gui_preferences_need_only_prefs(tmp_path):
+    root = tmp_path / "Maxon"
+    folder = _prefs(root, "Maxon Cinema 4D 2027_C7F976AA", fresh=True)
+    environ = {
+        "MESHY_DCC_C4D_PREFS_ROOT": str(root),
+        "MESHY_DCC_C4D_STATE_DIR": str(tmp_path / "state"),
+    }
+    executable = Path("C:/Program Files/Maxon Cinema 4D 2027/Cinema 4D.exe")
+
+    assert plugin_install.discover_plugin_dirs(environ=environ) == [folder / "plugins"]
+    planned = plugin_install.install_gui(execute=False, dcc_path=executable, environ=environ)
+    assert not (folder / "plugins").exists()
+    installed = plugin_install.install_gui(execute=True, dcc_path=executable, environ=environ)
+
+    assert installed["plugin_folders"] == planned["plugin_folders"]
+    assert (folder / "plugins/meshy_dcc_c4d/meshy_dcc_c4d.pyp").is_file()
+
+
+def test_prefs_alone_does_not_identify_other_products_or_non_gui_folders(tmp_path):
+    for name in (
+        "Maxon ZBrush 2027_C7F976AA",
+        "Maxon Cinema 4D 2027_C7F976AA_p",
+        "Maxon Cinema 4D 2027_NOTHEX12",
+        "Maxon Cinema 4D R21_C7F976AA",
+        "cache",
+    ):
+        _prefs(tmp_path, name, fresh=True)
+    (tmp_path / "Maxon Cinema 4D 2027_12345678").mkdir()
+
+    environ = {"MESHY_DCC_C4D_PREFS_ROOT": str(tmp_path)}
+    assert plugin_install.discover_plugin_dirs(environ=environ) == []
+
+
+def test_fresh_custom_installation_requires_a_matching_path(tmp_path):
+    folder = _prefs(tmp_path, "Custom_1234abcd", fresh=True)
+    environ = {"MESHY_DCC_C4D_PREFS_ROOT": str(tmp_path)}
+    executable = Path("C:/Custom/Cinema 4D.exe")
+
+    assert plugin_install.discover_plugin_dirs(environ=environ) == []
+    assert plugin_install.discover_plugin_dirs(dcc_path=executable, environ=environ) == [
+        folder / "plugins"
+    ]
 
 
 def test_plugins_dir_override_wins(maxon, tmp_path):
