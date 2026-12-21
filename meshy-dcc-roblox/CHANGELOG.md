@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.7 (Unreleased)
+
+- Install the Studio plugin and a user-wide launch plan without a project.
+- Connect to an open place before starting Studio. Keep existing project bindings.
+
 ## 0.1.6 (2026-12-17)
 
 - Fix the connector not connecting in the latest Roblox Studio, which blocks plugin requests to numeric local addresses: the plugin now reaches the sidecar as `localhost`.

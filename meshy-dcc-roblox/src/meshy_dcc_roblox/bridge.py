@@ -3,9 +3,8 @@
 Studio plugins cannot listen, and they cannot learn which port a sidecar was
 given, so the plugin probes the fixed ``PORTS`` (an HTTP GET answered here),
 opens a WebSocket to one that is accepting and says ``hello`` with its place.
-The sidecar was started for one place and binds only the plugin session of
-that place; every other session is refused, so a call never reaches a
-different Studio window. Browser origins are refused outright.
+A global launch accepts the first session only. A project launch checks
+the place against the project's binding. Browser origins are refused outright.
 """
 
 from __future__ import annotations
@@ -55,6 +54,7 @@ class RobloxBridge(DccBridge):
         expect: Optional[dict] = None,
         on_change: Optional[Callable[[], None]] = None,
         timeout: float = 120.0,
+        single_session: bool = False,
     ) -> None:
         super().__init__(
             host="127.0.0.1",
@@ -63,15 +63,26 @@ class RobloxBridge(DccBridge):
             server_name="meshy-dcc-roblox",
             server_version=__version__,
         )
+        self._ws_server: Any = None
+        self._single_session = single_session
+        self._accepting_hello = False
+        self.session_started = threading.Event()
         self.expect = dict(expect or {})
         self.place: Optional[dict] = None
         self.studio_version: Optional[str] = None
         self._on_change = on_change or (lambda: None)
 
+    def _busy(self) -> bool:
+        return (
+            self._accepting_hello
+            or self._connected
+            or (self._single_session and self.session_started.is_set())
+        )
+
     async def _handle_hello(self, msg: dict, ws: Any) -> None:
-        place = msg.get("place") if isinstance(msg.get("place"), dict) else {}
+        place = msg["place"] if isinstance(msg.get("place"), dict) else {}
         reason = None
-        if self._connected and self._ws is not ws:
+        if self._busy():
             reason = "busy"
         elif not place_matches(self.expect, place):
             reason = "place_mismatch"
@@ -81,9 +92,17 @@ class RobloxBridge(DccBridge):
             await self._send(json_dumps(reject), ws)
             await ws.close()
             return
-        self.place = place
-        self.studio_version = msg.get("version") if isinstance(msg.get("version"), str) else None
-        await super()._handle_hello(msg, ws)
+        # Reserve the slot before the acknowledgement yields to another hello.
+        self._accepting_hello = True
+        try:
+            await super()._handle_hello(msg, ws)
+            self.place = place
+            self.studio_version = (
+                msg.get("version") if isinstance(msg.get("version"), str) else None
+            )
+            self.session_started.set()
+        finally:
+            self._accepting_hello = False
         self._on_change()
 
     async def _handle_dcc(self, ws: Any) -> None:
@@ -100,12 +119,14 @@ class RobloxBridge(DccBridge):
         def process_request(connection: Any, request: Any) -> Any:
             origin = request.headers.get("Origin", "")
             if origin.startswith(("http://", "https://")):
-                return connection.respond(http.HTTPStatus.FORBIDDEN, "Browser origins are refused.\n")
+                return connection.respond(
+                    http.HTTPStatus.FORBIDDEN, "Browser origins are refused.\n"
+                )
             if request.headers.get("Upgrade", "").lower() != "websocket":
                 probe = {
                     "server": "meshy-dcc-roblox",
                     "version": __version__,
-                    "accepting": not self._connected,
+                    "accepting": not self._busy(),
                 }
                 return connection.respond(http.HTTPStatus.OK, json.dumps(probe) + "\n")
             return None
@@ -152,7 +173,10 @@ def get_bridge() -> Optional[RobloxBridge]:
 
 
 def start_bridge(
-    expect: Optional[dict] = None, on_change: Optional[Callable[[], None]] = None
+    expect: Optional[dict] = None,
+    on_change: Optional[Callable[[], None]] = None,
+    *,
+    single_session: bool = False,
 ) -> RobloxBridge:
     global _bridge
     with _lock:
@@ -160,6 +184,7 @@ def start_bridge(
             raise BridgeConnectionError("The Roblox bridge is already running.")
         _bridge = RobloxBridge(
             port=pick_port(),
+            single_session=single_session,
             expect=expect,
             on_change=on_change,
             timeout=float(os.environ.get("MESHY_DCC_ROBLOX_BRIDGE_TIMEOUT", "120")),
