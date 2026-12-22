@@ -24,6 +24,10 @@ Choose **Send To ZBrush** and confirm the launch. Meshy DCC runs
 `ZBrush -script <package>/…/meshy_dcc_zbrush/plugin/mcp_socket_bridge.py`.
 Opening ZBrush yourself does not load the bridge.
 
+Launching ZBrush from Send To on the Meshy website needs Meshy DCC Core 0.4.2 or
+later. On Core 0.4.1 or earlier the package still installs and works when you
+start it yourself (see Existing projects below); then send the model.
+
 The package installer checks the Maxon signature and requires ZBrush 2026.1
 or newer. It writes `launch-plans/zbrush.json` under the Core registry.
 The following commands set up and remove the global plan respectively.

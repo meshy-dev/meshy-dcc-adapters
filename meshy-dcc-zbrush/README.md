@@ -26,8 +26,10 @@ meshy-dcc install --dcc-type zbrush --execute
 
 The package runs `meshy-dcc-zbrush setup-global`, checks the ZBrush version
 and Maxon signature, and writes `launch-plans/zbrush.json` in the Core registry.
-Use Send To to launch ZBrush and import a model. Existing project plans
-still work with `start-instance --project`.
+Use Send To to launch ZBrush and import a model. Launching ZBrush from
+Send To on the Meshy website needs Meshy DCC Core 0.4.2 or later; on an earlier
+Core, start it with `meshy-dcc start-instance --dcc-type zbrush --project <folder>`
+and then send the model. Existing project plans still work with `start-instance --project`.
 
 Meshy DCC starts `ZBrush -script <bridge>`; the bridge listens on a free loopback port and
 starts the sidecar from the package's Python with that port and a per-launch
