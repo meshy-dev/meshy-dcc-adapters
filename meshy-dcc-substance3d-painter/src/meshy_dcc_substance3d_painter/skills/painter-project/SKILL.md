@@ -50,8 +50,8 @@ import request instead: `descriptor` (with `asset_id` and absolute
   refused (`external_reference`) before Painter opens it; one that cannot be
   read whole (a GLB or FBX cut short, broken JSON, a key given twice) is
   refused too (`model_unreadable`), as is one without a mesh
-  (`nothing_imported`) and, on Painter 12.0.2 and newer, one without UV
-  coordinates (`import_failed`; unwrap it first). When a failure says that the
+  (`nothing_imported`) and, on Painter 12.0.2 and newer, one with any mesh
+  without UV coordinates (`import_failed`; unwrap every mesh first). When a failure says that the
   new project stays open, it must be closed in Painter before the next import.
   While Painter shows a
   dialog other than its Home screen, nothing is created: close it and import

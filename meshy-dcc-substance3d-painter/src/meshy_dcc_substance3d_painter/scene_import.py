@@ -21,7 +21,7 @@ Before Painter opens the model, the files it names are checked (see
 on another host, or a GLB buffer or image or an OBJ material library outside
 its folder, is refused with ``external_reference``; one that cannot be read
 whole with ``model_unreadable``. A model without a mesh is refused with
-``nothing_imported``, and one without texture coordinates with
+``nothing_imported``, and one with a mesh without texture coordinates with
 ``import_failed`` where Painter does not unwrap models by itself: Painter
 opens an empty project for either and never finishes loading it. While
 Painter shows a dialog other than its Home screen, nothing is created: the
@@ -37,9 +37,10 @@ project stays.
 
 Painter's Python API has no event or state for a mesh that could not be
 loaded. When Painter's log says so, the import ends and the project it created
-is closed, if no project has been closed since: one the user opened meanwhile
-is never touched. A mesh that is neither loaded nor reported at the time limit
-is a failure too, and its project stays open.
+is closed. A mesh that is neither loaded nor reported at the time limit is a
+failure too, and its project stays open. Before each step the project is
+checked to be the one the import created: once the user has closed it, the
+import fails, and a project opened since is not read, changed or closed.
 
 The project is not saved. Its default save path is ``project_path`` when given,
 else ``<Painter profile>/projects/<name>.spp`` with a number added when that
@@ -109,12 +110,16 @@ CALL_SECONDS = 90
 # CALL_SECONDS, and at least LOAD_GRACE_SECONDS after create returns, but never past LIMIT_SECONDS.
 LOAD_GRACE_SECONDS = 5
 LIMIT_SECONDS = 95
-# How long the project may still become editable after Painter logged that a mesh could not be loaded,
-# and how long closing the project may take.
-LOAD_FAILED_SECONDS = 2
+# How long the project may still become editable after Painter logged an error about it and last read
+# a mesh, and how long closing the project may take.
+LOAD_FAILED_SECONDS = 3
 CLOSE_SECONDS = 3
-_LOAD_FAILED = b"Failed to load 3D scene"
-_NO_UVS = b"has no UV coordinates"
+# Painter writes its log in the language of its interface; the level and the module are the same in all.
+# The paint editor reports a scene it cannot open. English releases also wrote the second line.
+_LOAD_FAILED = re.compile(rb"\[ *ERR(?:OR)?\] <Paint editor>|(?!.*qt:///).*Failed to load 3D scene")
+_READING = re.compile(rb"\[[^\]]*\] <Qt> \"\[DBG [A-Z]+\]\[(?:Assimp|Scene 3D)\]")
+# What the reason is, where Painter says it in English.
+_NO_UVS = re.compile(rb"\[ *ERR(?:OR)?\].*(?:need UV data|has no UV coordinates)")
 _MAX_LOG_BYTES = 4 * 1024 * 1024
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _CONTROL_RUN = re.compile(r"[\x00-\x1f\x7f]+")
@@ -350,9 +355,10 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         return failed(f"{model.name} has no mesh; nothing was imported", "nothing_imported", warnings)
     # Painter 12.0.2 and newer unwrap a model only when project.create asks for it; older ones follow
     # the user's preferences.
-    if missing == "uv" and hasattr(project, "AutoUnwrapSettings"):
+    if missing is not None and hasattr(project, "AutoUnwrapSettings"):
+        what = "no UV coordinates" if missing == "uv" else "a mesh with no UV coordinates"
         return failed(
-            f"{model.name} has no UV coordinates, and Painter cannot load a model without them; "
+            f"{model.name} has {what}, and Painter only loads a model when every mesh has them; "
             "unwrap the model, then import it again. Nothing was changed.",
             "import_failed",
             warnings,
@@ -364,7 +370,7 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             return refusal
 
     log = _PainterLog()
-    created = _NewProject(project)
+    created = _NewProject(project, model)
     try:
         return _create(
             project,
@@ -379,6 +385,13 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             textures=textures,
             material_mode=material_mode,
             label=label,
+        )
+    except _ProjectGone:
+        return failed(
+            f"The project created from {model.name} was closed before the import finished. "
+            "A project opened since was not read or changed.",
+            "import_failed",
+            warnings,
         )
     finally:
         created.forget()
@@ -429,7 +442,7 @@ def _create(
     import substance_painter.textureset as textureset  # Lazy: Painter host only.
 
     until = min(max(deadline, time.monotonic() + LOAD_GRACE_SECONDS), start + LIMIT_SECONDS)
-    problem = _wait_until_loaded(project, textureset, until, log)
+    problem = _wait_until_loaded(project, created, textureset, until, log)
     if problem == "closed":
         return failed(
             f"Painter closed the project while loading {model.name}: it could not load the mesh",
@@ -456,13 +469,16 @@ def _create(
             "import_failed",
             warnings,
         )
+    created.check()
     texture_sets = list(textureset.all_texture_sets())
+    created.check()
     nodes = [name for name in (texture_set_name(item) for item in texture_sets) if name]
     if not nodes:
         created.close()
         return failed(f"{model.name} gave Painter no texture set; nothing was imported", "nothing_imported", warnings)
 
-    layers = _texture_layers(texture_sets, textures, material_mode, label, warnings, deadline)
+    layers = _texture_layers(created, texture_sets, textures, material_mode, label, warnings, deadline)
+    created.check()
     if not textures and document is not None and document.get("images"):
         warnings.append(
             _warning(
@@ -674,13 +690,14 @@ def _log_file() -> Path:
 class _PainterLog:
     """What Painter writes to its log from now on about a mesh it could not load.
 
-    The wording is not part of Painter's documented API: without the log, or
-    with other wording, nothing is found and the import waits for its limit.
+    The log is not part of Painter's documented API: without it, or with other
+    module names, nothing is found and the import waits for its limit.
     """
 
     def __init__(self) -> None:
         self.no_uvs = False
-        self._failed = False
+        # When Painter wrote the error, or read a mesh after it.
+        self._failed_at: Optional[float] = None
         self._tail = b""
         self._path = _log_file()
         try:
@@ -689,8 +706,10 @@ class _PainterLog:
             self._at = None
 
     def load_failed(self) -> bool:
+        """Whether Painter wrote that the load failed and has read no mesh for LOAD_FAILED_SECONDS since."""
         if self._at is None:
             return False
+        now = time.monotonic()
         try:
             # Read only what was added: this runs at each turn of the wait.
             if self._path.stat().st_size > self._at:
@@ -700,41 +719,71 @@ class _PainterLog:
                 self._at += len(added)
                 *lines, self._tail = (self._tail + added).split(b"\n")
                 for line in lines:
-                    self.no_uvs = self.no_uvs or _NO_UVS in line
-                    # A mesh of Painter's own (qt:///...) is not the model.
-                    self._failed = self._failed or (_LOAD_FAILED in line and b"qt:///" not in line)
+                    self.no_uvs = self.no_uvs or _NO_UVS.match(line) is not None
+                    if _LOAD_FAILED.match(line) or (self._failed_at is not None and _READING.match(line)):
+                        self._failed_at = now
         except OSError:
             pass
-        return self._failed
+        return self._failed_at is not None and now - self._failed_at >= LOAD_FAILED_SECONDS
+
+
+class _ProjectGone(Exception):
+    """The project this import created is no longer the open one."""
 
 
 class _NewProject:
     """The project this import creates, told apart from one opened after it.
 
     No project is open when this is made, so the open project is the one the
-    import creates until Painter announces that it closes a project.
+    import creates until Painter announces that it closes a project, or the
+    open project is another one by both its UUID and its mesh.
     """
 
-    def __init__(self, project: Any) -> None:
+    def __init__(self, project: Any, model: Path) -> None:
         self._project = project
-        self._mine = False
+        self._model = model
+        self._uuid: Any = None
+        self._gone = False
         self._listener = self._closing
         try:
             import substance_painter.event as event  # Lazy: Painter host only.
 
             event.DISPATCHER.connect_strong(event.ProjectAboutToClose, self._listener)
-        except Exception:  # noqa: BLE001 - without events nothing tells whose project is open
+        except Exception:  # noqa: BLE001 - without events the project is never closed
             self._event = None
         else:
             self._event = event
-            self._mine = True
 
     def _closing(self, _event: Any) -> None:
-        self._mine = False
+        self._gone = True
+
+    def replaced(self) -> bool:
+        """Whether the open project is not, or no longer, the one the import created."""
+        if self._gone:
+            return True
+        try:
+            uuid = self._project.get_uuid()
+        except Exception:  # noqa: BLE001 - not readable yet, or a Painter without it
+            return False
+        if self._uuid is None or uuid == self._uuid:
+            self._uuid = uuid
+            return False
+        try:
+            self._gone = Path(self._project.last_imported_mesh_path()) != self._model
+        except Exception:  # noqa: BLE001 - another project whose mesh cannot be told
+            self._gone = True
+        # The same mesh: Painter gave the project its UUID while loading.
+        self._uuid = uuid
+        return self._gone
+
+    def check(self) -> None:
+        """Raise unless the project the import created is open: before anything is read from it or written to it."""
+        if self.replaced() or not self._project.is_open():
+            raise _ProjectGone
 
     def close(self) -> bool:
         """Close the project (it holds nothing of the user's); whether no project is open afterwards."""
-        if self._mine:
+        if self._event is not None and not self.replaced():
             pump = _event_pump()
             until = time.monotonic() + CLOSE_SECONDS
             try:
@@ -757,31 +806,36 @@ class _NewProject:
             pass
 
 
-def _wait_until_loaded(project: Any, textureset: Any, until: float, log: _PainterLog) -> Optional[str]:
+def _wait_until_loaded(
+    project: Any, created: _NewProject, textureset: Any, until: float, log: _PainterLog
+) -> Optional[str]:
     """None once the new project can be edited and its texture sets read; else ``closed`` when
-    Painter closed it, ``failed`` when it logged that it could not load a mesh, or ``timeout`` when
-    it still loads at *until*.
+    Painter closed it, ``failed`` when it logged that it could not load the mesh, or ``timeout`` when
+    it still loads at *until*. Raises when another project has taken its place.
 
     The tool runs inside the dispatcher's Qt timer slot. Qt does not re-enter a
     timer slot, so turning the event loop here runs no other queued tool.
     """
     pump = _event_pump()
-    failed_at: Optional[float] = None
     while True:
+        ready = False
         try:
             if not project.is_open():
                 return "closed"
-            if project.is_in_edition_state():
-                textureset.all_texture_sets()
-                return None
+            ready = project.is_in_edition_state()
         except Exception:  # noqa: BLE001 - Painter raises plain errors while the mesh is still loading
             pass
-        now = time.monotonic()
-        if failed_at is None and log.load_failed():
-            failed_at = now
-        if failed_at is not None and (now - failed_at >= LOAD_FAILED_SECONDS or now >= until):
+        if created.replaced():
+            raise _ProjectGone
+        if ready:
+            try:
+                textureset.all_texture_sets()
+                return None
+            except Exception:  # noqa: BLE001 - as above
+                pass
+        if log.load_failed():
             return "failed"
-        if now >= until:
+        if time.monotonic() >= until:
             return "timeout"
         pump()
 
@@ -826,6 +880,7 @@ def _keep(textures: Dict[str, Path]) -> Dict[str, Path]:
 
 
 def _texture_layers(
+    created: _NewProject,
     texture_sets: Sequence[Any],
     textures: Dict[str, Path],
     material_mode: str,
@@ -833,7 +888,8 @@ def _texture_layers(
     warnings: List[ImportWarning],
     deadline: float,
 ) -> List[Dict[str, Any]]:
-    """Import the listed textures and add one fill layer to every texture set; problems are warnings."""
+    """Import the listed textures and add one fill layer to every texture set; problems are warnings,
+    except that the project is no longer the one the import created."""
     if not textures:
         return []
     if material_mode != MaterialMode.AS_AUTHORED:
@@ -863,6 +919,7 @@ def _texture_layers(
     layers: List[Dict[str, Any]] = []
 
     def in_time() -> None:
+        created.check()
         if time.monotonic() > deadline:
             raise TimeoutError(f"the import ran out of time after {len(layers)} of the texture set stacks")
 
@@ -876,23 +933,30 @@ def _texture_layers(
                 str(path), resource.Usage.TEXTURE, name=f"{name}_{role}", group=name
             ).identifier()
         for texture_set in texture_sets:
+            created.check()
             for stack in texture_set.all_stacks():
                 in_time()
                 channels = {}
                 for role in sources:
                     channel_name, channel_format = CHANNELS[role]
                     channel = getattr(textureset.ChannelType, channel_name)
+                    created.check()
                     if not stack.has_channel(channel):
                         stack.add_channel(channel, getattr(textureset.ChannelFormat, channel_format))
                     channels[role] = channel
+                created.check()
                 layer = layerstack.insert_fill(layerstack.InsertPosition.from_textureset_stack(stack))
+                created.check()
                 layer.set_name(label)
                 layer.active_channels = set(channels.values())
                 for role, channel in channels.items():
+                    created.check()
                     layer.set_source(channel, sources[role])
                 layers.append(
                     {"texture_set": texture_set_name(texture_set), "layer": label, "channels": sorted(channels)}
                 )
+    except _ProjectGone:
+        raise
     except Exception as exc:  # noqa: BLE001 - the project exists; the textures are reported
         # Painter reads the copies (usable, once kept); an error may quote them or the originals.
         given = [*textures.values(), *usable.values()]

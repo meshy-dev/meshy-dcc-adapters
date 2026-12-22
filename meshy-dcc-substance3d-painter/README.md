@@ -105,20 +105,24 @@ add a mesh to an open project, so with a standard scene import request:
   image or an OBJ material library outside its folder, is refused with
   `external_reference`, and one that cannot be read whole (such as an FBX cut
   short) with `model_unreadable`. A model without a mesh is refused with
-  `nothing_imported`. One without UV coordinates is refused with
+  `nothing_imported`. One with a mesh without UV coordinates is refused with
   `import_failed` on Painter versions that unwrap a model only when asked to
-  (API 0.3.6, Painter 12.0.2 and newer): unwrap it first.
+  (API 0.3.6, Painter 12.0.2 and newer): Painter loads none of the model then,
+  so unwrap every mesh first.
 
 While Painter shows a dialog (such as one at startup), the import creates
 nothing and asks for the dialog to be closed first. Painter's Home screen does
 not count: the project opens behind it. The import waits for
 Painter to load the new mesh for up to about 90 seconds. Painter's Python API
-does not report a mesh that could not be loaded; when Painter's own log does,
-the import fails at once and closes the project it created, never one opened
-since. When the mesh is still loading at the limit, the import fails and the
-new project stays open: close it in Painter before importing again. Project
-creation was checked on Painter 12.2 for Windows; ending early on a logged
-failure, other Painter versions and macOS are unverified.
+does not report a mesh that could not be loaded; when Painter's own log has an
+error of its paint editor, in any language, the import fails within seconds
+and closes the project it created. When the mesh is still loading at the
+limit, the import fails and the new project stays open: close it in Painter
+before importing again. When the new project is closed before the import has
+finished, the import fails, and a project opened since is not read, changed or
+closed. Project creation and the refusals above were checked on Painter 12.2
+for Windows; ending early on a logged error, other Painter versions and macOS
+are unverified.
 
 ## Development
 
