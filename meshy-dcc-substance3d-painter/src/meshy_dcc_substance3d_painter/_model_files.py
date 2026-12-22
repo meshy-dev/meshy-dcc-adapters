@@ -691,7 +691,7 @@ _MESH_AND_UV = {
     ".fbx": (((b"Vertices", b"Points"), None), (((b"LayerElementUV", b"GeometryUVInfo"), None),)),
 }
 # An OBJ statement goes on in the next line after a backslash.
-_CONTINUED = re.compile(rb"\\\r?\n")
+_CONTINUED = re.compile(rb"\\(?:\r\n|\r|\n)")
 
 
 def lacks(model: Path, document: Optional[Dict[str, Any]]) -> Optional[str]:

@@ -2344,6 +2344,7 @@ def test_a_painter_that_unwraps_by_its_own_settings_gets_a_model_without_uvs(mon
         b"v 0 0 0\r\n  vt\t0 0\r\n\tf\t-1/-1 -1/-1 -1/-1\r\n",
         b"v 0 0 0\nvt \\\n0 0\nf \\\n1/1/1 1/1/1 1/1/1\n",
         b"v 0 0 0\nvt 0 0\nf 1 1 1\nf 1 1 \\\r\n1/1\n",
+        b"v 0 0 0\rvt \\\r0 0\rf \\\r1/1 1/1 1/1\r",
     ],
 )
 def test_an_obj_mesh_is_found_however_it_is_written(monkeypatch, profile, downloads, obj):
