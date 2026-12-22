@@ -28,11 +28,19 @@ def test_install_writes_plugin_binding_and_launch_plan(plugins, project):
     assert report["place_file"] == "Castle.rbxl" and report["plugin"] == str(plugin)
     assert plugin.read_text(encoding="utf-8") == install.PLUGIN_SOURCE.read_text(encoding="utf-8")
     config = json.loads((project / ".meshy-dcc" / "roblox.json").read_text())
-    assert config["place_file"] == "Castle.rbxl" and config["version"] == "0.1.6"
+    assert config["place_file"] == "Castle.rbxl" and config["version"] == "0.1.7"
     plan = json.loads((project / ".meshy-dcc" / "launch-plan.json").read_text())
     assert plan["dcc_type"] == "roblox"
     assert plan["executable"] == str(Path(sys.executable).absolute())
-    assert plan["argv"] == ["{executable}", "-I", "-m", "meshy_dcc_roblox", "launch", "--project", "{project}"]
+    assert plan["argv"] == [
+        "{executable}",
+        "-I",
+        "-m",
+        "meshy_dcc_roblox",
+        "launch",
+        "--project",
+        "{project}",
+    ]
     assert plan["project_markers"] == [".meshy-dcc/roblox.json", "Castle.rbxl"]
     assert (project / ".meshy-dcc" / ".gitignore").read_text() == "*\n"
     assert install.status(project)["plugin_current"] is True
@@ -84,7 +92,13 @@ def test_studio_command_opens_the_bound_place(plugins, project, monkeypatch, tmp
     monkeypatch.setenv(cli.STUDIO_ENV, str(studio))
     install.install(project)
     argv, expect = cli.studio_command(project)
-    assert argv == [str(studio), "--task", "EditFile", "--localPlaceFile", str(project / "Castle.rbxl")]
+    assert argv == [
+        str(studio),
+        "--task",
+        "EditFile",
+        "--localPlaceFile",
+        str(project / "Castle.rbxl"),
+    ]
     assert expect == {"place_file": "Castle.rbxl"}
     install.install(project, place_id=5, universe_id=6)
     argv, expect = cli.studio_command(project)

@@ -16,32 +16,40 @@ two parts:
   localhost, opens a WebSocket to a Meshy DCC sidecar that accepts it and runs
   that sidecar's requests inside Studio as undoable steps.
 - **Sidecar** (Python package `meshy_dcc_roblox`, run by the CPython bundled in
-  the package). `meshy-dcc start-instance` runs it with `launch`: it takes the
-  first free port of the range, opens the project's place in Studio and serves
-  the Meshy DCC tools. It accepts only the plugin of that place (a local file
-  by name, a published place by PlaceId) and refuses every other Studio window.
-
-A project is a directory holding one local place file (`.rbxl` or `.rbxlx`),
-or bound to a published place with `--place-id` and `--universe-id`.
+  the package). Meshy DCC starts it on demand. It listens on the first free
+  port for 6.5 seconds before starting Studio if no plugin has connected.
+  Open a place in edit mode. The first place to connect owns the session.
+  Check its name before making changes, especially with multiple places open.
+  The sidecar exits on disconnect or if no plugin connects within 90 seconds.
 
 ## Install
 
+With a catalog that supports global installation, run:
+
 ```sh
-meshy-dcc install --dcc-type roblox --project <directory with the place file>
+meshy-dcc install --dcc-type roblox --execute
 ```
 
-This extracts the package and runs its installer, which:
+This writes `launch-plans/roblox.json` under the Core registry and installs
+`MeshyDcc.lua` under `~/Documents/Roblox/Plugins` on macOS or
+`%LOCALAPPDATA%\Roblox\Plugins` on Windows. Restart Studio after installing
+or updating the plugin. Allow local connections if Studio prompts you.
+Send To can now connect to an open place or start Studio.
+Connecting or starting Studio from Send To on the Meshy website needs Meshy DCC
+Core 0.4.2 or later. On an earlier Core, open a place in Studio, run
+`meshy-dcc-roblox launch` (or a project plan, below), then send the model.
+`meshy-dcc-roblox uninstall --global` removes the plan and shared plugin.
 
-- writes the plugin to Studio's local plugins folder
-  (`~/Documents/Roblox/Plugins/MeshyDcc.lua` on macOS,
-  `%LOCALAPPDATA%\Roblox\Plugins\MeshyDcc.lua` on Windows); Studio loads it at
-  its next start;
-- writes `.meshy-dcc/roblox.json` (the place) and `.meshy-dcc/launch-plan.json`
-  in the project.
+### Target a specific place
 
-The first time the plugin reaches localhost, Studio may ask whether it may; the
-answer is kept in Studio's plugin management. `meshy-dcc-roblox uninstall
---project <dir> --plugin` removes both.
+Existing project plans still work with
+`meshy-dcc start-instance --dcc-type roblox --project <dir>`. To create a
+binding, run `meshy-dcc-roblox install --project <dir>` with a directory
+containing one local place file (`.rbxl` or `.rbxlx`), or add `--place-id`
+and `--universe-id` for a published place. This writes `.meshy-dcc/roblox.json`
+and `.meshy-dcc/launch-plan.json` there. The project launch opens the specified
+place and only accepts a matching file name or PlaceId.
+`meshy-dcc-roblox uninstall --project <dir>` leaves the shared plugin in place.
 
 ## Tools
 
@@ -64,6 +72,7 @@ Meshy DCC toolbar.
 - **Saving.** Studio gives plugins no way to save a place or to tell whether
   it has unsaved changes. The user saves in Studio; `stop-instance` always
   needs `--discard-unsaved`, and then ends the Studio process it started.
+  Close a manually opened Studio yourself.
 - **Imported models.** Studio cannot import a file from disk without a
   dialog. The sidecar decodes the GLB (textures with Pillow) and the plugin
   rebuilds it with `EditableMesh` and `EditableImage` (at most 60,000 vertices
