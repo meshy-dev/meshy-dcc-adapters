@@ -2362,6 +2362,19 @@ def test_a_model_without_a_mesh_imports_nothing_and_creates_no_project(monkeypat
     assert painter.created == [] and painter.closed == 0
 
 
+@pytest.mark.parametrize("selected", [{"nodes": [0]}, {"nodes": []}, {}])
+def test_a_mesh_in_another_scene_cannot_trigger_close_and_new(monkeypatch, profile, downloads, selected):
+    painter = Painter(monkeypatch)
+    painter.open = True
+    document = _document({"POSITION": 0, "TEXCOORD_0": 1})
+    document.update(scene=1, scenes=[{"nodes": [1]}, selected], nodes=[{"name": "Empty"}, {"mesh": 0}])
+
+    result = _load_script().main(**_request(_model(downloads, document), conflict_policy="close_and_new"))
+
+    assert result.get("error") == "nothing_imported"
+    assert painter.open and painter.closed == 0 and not painter.created
+
+
 _NO_UVS = [
     _document({"POSITION": 0}),
     b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",

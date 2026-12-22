@@ -707,8 +707,12 @@ def _glb_meshes(document: Dict[str, Any]) -> List[bool]:
         found = items(key)[index] if isinstance(index, int) and 0 <= index < len(items(key)) else None
         return found if isinstance(found, dict) else {}
 
-    waiting = item("scenes", document.get("scene", 0)).get("nodes")
-    waiting = list(waiting) if isinstance(waiting, list) else list(range(len(items("nodes"))))
+    scenes = items("scenes")
+    if scenes:
+        roots = item("scenes", document.get("scene", 0)).get("nodes")
+        waiting = list(roots) if isinstance(roots, list) else []
+    else:
+        waiting = list(range(len(items("nodes"))))
     seen: Set[int] = set()
     used: Set[int] = set()
     while waiting:
@@ -722,7 +726,10 @@ def _glb_meshes(document: Dict[str, Any]) -> List[bool]:
         if isinstance(node.get("children"), list):
             waiting.extend(node["children"])
     parts: List[bool] = []
-    for index in used or range(len(items("meshes"))):
+    # A selected scene with no meshes must stay empty, even when other scenes have geometry.
+    if not scenes and not used:
+        used.update(range(len(items("meshes"))))
+    for index in used:
         primitives = item("meshes", index).get("primitives")
         for primitive in primitives if isinstance(primitives, list) else []:
             attributes = primitive.get("attributes") if isinstance(primitive, dict) else None
