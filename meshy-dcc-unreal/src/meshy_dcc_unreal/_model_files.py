@@ -784,8 +784,8 @@ def fbx_damage(model: Path) -> Optional[str]:
     """Why *model* is no whole FBX, or None.
 
     Only what the format rules out counts: a file that is empty or neither a binary nor a text FBX, a
-    top-level node of a binary FBX that ends past the end of the file, or a text FBX with a brace left
-    open. None is no proof that the model can be read.
+    binary FBX whose list of top-level nodes does not end inside the file, or a text FBX with a brace
+    left open. None is no proof that the model can be read.
     """
     size = model.stat().st_size
     with model.open("rb") as stream:
@@ -800,19 +800,26 @@ def fbx_damage(model: Path) -> Optional[str]:
                 return None
             (version,) = struct.unpack("<I", head[23:27])
             width = 8 if version >= 7500 else 4
-            while position < size:
-                # A node starts with where it ends; zero closes the list.
-                end = int.from_bytes(_read_at(stream, position, width), "little")
+            while True:
+                # A node starts with where it ends, two more numbers and a length; one of zeros closes the list.
+                record = _read_at(stream, position, 3 * width + 1)
+                if len(record) <= 3 * width:
+                    return "is cut short"
+                end = int.from_bytes(record[:width], "little")
                 if end == 0:
-                    break
+                    return None
                 if end <= position or end > size:
                     return "is cut short or damaged"
                 position = end
-            return None
         if _CONTROL.search(head):
             return "is not an FBX file"
-        tail = _read_at(stream, max(0, size - _MAX_PATH_BYTES), _MAX_PATH_BYTES)
-        if _without_comments(tail).rstrip().endswith(b"}"):
+        # Counting every brace is quick; telling those in strings and comments apart is not.
+        stream.seek(0)
+        opened = closed = 0
+        for piece in iter(lambda: stream.read(_CHUNK), b""):
+            opened += piece.count(b"{")
+            closed += piece.count(b"}")
+        if opened and opened == closed:
             return None
         stream.seek(0)
         braces = [match.group(1) for match in _FBX_BRACE.finditer(stream.read()) if match.group(1)]

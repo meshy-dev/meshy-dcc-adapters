@@ -2049,6 +2049,12 @@ def _binary_fbx(*names: bytes, version: int = 7400) -> bytes:
         (_FBX_HEAD + struct.pack("<I", 7400) + b"\xff" * 512, "is cut short"),
         (_binary_fbx(b"Objects", b"Connections")[:60], "is cut short"),
         (_binary_fbx(b"Objects", b"Connections", version=7700)[:70], "is cut short"),
+        # Between the last node and the end of the record that closes the list.
+        (_binary_fbx(b"Objects", b"Connections")[:-13], "is cut short"),
+        (_binary_fbx(b"Objects", b"Connections")[:-12], "is cut short"),
+        (_binary_fbx(b"Objects", b"Connections", version=7700)[:-1], "is cut short"),
+        # After an inner block.
+        (b"; FBX 7.4.0 project file\nObjects:  {\n  Vertices: *9 {\n  }\n  LayerElementUV: 0 {\n  }\n", "is cut short"),
         (bytes(range(256)) * 64, "is not an FBX file"),
         (b"; FBX 7.4.0 project file\nObjects:  {\n  Geometry: 1 {\n    Vertices: *9 {\n      a: 0,0", "is cut short"),
     ],

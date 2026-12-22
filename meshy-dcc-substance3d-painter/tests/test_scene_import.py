@@ -2238,6 +2238,12 @@ def _stuck(monkeypatch, painter_log, *lines: bytes) -> Painter:
         (_FBX_HEAD + struct.pack("<I", 7400) + b"\xff" * 512, "is cut short"),
         (_fbx_nodes(b"Vertices", b"LayerElementUV")[:60], "is cut short"),
         (_fbx_nodes(b"Vertices", b"LayerElementUV", version=7700)[:70], "is cut short"),
+        # Between the last node and the end of the record that closes the list.
+        (_fbx_nodes(b"Vertices", b"LayerElementUV")[:-13], "is cut short"),
+        (_fbx_nodes(b"Vertices", b"LayerElementUV")[:-12], "is cut short"),
+        (_fbx_nodes(b"Vertices", b"LayerElementUV", version=7700)[:-1], "is cut short"),
+        # After an inner block.
+        (b"; FBX 7.4.0 project file\nObjects:  {\n  Vertices: *9 {\n  }\n  LayerElementUV: 0 {\n  }\n", "is cut short"),
         (bytes(range(256)) * 64, "is not an FBX file"),
         (b"not a model", "is not an FBX file"),
         (
@@ -2305,6 +2311,8 @@ _NO_UVS = [
     _document({"POSITION": 0}),
     b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
     b"v 0 0 0\rv 1 0 0\rv 0 1 0\rvn 0 0 1\rf 1//1 2//1 3//1\r",
+    # Coordinates no face uses.
+    b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nf 1 2 3\nf 1//1 2//1 3//1\n# 1/1\n",
     _fbx_nodes(b"Vertices"),
 ]
 
@@ -2335,6 +2343,7 @@ def test_a_painter_that_unwraps_by_its_own_settings_gets_a_model_without_uvs(mon
         b"v 0 0 0\rvt 0 0\rf 1/1 1/1 1/1\r",
         b"v 0 0 0\r\n  vt\t0 0\r\n\tf\t-1/-1 -1/-1 -1/-1\r\n",
         b"v 0 0 0\nvt \\\n0 0\nf \\\n1/1/1 1/1/1 1/1/1\n",
+        b"v 0 0 0\nvt 0 0\nf 1 1 1\nf 1 1 \\\r\n1/1\n",
     ],
 )
 def test_an_obj_mesh_is_found_however_it_is_written(monkeypatch, profile, downloads, obj):
