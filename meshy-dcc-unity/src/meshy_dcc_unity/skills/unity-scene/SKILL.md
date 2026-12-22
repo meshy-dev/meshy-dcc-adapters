@@ -44,7 +44,8 @@ and its images, the images an FBX names beside it and its `.fbm` folder, the tex
 scene keeps working after the originals are deleted. Only local image and `.mtl` files are
 copied: nothing on a network share, no link that leads out of the model's folder, no link in the
 `.fbm` folder. A file the model names that is not copied comes back as a `missing_textures`
-warning. A model without vertices is refused with `nothing_imported`. With `material_mode: as_authored`, PNG `base_color`, `normal` and a
+warning. A model without vertices is refused with `nothing_imported`, or with `import_failed` when
+Unity's import log has an error for it (Unity 2022.2 and newer). With `material_mode: as_authored`, PNG `base_color`, `normal` and a
 `metallic`/`roughness` pair become one material; textures Unity cannot wire leave the model's own
 materials and come back as warnings. The object is named after `descriptor.extra.display_name` or
 `asset_id`, with `_2`, `_3`... added when a root object already has the name. The result has

@@ -663,6 +663,20 @@ namespace MeshyDcc.Unity
             return paths;
         }
 
+        // The first error in the import log Unity keeps for the asset, or null. Unity makes an asset without
+        // geometry of a file it could not read; the log is public in 2022.2 and newer.
+        private static string ImportError(string path)
+        {
+#if UNITY_2022_2_OR_NEWER
+            var log = AssetImporter.GetImportLog(path);
+            if (log == null) return null;
+            foreach (var entry in log.logEntries)
+                if ((entry.flags & UnityEditor.AssetImporters.ImportLogFlags.Error) != 0)
+                    return "Unity's import log reports an error: " + (entry.message ?? "").Replace(Application.dataPath, "Assets").Trim();
+#endif
+            return null;
+        }
+
         internal static JObject Model(JObject p, bool instantiate)
         {
             Ready();
@@ -706,7 +720,8 @@ namespace MeshyDcc.Unity
             var meshes = all.OfType<Mesh>().ToArray();
             var vertices = meshes.Sum(m => m.vertexCount);
             // An import is refused before anything is instantiated, so the scene is left as it was.
-            if (meshes.Length == 0 || (instantiate && vertices == 0)) throw new InvalidOperationException("Imported asset contains no geometry.");
+            if (meshes.Length == 0 || (instantiate && vertices == 0)) throw new InvalidOperationException(
+                ImportError(relative) ?? "Imported asset contains no geometry.");
             var result = new JObject { ["path"] = relative, ["guid"] = AssetDatabase.AssetPathToGUID(relative),
                 ["meshes"] = meshes.Length, ["vertices"] = vertices,
                 ["materials"] = new JArray(all.OfType<Material>().Select(m => m.name)),

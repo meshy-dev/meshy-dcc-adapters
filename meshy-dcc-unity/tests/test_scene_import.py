@@ -920,6 +920,25 @@ def test_a_model_without_vertices_is_nothing_imported_and_leaves_no_copy(unity, 
     assert list((project / "Assets" / "Imports").iterdir()) == []
 
 
+def test_a_model_unity_logged_an_import_error_for_is_import_failed_and_leaves_no_copy(
+    unity, project, download
+):
+    handoff = (
+        Path(__file__).parents[1] / "src/meshy_dcc_unity/unity_package/Editor/MeshyDccHandoff.cs"
+    ).read_text(encoding="utf-8")
+    prefix = "Unity's import log reports an error: "
+    assert prefix in handoff
+    fbx, _textures = _fbx_with_textures(download)
+    unity.fail = BridgeRpcError(-32000, f"{prefix}Couldn't read file Assets/Imports/a/a.fbx.")
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["success"] is False
+    assert result["error"] == "import_failed"
+    assert "Couldn't read file" in result["message"]
+    assert list((project / "Assets" / "Imports").iterdir()) == []
+
+
 def test_the_editor_refuses_a_model_without_vertices_before_instantiating():
     handoff = (
         Path(__file__).parents[1] / "src/meshy_dcc_unity/unity_package/Editor/MeshyDccHandoff.cs"
