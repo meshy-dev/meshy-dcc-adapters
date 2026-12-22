@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, List, Optional, Union
 
 from meshy_dcc_core import AdapterReadinessBinder, DccServerOptions, HostExecutionBridge
 from meshy_dcc_core.host import QueueDispatcher, StandaloneHost
@@ -142,7 +142,7 @@ def stop_server() -> None:
 
 def main(
     expect: Optional[dict] = None,
-    studio_argv: Optional[list] = None,
+    studio_argv: Union[List[str], Callable[[], List[str]], None] = None,
     *,
     attach_existing_first: bool = False,
 ) -> None:
@@ -165,13 +165,14 @@ def main(
                 if stopped.wait(min(0.25, remaining)):
                     return
         if studio_argv and (bridge is None or not bridge.session_started.is_set()):
+            command = studio_argv() if callable(studio_argv) else studio_argv
             server.studio = subprocess.Popen(
-                studio_argv,
+                command,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            logger.info("Started Roblox Studio (pid %s): %s", server.studio.pid, studio_argv)
+            logger.info("Started Roblox Studio (pid %s): %s", server.studio.pid, command)
         gone_since: Optional[float] = None
         while not stopped.wait(1.0):
             if bridge is not None:

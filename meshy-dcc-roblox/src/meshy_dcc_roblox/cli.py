@@ -120,8 +120,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             from . import server
 
             if args.project is None:
+                # Studio is only looked up if no open place connects first.
                 server.main(
-                    expect=None, studio_argv=[str(find_studio())], attach_existing_first=True
+                    expect=None,
+                    studio_argv=lambda: [str(find_studio())],
+                    attach_existing_first=True,
                 )
             else:
                 studio_argv, expect = studio_command(args.project)

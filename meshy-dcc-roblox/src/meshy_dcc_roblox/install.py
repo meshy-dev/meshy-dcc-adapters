@@ -74,6 +74,28 @@ def _launch_plan() -> dict:
     }
 
 
+def _is_our_plan(path: Path) -> bool:
+    """Whether ``path`` is a global launch plan this adapter wrote.
+
+    Judged by the command, not the interpreter path, so a plan written by another
+    Python (or an earlier version) still counts: ``<python> [-I] -m meshy_dcc_roblox
+    launch`` with nothing after it. Anything else is the user's own.
+    """
+    if not path.is_file() or path.is_symlink():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return False
+    argv = data.get("argv") if isinstance(data, dict) else None
+    if not isinstance(argv, list) or data.get("dcc_type") != "roblox":
+        return False
+    return argv[:1] == ["{executable}"] and argv[1:] in (
+        ["-I", "-m", "meshy_dcc_roblox", "launch"],
+        ["-m", "meshy_dcc_roblox", "launch"],
+    )
+
+
 def _place_file(project: Path, place: Optional[str]) -> str:
     if place:
         path = (project / place).absolute()
@@ -123,13 +145,19 @@ def install(
     plugin = plugins_dir() / PLUGIN_FILE
     if plugin.exists() and not _ours(plugin):
         raise InstallError(f"{plugin} exists and is not the Meshy DCC plugin; it was left alone")
+    global_path = _global_path() if project is None else None
+    if global_path is not None and (global_path.exists() or global_path.is_symlink()):
+        if not _is_our_plan(global_path):
+            raise InstallError(
+                f"{global_path} exists and is not a Meshy DCC Roblox launch plan; "
+                "it was left alone"
+            )
     _write(plugin, PLUGIN_SOURCE.read_text(encoding="utf-8"))
 
     plan = _launch_plan()
-    if project is None:
-        path = _global_path()
-        _write(path, json.dumps(plan, indent=2) + "\n")
-        return {"installed": True, "plugin": str(plugin), "launch_plan": str(path)}
+    if global_path is not None:
+        _write(global_path, json.dumps(plan, indent=2) + "\n")
+        return {"installed": True, "plugin": str(plugin), "launch_plan": str(global_path)}
 
     _write(project / ".meshy-dcc" / ".gitignore", "*\n")
     config = {"version": __version__, "plugin": str(plugin), **binding}
@@ -147,14 +175,9 @@ def uninstall(
     removed = []
     if global_install:
         path = _global_path()
-        if path.is_file() and not path.is_symlink():
-            try:
-                ours = json.loads(path.read_text(encoding="utf-8")) == _launch_plan()
-            except ValueError:
-                ours = False
-            if ours:
-                path.unlink()
-                removed.append(str(path))
+        if _is_our_plan(path):
+            path.unlink()
+            removed.append(str(path))
     if project is not None:
         project = project.absolute()
         plan_path = project / LAUNCH_PLAN

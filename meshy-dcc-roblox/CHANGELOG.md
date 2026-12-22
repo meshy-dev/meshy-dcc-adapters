@@ -4,6 +4,8 @@
 
 - Install the Studio plugin and a user-wide launch plan without a project.
 - Connect to an open place before starting Studio. Keep existing project bindings.
+- Keep a launch plan you wrote yourself instead of replacing it, and remove only plans this connector wrote.
+- Connect to an open place even when the Studio program cannot be found; only starting Studio needs it.
 - A failed model import now returns a stable error code, with the exception name when Studio raised one.
 
 ## 0.1.6 (2026-12-17)

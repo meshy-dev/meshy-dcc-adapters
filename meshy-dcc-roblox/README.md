@@ -35,6 +35,9 @@ This writes `launch-plans/roblox.json` under the Core registry and installs
 `%LOCALAPPDATA%\Roblox\Plugins` on Windows. Restart Studio after installing
 or updating the plugin. Allow local connections if Studio prompts you.
 Send To can now connect to an open place or start Studio.
+Connecting or starting Studio from Send To on the Meshy website needs Meshy DCC
+Core 0.4.2 or later. On an earlier Core, open a place in Studio, run
+`meshy-dcc-roblox launch` (or a project plan, below), then send the model.
 `meshy-dcc-roblox uninstall --global` removes the plan and shared plugin.
 
 ### Target a specific place

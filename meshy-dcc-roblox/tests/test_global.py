@@ -59,9 +59,94 @@ def test_default_registry_and_foreign_files(registry, tmp_path, monkeypatch):
     assert plan.exists() and plugin.read_text() == "mine"
 
 
+def _plan(executable, argv):
+    return json.dumps(
+        {"schema_version": 1, "dcc_type": "roblox", "executable": executable, "argv": argv}
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _plan("/mine/launcher", ["{executable}", "--flag"]),
+        _plan("/mine/python", ["{executable}", "-I", "-m", "meshy_dcc_roblox", "launch", "--x"]),
+        '{"dcc_type": "blender", "argv": ["{executable}", "-m", "meshy_dcc_roblox", "launch"]}',
+        "not json",
+    ],
+)
+def test_install_keeps_launch_plan_it_did_not_write(registry, text, capsys):
+    plan = registry / "launch-plans/roblox.json"
+    plan.parent.mkdir(parents=True)
+    plan.write_text(text)
+    assert cli.main(["install"]) == 1
+    assert "left alone" in capsys.readouterr().out
+    assert plan.read_text() == text
+    assert not (install.plugins_dir() / install.PLUGIN_FILE).exists()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["{executable}", "-I", "-m", "meshy_dcc_roblox", "launch"],
+        ["{executable}", "-m", "meshy_dcc_roblox", "launch"],
+    ],
+)
+def test_install_and_uninstall_recognize_plans_from_other_interpreters(registry, argv):
+    plan = registry / "launch-plans/roblox.json"
+    plan.parent.mkdir(parents=True)
+    plan.write_text(_plan("/somewhere/else/python", argv))
+    assert cli.main(["install"]) == 0
+    assert json.loads(plan.read_text())["executable"] == str(Path(sys.executable).absolute())
+    plan.write_text(_plan("/somewhere/else/python", argv))
+    assert cli.main(["uninstall", "--global"]) == 0
+    assert not plan.exists()
+
+
+def _launch_with(monkeypatch, studio, connected_at):
+    now = [0.0]
+    bridge = SimpleNamespace(
+        session_started=SimpleNamespace(is_set=lambda: now[0] >= connected_at),
+        is_connected=lambda: connected_at <= now[0] < 11,
+    )
+
+    def wait(seconds):
+        now[0] += seconds
+        assert now[0] < 100
+        return False
+
+    instance = SimpleNamespace(studio=None, stop_requested=Mock(is_set=lambda: False))
+    closed = []
+    monkeypatch.setattr(cli, "find_studio", studio)
+    monkeypatch.setattr(server, "start_server", Mock(return_value=instance))
+    monkeypatch.setattr(server, "stop_server", lambda: closed.append(now[0]))
+    monkeypatch.setattr(server, "get_bridge", lambda: bridge)
+    monkeypatch.setattr(server, "signal", Mock())
+    monkeypatch.setattr(server, "threading", SimpleNamespace(Event=lambda: Mock(wait=wait)))
+    monkeypatch.setattr(server, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(server, "subprocess", SimpleNamespace(Popen=Mock(), DEVNULL=-3))
+    return closed
+
+
+def _missing_studio():
+    raise install.InstallError("Roblox Studio was not found; set MESHY_DCC_ROBLOX_STUDIO")
+
+
+def test_open_place_connects_without_a_findable_studio(monkeypatch):
+    closed = _launch_with(monkeypatch, _missing_studio, connected_at=5)
+    assert cli.main(["launch"]) == 0
+    assert len(closed) == 1
+
+
+def test_missing_studio_is_reported_after_the_attach_window(monkeypatch, capsys):
+    closed = _launch_with(monkeypatch, _missing_studio, connected_at=200)
+    assert cli.main(["launch"]) == 1
+    assert "Roblox Studio was not found" in capsys.readouterr().out
+    assert len(closed) == 1 and 6 <= closed[0] <= 7
+
+
 def test_registry_without_environment_overrides(registry, isolated_home, monkeypatch):
     monkeypatch.delenv("MESHY_DCC_REGISTRY_DIR")
-    monkeypatch.delenv("MESHY_DCC_DATA_DIR")
+    monkeypatch.delenv("MESHY_DCC_DATA_DIR", raising=False)
     assert cli.main(["install"]) == 0
     assert (isolated_home / ".meshy-dcc/registry/launch-plans/roblox.json").is_file()
 
