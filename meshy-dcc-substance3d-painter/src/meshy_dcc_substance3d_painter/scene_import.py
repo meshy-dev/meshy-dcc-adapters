@@ -117,6 +117,10 @@ CLOSE_SECONDS = 3
 # Painter writes its log in the language of its interface; the level and the module are the same in all.
 # The paint editor reports a scene it cannot open. English releases also wrote the second line.
 _LOAD_FAILED = re.compile(rb"\[ *ERR(?:OR)?\] <Paint editor>|(?!.*qt:///).*Failed to load 3D scene")
+# Painter repeats an Assimp failure in Scene 3D, then logs a localized scene error.
+# Missing materials and tangent errors also appear on successful loads, even very slow ones.
+_SCENE_ERROR = re.compile(rb"\[ *ERR(?:OR)?\] <Scene 3D> (.+)")
+_FATAL_MESH_ERRORS = (b"OBJ: vertex index out of range", b"No meshes remaining")
 _READING = re.compile(rb"\[[^\]]*\] <Qt> \"\[DBG [A-Z]+\]\[(?:Assimp|Scene 3D)\]")
 # What the reason is, where Painter says it in English.
 _NO_UVS = re.compile(rb"\[ *ERR(?:OR)?\].*(?:need UV data|has no UV coordinates)")
@@ -388,14 +392,14 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         )
     except _ProjectUnconfirmed:
         return failed(
-            f"Painter could not confirm which project is open for {model.name}. "
+            "Painter could not confirm which project is open. "
             "Import stopped. Check the open project before trying again.",
             "import_failed",
             warnings,
         )
     except _ProjectGone:
         return failed(
-            f"The project created from {model.name} was closed before the import finished. "
+            "The new project was closed before the import finished. "
             "A project opened since was not read or changed.",
             "import_failed",
             warnings,
@@ -453,7 +457,7 @@ def _create(
     problem = _wait_until_loaded(project, created, textureset, until, log)
     if problem == "closed":
         return failed(
-            f"Painter closed the project while loading {model.name}: it could not load the mesh",
+            "The project closed before Painter could load the mesh",
             "import_failed",
             warnings,
         )
@@ -467,14 +471,13 @@ def _create(
             )
         except _ProjectUnconfirmed:
             cleared = "Painter could not confirm which project is open. Check it before trying again."
-        return failed(f"Painter could not load {model.name}: {why}. {cleared}", "import_failed", warnings)
+        return failed(f"Painter could not load the model: {why}. {cleared}", "import_failed", warnings)
     if problem is not None:
         # Closing a project Painter is still loading has no predictable outcome, so it stays; until
         # it is closed, the next import answers project_already_open.
-        waiting = _modal_dialog()
-        shown = f" and is showing a dialog ({waiting}) that waits for an answer" if waiting else ""
+        shown = " and is waiting for a dialog to be answered" if _modal_dialog() else ""
         return failed(
-            f"Painter is still loading {model.name}{shown}, or could not load it; nothing was read back. "
+            f"Painter is still loading the model{shown}, or could not load it; nothing was read back. "
             "If the new project is still open, close it in Painter before trying again, "
             "or restart Painter if it stays busy.",
             "import_failed",
@@ -713,12 +716,20 @@ class _PainterLog:
         self.no_uvs = False
         # When Painter wrote the error, or read a mesh after it.
         self._failed_at: Optional[float] = None
+        self._scene_diagnostic = False
         self._tail = b""
         self._path = _log_file()
         try:
             self._at: Optional[int] = self._path.stat().st_size
         except OSError:
             self._at = None
+
+    def _scene_failed(self, line: bytes) -> bool:
+        """Confirm a fatal importer diagnostic with the next localized Scene 3D error."""
+        previous = self._scene_diagnostic
+        scene = _SCENE_ERROR.fullmatch(line.rstrip(b"\r"))
+        self._scene_diagnostic = scene is not None and scene[1] in _FATAL_MESH_ERRORS
+        return previous and scene is not None and not self._scene_diagnostic and b"qt:///" not in line
 
     def load_failed(self) -> bool:
         """Whether Painter wrote that the load failed and has read no mesh for LOAD_FAILED_SECONDS since."""
@@ -735,7 +746,9 @@ class _PainterLog:
                 *lines, self._tail = (self._tail + added).split(b"\n")
                 for line in lines:
                     self.no_uvs = self.no_uvs or _NO_UVS.match(line) is not None
-                    if _LOAD_FAILED.match(line) or (self._failed_at is not None and _READING.match(line)):
+                    if self._scene_failed(line) or _LOAD_FAILED.match(line):
+                        self._failed_at = now
+                    elif self._failed_at is not None and _READING.match(line):
                         self._failed_at = now
         except OSError:
             pass

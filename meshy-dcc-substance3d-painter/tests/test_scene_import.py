@@ -426,7 +426,7 @@ def test_a_mesh_still_loading_at_the_deadline_is_a_failure_and_the_project_is_le
 
     assert result["success"] is False
     assert result["error"] == "import_failed"
-    assert "still loading golem.glb" in result["message"]
+    assert "still loading the model" in result["message"]
     # The project Painter is still loading blocks the next import: the message says how to clear it.
     assert "close it in Painter" in result["message"] and "restart Painter" in result["message"]
     assert result["context"]["imported_nodes"] == []
@@ -2266,13 +2266,18 @@ def _fbx_nodes(*names: bytes, version: int = 7400) -> bytes:
 
 
 @pytest.fixture
-def painter_log(tmp_path, monkeypatch):
+def session_log(tmp_path, monkeypatch):
     """Painter's log file, with a load that failed earlier in the session."""
     log = tmp_path / "log.txt"
     log.write_bytes(_LOAD_FAILED)
     monkeypatch.setattr(scene_import, "_log_file", lambda: log)
-    monkeypatch.setattr(scene_import, "LOAD_FAILED_SECONDS", 0.05)
     return log
+
+
+@pytest.fixture
+def painter_log(session_log, monkeypatch):
+    monkeypatch.setattr(scene_import, "LOAD_FAILED_SECONDS", 0.05)
+    return session_log
 
 
 def _stuck(monkeypatch, painter_log, *lines: bytes) -> Painter:
@@ -2533,6 +2538,103 @@ def test_a_face_split_between_the_pieces_read_is_found(monkeypatch, profile, dow
 # ── a mesh Painter reports it could not load ──────────────────────────────────
 
 
+# Painter 12.2.1 emits the missing-material pair even on a successful OBJ.
+_MISSING_MATERIAL = (
+    b'[ ERR] <Qt> "[DBG ERROR][Assimp]" "Error, T59788: OBJ: failed to locate material Same, creating a new one"\r\n'
+    b"[ ERR] <Scene 3D> OBJ: failed to locate material Same, creating a new one\r\n"
+)
+_BAD_INDEX = (
+    b'[ ERR] <Qt> "[DBG ERROR][Assimp]" "Error, T59788: OBJ: vertex index out of range"\r\n'
+    b"[ ERR] <Scene 3D> OBJ: vertex index out of range\r\n"
+)
+_NO_MESHES = (
+    b'[ ERR] <Qt> "[DBG ERROR][Assimp]" "Error, T59788: No meshes remaining"\r\n'
+    b"[ ERR] <Scene 3D> No meshes remaining\r\n"
+)
+_SCENE_FAILED = "[ ERR] <Scene 3D> 无法加载 3D 场景。\r\n".encode()
+
+
+@pytest.fixture
+def load_clock(monkeypatch):
+    """Run one second of the load loop per turn, with the production deadlines."""
+    clock = SimpleNamespace(seconds=0)
+
+    def pump():
+        clock.seconds += 1
+
+    monkeypatch.setattr(scene_import, "time", SimpleNamespace(monotonic=lambda: clock.seconds))
+    monkeypatch.setattr(scene_import, "_event_pump", lambda: pump)
+    return clock
+
+
+@pytest.mark.parametrize(
+    ("vertices", "face", "diagnostic"),
+    [
+        ("v 1 0 0\nv 0 1 0", "1/1 2/1 999/1", _BAD_INDEX),
+        ("v 1 0 0\nv 0 1 0", "1/1 1/1 1/1", _NO_MESHES),
+        ("v 0 0 0\nv 0 0 0", "1/1 2/1 3/1", _NO_MESHES),
+    ],
+    ids=["out-of-range", "degenerate", "coincident"],
+)
+@pytest.mark.parametrize(
+    "summary",
+    [
+        _SCENE_FAILED,
+        b"[ ERR] <Scene 3D> Failed to load 3D scene\r\n",
+        # Synthetic translations. Detection must not need a dictionary or a particular encoding.
+        "[ ERR] <Scene 3D> シーンを読み込めませんでした。\r\n".encode("shift_jis"),
+        "[ ERR] <Scene 3D> Szene konnte nicht geladen werden.\r\n".encode(),
+    ],
+    ids=["zh", "en", "ja", "de"],
+)
+def test_scene_load_failure_closes_only_the_failed_import(
+    monkeypatch, profile, downloads, session_log, load_clock, vertices, face, diagnostic, summary
+):
+    painter = _stuck(monkeypatch, session_log, _MISSING_MATERIAL, diagnostic, summary)
+    model = downloads / "private-name.obj"
+    model.write_text(f"v 0 0 0\n{vertices}\nvt 0 0\nusemtl Same\nf {face}\n", encoding="ascii")
+
+    result = _load_script().main(**_request(model))
+
+    assert load_clock.seconds < 10
+    assert result["error"] == "import_failed"
+    assert painter.closed == 1 and not painter.open
+    assert "was closed" in result["message"]
+    assert model.name not in json.dumps(result) and "downloads" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("seconds", [5, 60])
+def test_nonfatal_scene_errors_leave_the_whole_loading_budget(
+    monkeypatch, profile, downloads, session_log, load_clock, seconds
+):
+    with session_log.open("ab") as stream:
+        stream.write(_BAD_INDEX + _SCENE_FAILED)
+    painter = _stuck(monkeypatch, session_log, _MISSING_MATERIAL, *_CHINESE[:2])
+    painter.load_polls = seconds
+
+    result = _load_script().main(**_request(_glb(downloads / "large.glb")))
+
+    assert result["success"] is True
+    assert load_clock.seconds == seconds
+    assert painter.closed == 0
+
+
+def test_a_scene_diagnostic_needs_a_new_complete_summary(session_log, load_clock):
+    with session_log.open("ab") as stream:
+        stream.write(_NO_MESHES)
+    log = scene_import._PainterLog()
+    with session_log.open("ab") as stream:
+        stream.write(_SCENE_FAILED + _BAD_INDEX + _SCENE_FAILED[:-1])
+    assert not log.load_failed()
+    load_clock.seconds += 60
+    assert not log.load_failed()
+    with session_log.open("ab") as stream:
+        stream.write(b"\n")
+    assert not log.load_failed()
+    load_clock.seconds += scene_import.LOAD_FAILED_SECONDS
+    assert log.load_failed()
+
+
 def test_a_load_painter_logs_as_failed_ends_at_once_and_its_project_is_closed(
     monkeypatch, profile, downloads, painter_log
 ):
@@ -2543,7 +2645,7 @@ def test_a_load_painter_logs_as_failed_ends_at_once_and_its_project_is_closed(
 
     assert time.monotonic() - started < 5
     assert result["error"] == "import_failed"
-    assert "could not load golem.glb" in result["message"]
+    assert "could not load the model" in result["message"]
     assert "was closed" in result["message"]
     assert painter.open is False and painter.closed == 1
     assert painter.listeners == []
@@ -2560,7 +2662,7 @@ def test_a_load_painter_logs_as_failed_in_another_language_ends_at_once(monkeypa
 
     assert time.monotonic() - started < 5
     assert result["error"] == "import_failed"
-    assert "could not load golem.glb: it has no UV coordinates" in result["message"]
+    assert "could not load the model: it has no UV coordinates" in result["message"]
     assert "was closed" in result["message"]
     assert painter.open is False and painter.closed == 1
 
@@ -2642,13 +2744,14 @@ def test_a_failed_load_whose_project_does_not_close_says_how_to_clear_it(monkeyp
     assert painter.open is True
 
 
-def test_a_project_the_user_opened_meanwhile_is_never_closed(monkeypatch, profile, downloads, painter_log):
-    painter = _stuck(monkeypatch, painter_log, _LOAD_FAILED)
+@pytest.mark.parametrize("failure", [_LOAD_FAILED, _BAD_INDEX + _SCENE_FAILED], ids=["english", "localized"])
+def test_a_project_the_user_opened_meanwhile_is_never_closed(monkeypatch, profile, downloads, painter_log, failure):
+    painter = _stuck(monkeypatch, painter_log, failure)
     edition = painter.project.is_in_edition_state
 
     def the_user_opens_another_project():
         if painter.polls == 1:
-            painter.announce_close()
+            painter.the_user_opens_their_own()
         return edition()
 
     painter.project.is_in_edition_state = the_user_opens_another_project
@@ -2656,6 +2759,7 @@ def test_a_project_the_user_opened_meanwhile_is_never_closed(monkeypatch, profil
     result = _load_script().main(**_request(_glb(downloads / "golem.glb")))
 
     assert result["error"] == "import_failed"
+    assert "golem.glb" not in json.dumps(result)
     assert painter.closed == 0 and painter.open is True
 
 
@@ -2870,12 +2974,18 @@ def test_a_missing_mesh_at_readiness_prevents_readback(monkeypatch, profile, dow
     assert painter.closed == 0
 
 
-def test_a_failed_load_with_unknown_mesh_is_not_closed(monkeypatch, profile, downloads, painter_log):
-    painter = _stuck(monkeypatch, painter_log, *_CHINESE)
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [(b"".join(_CHINESE), "no UV coordinates"), (_NO_MESHES + _SCENE_FAILED, "loading the mesh failed")],
+    ids=["uv", "scene"],
+)
+def test_a_failed_load_with_unknown_mesh_is_not_closed(monkeypatch, profile, downloads, painter_log, failure, reason):
+    painter = _stuck(monkeypatch, painter_log, failure)
     painter.project.last_imported_mesh_path = lambda: None
     result = _load_script().main(**_request(_glb(downloads / "golem.glb")))
 
-    assert "no UV coordinates" in result["message"]
+    assert reason in result["message"]
+    assert result["error"] == "import_failed"
     assert painter.closed == 0
 
 
