@@ -149,13 +149,27 @@ def import_path(
 # ── the standard request ──────────────────────────────────────────────────────
 
 
+def _exception_name(exc: BaseException) -> str:
+    """The class name of *exc*; a lower-case one gets its module: struct.error is StructError."""
+    kind = type(exc)
+    if kind.__module__ in ("struct", "zlib", "socket") and kind.__name__.islower():
+        return kind.__module__.capitalize() + kind.__name__.capitalize()
+    return kind.__name__
+
+
 def _failed(
-    message: str, code: str, warnings: Optional[List[ImportWarning]] = None
+    message: str,
+    code: str,
+    warnings: Optional[List[ImportWarning]] = None,
+    *,
+    exc: Optional[Exception] = None,
 ) -> Dict[str, Any]:
     result = ImportToSceneResult(
         success=False, warnings=list(warnings or []), error_message=message
     )
-    return skill_error(message, code, **result.to_dict())
+    name = _exception_name(exc) if exc is not None else ""
+    meta = {"dcc.error": {"type": name}} if re.fullmatch(r"[A-Z][A-Za-z0-9_]{1,47}", name) else None
+    return skill_error(message, code, _meta=meta, **result.to_dict())
 
 
 def _importable(variant: AssetFileVariant) -> bool:
@@ -257,6 +271,13 @@ def _unapplied(
 
 def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     """Build the GLB an ImportToSceneRequest names and return an ImportToSceneResult."""
+    try:
+        return _import_to_scene(arguments)
+    except Exception as exc:  # noqa: BLE001 - host errors outside the known failure paths
+        return _failed("The model import failed unexpectedly", "import_failed", exc=exc)
+
+
+def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     mixed = sorted(key for key in LEGACY_KEYS if key in arguments)
     if mixed:
         return _failed(
@@ -268,7 +289,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         desc = AssetDescriptor.from_dict(arguments["descriptor"])
         desc.validate()
     except (AssetImportValidationError, AttributeError, KeyError, TypeError, ValueError) as exc:
-        return _failed(f"Invalid AssetDescriptor: {exc}", "invalid_descriptor")
+        return _failed(f"Invalid AssetDescriptor: {exc}", "invalid_descriptor", exc=exc)
     extra = {} if arguments.get("extra") is None else arguments["extra"]
     if not isinstance(extra, dict):
         return _failed("extra must be an object", "invalid_arguments")
@@ -320,13 +341,14 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
                 "back before importing again.",
                 "outcome_unknown",
                 warnings,
+                exc=exc,
             )
         return _failed(
-            f"Roblox Studio could not import {path.name}: {exc}", "import_failed", warnings
+            f"Roblox Studio could not import {path.name}: {exc}", "import_failed", warnings, exc=exc
         )
     except Exception as exc:  # noqa: BLE001 - a failed import is a result, not a crash
         return _failed(
-            f"Roblox Studio could not import {path.name}: {exc}", "import_failed", warnings
+            f"Roblox Studio could not import {path.name}: {exc}", "import_failed", warnings, exc=exc
         )
 
     warnings.extend(_warning(text) for text in result.pop("warnings", []))

@@ -144,7 +144,7 @@ class TestImportToSceneSkill:
             )
 
         assert result["success"] is False
-        assert result["error"] == "SUBTOOL_CREATE_FAILED"
+        assert result["error"] == "subtool_create_failed"
         mock_zbc.set_next_filename.assert_not_called()
         mock_zbc.press.assert_called_once_with("Tool:SubTool:Duplicate")
 
@@ -163,7 +163,7 @@ class TestImportToSceneSkill:
                 )
 
         assert result["success"] is False
-        assert result["error"] == "UNSUPPORTED_FORMAT"
+        assert result["error"] == "unsupported_format"
         run_in_zbrush.assert_not_called()
 
     def test_file_not_found_returns_error(self) -> None:
@@ -181,7 +181,7 @@ class TestImportToSceneSkill:
                 )
 
         assert result["success"] is False
-        assert "FILE_NOT_FOUND" in str(result)
+        assert result["error"] == "file_not_found"
 
     def test_empty_variants_returns_error(self) -> None:
         mod = _load_script("import_to_scene.py")
@@ -193,7 +193,7 @@ class TestImportToSceneSkill:
             )
 
         assert result["success"] is False
-        assert "INVALID_DESCRIPTOR" in str(result)
+        assert result["error"] == "invalid_descriptor"
 
     def test_preferred_variant_is_picked_first(self, tmp_path) -> None:
         non_preferred = tmp_path / "low.obj"
@@ -247,7 +247,7 @@ class TestImportToSceneSkill:
                 )
 
         assert result["success"] is False
-        assert result["error"] == "OBJ_FACE_TOO_LARGE"
+        assert result["error"] == "obj_face_too_large"
         assert result["context"]["extra"]["preflight"]["oversized"] == [
             {"line": 6, "vertex_count": 5},
         ]
@@ -297,5 +297,5 @@ class TestImportToSceneSkill:
                 )
 
         assert result["success"] is False
-        assert result["error"] == "UNSUPPORTED_FORMAT"
+        assert result["error"] == "unsupported_format"
         mock_zbc.press.assert_not_called()

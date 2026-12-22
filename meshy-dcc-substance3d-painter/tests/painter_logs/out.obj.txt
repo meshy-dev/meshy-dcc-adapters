@@ -1,0 +1,11 @@
+[INFO] <Qt> "[DBG INFO][Assimp]" "Info, T59196: Load file:///C:/models/out.obj"
+[INFO] <Qt> "[DBG INFO][Assimp]" "Debug, T59196: Assimp 3.1.178659062 amd64 msvc shared singlethreaded"
+[INFO] <Qt> "[DBG INFO][Assimp]" "Info, T59196: Found a matching importer for this file format"
+[INFO] <Qt> "[DBG INFO][Assimp]" "Info, T59196: Import root directory is 'file:///C:/models/'"
+[ ERR] <Qt> "[DBG ERROR][Assimp]" "Error, T59196: OBJ: failed to locate material Same, creating a new one"
+[ ERR] <Scene 3D> OBJ: failed to locate material Same, creating a new one
+[ ERR] <Qt> "[DBG ERROR][Assimp]" "Error, T59196: OBJ: vertex index out of range"
+[ ERR] <Scene 3D> OBJ: vertex index out of range
+[ ERR] <Scene 3D> 无法加载 3D 场景。
+OBJ: vertex index out of range
+[INFO] <Qt> "[DBG INFO][Iray Service]" "Use mdl::alg::materials::painter::openpbr_1_1 mdl material"

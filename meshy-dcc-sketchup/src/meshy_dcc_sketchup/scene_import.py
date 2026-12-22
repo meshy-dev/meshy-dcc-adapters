@@ -19,6 +19,7 @@ Nothing model-wide (units, animation, styles) is changed.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -58,13 +59,30 @@ def is_standard_request(arguments: Dict[str, Any]) -> bool:
     return any(key in arguments for key in STANDARD_KEYS)
 
 
+def _exception_name(exc: BaseException) -> str:
+    """The class name of *exc*; a lower-case one gets its module: struct.error is StructError."""
+    kind = type(exc)
+    if kind.__module__ in ("struct", "zlib", "socket") and kind.__name__.islower():
+        return kind.__module__.capitalize() + kind.__name__.capitalize()
+    return kind.__name__
+
+
 def _failed(
-    message: str, error: str, warnings: Optional[List[ImportWarning]] = None, **context: Any
+    message: str,
+    error: str,
+    warnings: Optional[List[ImportWarning]] = None,
+    *,
+    exc: Optional[Exception] = None,
+    **context: Any,
 ):
     result = ImportToSceneResult(
         success=False, warnings=list(warnings or []), error_message=message
     )
-    return skill_error(message, error, **context, **result.to_dict())
+    name = _exception_name(exc) if exc is not None else ""
+    meta = {"dcc.error": {"type": name}} if re.fullmatch(r"[A-Z][A-Za-z0-9_]{1,47}", name) else None
+    if not isinstance(error, str) or not re.fullmatch(r"[a-z][a-z0-9_]{1,47}", error):
+        error = "import_failed"
+    return skill_error(message, error, _meta=meta, **context, **result.to_dict())
 
 
 def _importable(variant: AssetFileVariant) -> bool:
@@ -229,6 +247,13 @@ def _remove_empty(bridge: Any, readback: Dict[str, Any], model_ref: Any, file_na
 
 def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     """Import the file an ImportToSceneRequest names and return an ImportToSceneResult."""
+    try:
+        return _import_to_scene(arguments)
+    except Exception as exc:  # noqa: BLE001 - host errors outside the known failure paths
+        return _failed("The model import failed unexpectedly", "import_failed", exc=exc)
+
+
+def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     mixed = sorted(key for key in LEGACY_KEYS if key in arguments)
     if mixed:
         message = f"Pass either descriptor or {' and '.join(mixed)}, not both"
@@ -240,7 +265,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         desc = AssetDescriptor.from_dict(descriptor)
         desc.validate()
     except (AssetImportValidationError, AttributeError, KeyError, TypeError, ValueError) as exc:
-        return _failed(f"Invalid AssetDescriptor: {exc}", "invalid_descriptor")
+        return _failed(f"Invalid AssetDescriptor: {exc}", "invalid_descriptor", exc=exc)
     variant = _pick_variant(list(desc.variants))
     if variant is None:
         formats = sorted({variant.format for variant in desc.variants})
@@ -268,13 +293,14 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             exc.error,
             warnings,
             possible_solutions=exc.solutions or None,
+            exc=exc,
             **exc.context,
         )
 
     try:
         bridge = get_bridge()
     except BridgeError as exc:
-        return _failed(f"SketchUp is not reachable: {exc}", "bridge_unavailable", warnings)
+        return _failed(f"SketchUp is not reachable: {exc}", "bridge_unavailable", warnings, exc=exc)
     try:
         result = bridge.call(IMPORT_METHOD, path=str(path), place=True)
         verification = require_verification(IMPORT_METHOD, result)
@@ -284,6 +310,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             "read the model back before importing again.",
             "import_failed",
             warnings,
+            exc=exc,
         )
     except BridgeError as exc:
         if exc.code is None and exc.sent is False:
@@ -292,6 +319,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
                 "imported.",
                 "bridge_unavailable",
                 warnings,
+                exc=exc,
             )
         if exc.code is None:
             # No answer from SketchUp: the import may have run all the same, and
@@ -301,8 +329,9 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
                 "already be in the model; read the model back before importing again.",
                 "outcome_unknown",
                 warnings,
+                exc=exc,
             )
-        return _failed(f"SketchUp could not import {path.name}: {exc}", exc.code, warnings)
+        return _failed(f"SketchUp could not import {path.name}: {exc}", exc.code, warnings, exc=exc)
 
     readback = result.get("readback")
     model_ref = result.get("model_ref")

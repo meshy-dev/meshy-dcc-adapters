@@ -116,9 +116,26 @@ def run_import_tool(**arguments: Any) -> Dict[str, Any]:
 # ── the standard request ──────────────────────────────────────────────────────
 
 
-def _failed(message: str, code: str, warnings: Optional[List[ImportWarning]] = None, **context: Any) -> Dict[str, Any]:
+def _exception_name(exc: BaseException) -> str:
+    """The class name of *exc*; a lower-case one gets its module: struct.error is StructError."""
+    kind = type(exc)
+    if kind.__module__ in ("struct", "zlib", "socket") and kind.__name__.islower():
+        return kind.__module__.capitalize() + kind.__name__.capitalize()
+    return kind.__name__
+
+
+def _failed(
+    message: str,
+    code: str,
+    warnings: Optional[List[ImportWarning]] = None,
+    *,
+    exc: Optional[Exception] = None,
+    **context: Any,
+) -> Dict[str, Any]:
     result = ImportToSceneResult(success=False, warnings=list(warnings or []), error_message=message)
-    return skill_error(message, code, **context, **result.to_dict())
+    name = _exception_name(exc) if exc is not None else ""
+    meta = {"dcc.error": {"type": name}} if re.fullmatch(r"[A-Z][A-Za-z0-9_]{1,47}", name) else None
+    return skill_error(message, code, _meta=meta, **context, **result.to_dict())
 
 
 def _importable(variant: AssetFileVariant) -> bool:
@@ -537,6 +554,13 @@ def _restore_timeline(owners: Dict[str, Any], before: Dict[Tuple[str, str], Any]
 
 def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     """Import the file an ImportToSceneRequest names and return an ImportToSceneResult."""
+    try:
+        return _import_to_scene(arguments)
+    except Exception as exc:  # noqa: BLE001 - host errors outside the known failure paths
+        return _failed("The model import failed unexpectedly", "import_failed", exc=exc)
+
+
+def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     mixed = sorted(key for key in LEGACY_KEYS if key in arguments)
     if mixed:
         return _failed(f"Pass either descriptor or {' and '.join(mixed)}, not both", "invalid_arguments")
@@ -546,7 +570,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         desc = AssetDescriptor.from_dict(arguments["descriptor"])
         desc.validate()
     except (AssetImportValidationError, AttributeError, KeyError, TypeError, ValueError) as exc:
-        return _failed(f"Invalid AssetDescriptor: {exc}", "invalid_descriptor")
+        return _failed(f"Invalid AssetDescriptor: {exc}", "invalid_descriptor", exc=exc)
     extra = {} if arguments.get("extra") is None else arguments["extra"]
     if not isinstance(extra, dict):
         return _failed("extra must be an object", "invalid_arguments")
@@ -570,7 +594,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         if not callable(getattr(parent, "create", None)):
             raise MeshyModelError("parent_not_found", f"{DEFAULT_PARENT} is not a component that can hold operators")
     except MeshyModelError as exc:
-        return _failed(str(exc), exc.code, warnings)
+        return _failed(str(exc), exc.code, warnings, exc=exc)
 
     label = str((desc.extra or {}).get("display_name") or desc.asset_id or model.stem)
     name = _component_name(label, {str(getattr(child, "name", "")) for child in getattr(parent, "children", ())})
@@ -580,7 +604,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     try:
         folder, copy, copied, refused, skipped = _copy_model(model, (desc.extra or {}).get("textures"), base, name)
     except (OSError, MeshyModelError) as exc:
-        return _failed(f"Could not copy {model.name} into the project: {exc}", "copy_failed", warnings)
+        return _failed(f"Could not copy {model.name} into the project: {exc}", "copy_failed", warnings, exc=exc)
     if refused:
         warnings.append(
             ImportWarning(
@@ -618,7 +642,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
                 pass
         shutil.rmtree(folder, ignore_errors=True)
         code = exc.code if isinstance(exc, MeshyModelError) else "import_failed"
-        return _failed(f"TouchDesigner could not import {model.name}: {exc}", code, warnings)
+        return _failed(f"TouchDesigner could not import {model.name}: {exc}", code, warnings, exc=exc)
     warnings.extend(_restore_timeline(owners, before))
 
     if not _built_geometry(readback):
