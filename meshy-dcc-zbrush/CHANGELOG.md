@@ -4,6 +4,7 @@
 
 - Add per-user setup and removal for the ZBrush script launch plan.
 - Keep project plans usable without modifying ZBrush startup folders.
+- A failed model import now returns a stable error code, tells apart ZBrush being unavailable, blocked or busy, and names the exception when one was raised.
 
 ## 0.1.5 (2026-12-15)
 
