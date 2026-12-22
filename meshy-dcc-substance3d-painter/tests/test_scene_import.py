@@ -2737,26 +2737,188 @@ def test_a_project_closed_while_the_textures_are_applied_is_a_failed_import(monk
     assert "was closed before the import finished" in result["message"]
 
 
-@pytest.mark.parametrize("identity", ["late", "settles", "none"])
-def test_an_import_goes_on_while_painter_cannot_tell_its_project_apart(monkeypatch, profile, downloads, identity):
+def test_a_settling_uuid_accepts_the_real_path_of_a_link(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    model = _glb(downloads / "golem.glb")
+    link = downloads / "alias.glb"
+    _symlink(link, model)
+    edition = painter.project.is_in_edition_state
+
+    def loading():
+        if painter.polls == 1:
+            painter.uuid = uuid.uuid4()
+            painter.mesh = str(model.resolve())
+        return edition()
+
+    painter.project.is_in_edition_state = loading
+    assert _load_script().main(**_request(link))["success"] is True
+
+
+@pytest.mark.parametrize("reported", ["C:/models/golem.glb", r"c:\models\golem.glb", "c:/models/golem.glb"])
+def test_a_settling_uuid_accepts_windows_drive_spellings(monkeypatch, reported):
+    from pathlib import PureWindowsPath
+
+    from meshy_dcc_substance3d_painter import _model_files
+
+    painter = Painter(monkeypatch)
+    # Use Windows path semantics on every test host, with no junctions or mapped drives.
+    monkeypatch.setattr(scene_import, "Path", PureWindowsPath)
+    monkeypatch.setattr(_model_files, "Path", PureWindowsPath)
+    monkeypatch.setattr(_model_files, "os", SimpleNamespace(name="nt", path=SimpleNamespace(realpath=str)))
+    monkeypatch.setattr(_model_files, "remote", lambda path: False)
+    monkeypatch.setattr(_model_files, "_remote_drive", lambda path: False)
+    model = PureWindowsPath(r"\\?\C:\models\golem.glb")
+    created = scene_import._NewProject(painter.project, model)
+    painter.project.create(str(model))
+    created.before_loading()
+    painter.uuid = uuid.uuid4()
+    painter.mesh = reported
+    created.check()
+
+
+@pytest.mark.parametrize("saved", [True, False])
+@pytest.mark.parametrize("same_mesh", [True, False])
+def test_a_late_uuid_without_close_events_cannot_claim_a_user_project(
+    monkeypatch, profile, downloads, saved, same_mesh
+):
+    painter = Painter(monkeypatch)
+    monkeypatch.setitem(sys.modules, "substance_painter.event", None)
+    model = _glb(downloads / "golem.glb")
+    image = downloads / "golem.png"
+    image.write_bytes(b"png")
+    edition = painter.project.is_in_edition_state
+    create = painter.project.create
+
+    def start(*args, **kwargs):
+        create(*args, **kwargs)
+        painter.uuid = None
+
+    def loading():
+        if painter.polls == 1:
+            painter.the_user_opens_their_own()
+            painter.file_path = "C:/work/hero.spp" if saved else None
+            if same_mesh:
+                painter.mesh = str(model)
+        return edition()
+
+    painter.project.create = start
+    painter.project.is_in_edition_state = loading
+    read = MagicMock(wraps=painter._all_texture_sets)
+    monkeypatch.setattr(sys.modules["substance_painter.textureset"], "all_texture_sets", read)
+
+    result = _load_script().main(**_request(model, textures={"base_color": str(image)}))
+
+    assert result.get("error") == "import_failed"
+    read.assert_not_called()
+    assert not painter.resources and not painter.layers
+    assert painter.closed == 0 and painter.open
+
+
+def test_without_events_a_stable_uuid_allows_a_slow_load_but_not_a_later_swap(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    monkeypatch.setitem(sys.modules, "substance_painter.event", None)
+    model = _glb(downloads / "golem.glb")
+    image = downloads / "golem.png"
+    image.write_bytes(b"png")
+    painter.project.last_imported_mesh_path = lambda: None if painter.loading else painter.mesh
+
+    def swap(textures):
+        painter.uuid = uuid.uuid4()
+        return textures
+
+    keep = MagicMock(side_effect=swap)
+    monkeypatch.setattr(scene_import, "_keep", keep)
+    result = _load_script().main(**_request(model, textures={"base_color": str(image)}))
+
+    keep.assert_called_once()
+    assert result.get("error") == "import_failed"
+    assert not painter.resources and not painter.layers and painter.closed == 0
+
+
+@pytest.mark.parametrize("missing", [None, "", "raises", "unresolved"])
+def test_a_missing_mesh_at_readiness_prevents_readback(monkeypatch, profile, downloads, missing):
+    painter = Painter(monkeypatch)
+
+    def mesh():
+        if missing == "raises":
+            raise RuntimeError("Unavailable")
+        return missing
+
+    if missing == "unresolved":
+        # Two resolution failures are not a match.
+        monkeypatch.setattr(scene_import, "resolved", lambda path: None)
+    painter.project.last_imported_mesh_path = mesh
+    read = MagicMock(wraps=painter._all_texture_sets)
+    monkeypatch.setattr(sys.modules["substance_painter.textureset"], "all_texture_sets", read)
+    result = _load_script().main(**_request(_glb(downloads / "golem.glb")))
+
+    assert result.get("error") == "import_failed"
+    read.assert_not_called()
+    assert painter.closed == 0
+
+
+def test_a_failed_load_with_unknown_mesh_is_not_closed(monkeypatch, profile, downloads, painter_log):
+    painter = _stuck(monkeypatch, painter_log, *_CHINESE)
+    painter.project.last_imported_mesh_path = lambda: None
+    result = _load_script().main(**_request(_glb(downloads / "golem.glb")))
+
+    assert "no UV coordinates" in result["message"]
+    assert painter.closed == 0
+
+
+@pytest.mark.parametrize("before", ["resource", "layer"])
+def test_identity_is_checked_immediately_before_writing(monkeypatch, profile, downloads, before):
+    painter = Painter(monkeypatch)
+    image = downloads / "golem.png"
+    image.write_bytes(b"png")
+
+    def lose_identity(value):
+        painter.mesh = None
+        return value
+
+    if before == "resource":
+        monkeypatch.setattr(scene_import, "_keep", lose_identity)
+    else:
+        position = sys.modules["substance_painter.layerstack"].InsertPosition
+        monkeypatch.setattr(position, "from_textureset_stack", lose_identity)
+    result = _load_script().main(**_request(_glb(downloads / "golem.glb"), textures={"base_color": str(image)}))
+
+    assert result.get("error") == "import_failed"
+    assert len(painter.resources) == (1 if before == "layer" else 0)
+    assert not painter.layers and painter.closed == 0
+
+
+@pytest.mark.parametrize("identity", ["late", "settles"])
+def test_a_slow_project_can_finish_identifying_itself_when_ready(monkeypatch, profile, downloads, identity):
     painter = Painter(monkeypatch)
     edition = painter.project.is_in_edition_state
-    if identity == "none":
-        del painter.project.get_uuid, painter.project.last_imported_mesh_path
-    else:
-        create = painter.project.create
+    create = painter.project.create
 
-        def created(*args, **kwargs):
-            create(*args, **kwargs)
-            painter.uuid = None if identity == "late" else uuid.UUID(int=1)
+    def created(*args, **kwargs):
+        create(*args, **kwargs)
+        painter.uuid = None if identity == "late" else uuid.UUID(int=1)
 
-        def loaded():
+    def loaded():
+        if not painter.loading:
             painter.uuid = uuid.UUID(int=2)
-            return edition()
+        return edition()
 
-        painter.project.create, painter.project.is_in_edition_state = created, loaded
+    def mesh():
+        if painter.loading:
+            raise RuntimeError("Still loading")
+        return painter.mesh
 
+    painter.project.create, painter.project.is_in_edition_state = created, loaded
+    painter.project.last_imported_mesh_path = mesh
     assert _load_script().main(**_request(_glb(downloads / "golem.glb")))["success"] is True
+
+
+def test_a_project_that_never_reports_its_identity_is_left_alone(monkeypatch, profile, downloads):
+    painter = Painter(monkeypatch)
+    del painter.project.get_uuid, painter.project.last_imported_mesh_path
+    result = _load_script().main(**_request(_glb(downloads / "golem.glb")))
+    assert result["error"] == "import_failed"
+    assert painter.closed == 0
 
 
 def test_a_project_is_not_closed_when_painter_reports_no_events(monkeypatch, profile, downloads, painter_log):

@@ -386,6 +386,13 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             material_mode=material_mode,
             label=label,
         )
+    except _ProjectUnconfirmed:
+        return failed(
+            f"Painter could not confirm which project is open for {model.name}. "
+            "Import stopped. Check the open project before trying again.",
+            "import_failed",
+            warnings,
+        )
     except _ProjectGone:
         return failed(
             f"The project created from {model.name} was closed before the import finished. "
@@ -441,6 +448,7 @@ def _create(
 
     import substance_painter.textureset as textureset  # Lazy: Painter host only.
 
+    created.before_loading()
     until = min(max(deadline, time.monotonic() + LOAD_GRACE_SECONDS), start + LIMIT_SECONDS)
     problem = _wait_until_loaded(project, created, textureset, until, log)
     if problem == "closed":
@@ -451,11 +459,14 @@ def _create(
         )
     if problem == "failed":
         why = "it has no UV coordinates" if log.no_uvs else "Painter reports that loading the mesh failed"
-        cleared = (
-            "The new project was closed."
-            if created.close()
-            else "The new project stays open: close it in Painter (discard it) before importing again."
-        )
+        try:
+            cleared = (
+                "The new project was closed."
+                if created.close()
+                else "If the new project is still open, close it in Painter (discard it) before importing again."
+            )
+        except _ProjectUnconfirmed:
+            cleared = "Painter could not confirm which project is open. Check it before trying again."
         return failed(f"Painter could not load {model.name}: {why}. {cleared}", "import_failed", warnings)
     if problem is not None:
         # Closing a project Painter is still loading has no predictable outcome, so it stays; until
@@ -464,15 +475,19 @@ def _create(
         shown = f" and is showing a dialog ({waiting}) that waits for an answer" if waiting else ""
         return failed(
             f"Painter is still loading {model.name}{shown}, or could not load it; nothing was read back. "
-            "The new project stays open: close it in Painter (discard it) before importing again, "
+            "If the new project is still open, close it in Painter before trying again, "
             "or restart Painter if it stays busy.",
             "import_failed",
             warnings,
         )
     created.check()
     texture_sets = list(textureset.all_texture_sets())
-    created.check()
-    nodes = [name for name in (texture_set_name(item) for item in texture_sets) if name]
+    nodes = []
+    for item in texture_sets:
+        created.check()
+        name = texture_set_name(item)
+        if name:
+            nodes.append(name)
     if not nodes:
         created.close()
         return failed(f"{model.name} gave Painter no texture set; nothing was imported", "nothing_imported", warnings)
@@ -731,17 +746,16 @@ class _ProjectGone(Exception):
     """The project this import created is no longer the open one."""
 
 
-class _NewProject:
-    """The project this import creates, told apart from one opened after it.
+class _ProjectUnconfirmed(_ProjectGone):
+    """The open project cannot be identified safely."""
 
-    No project is open when this is made, so the open project is the one the
-    import creates until Painter announces that it closes a project, or the
-    open project is another one by both its UUID and its mesh.
-    """
+
+class _NewProject:
+    """Track the project across turns of Painter's event loop."""
 
     def __init__(self, project: Any, model: Path) -> None:
         self._project = project
-        self._model = model
+        self._model = resolved(model)
         self._uuid: Any = None
         self._gone = False
         self._listener = self._closing
@@ -757,33 +771,45 @@ class _NewProject:
     def _closing(self, _event: Any) -> None:
         self._gone = True
 
-    def replaced(self) -> bool:
-        """Whether the open project is not, or no longer, the one the import created."""
-        if self._gone:
-            return True
-        try:
-            uuid = self._project.get_uuid()
-        except Exception:  # noqa: BLE001 - not readable yet, or a Painter without it
-            return False
-        if self._uuid is None or uuid == self._uuid:
-            self._uuid = uuid
-            return False
-        try:
-            self._gone = Path(self._project.last_imported_mesh_path()) != self._model
-        except Exception:  # noqa: BLE001 - another project whose mesh cannot be told
-            self._gone = True
-        # The same mesh: Painter gave the project its UUID while loading.
-        self._uuid = uuid
-        return self._gone
+    def before_loading(self) -> None:
+        # Without close events, only a UUID observed before the first event-loop
+        # turn can establish continuity. A user project can use the very same mesh.
+        if self._event is None:
+            try:
+                self._uuid = self._project.get_uuid()
+            except Exception:  # noqa: BLE001 - Painter may still be loading
+                self._uuid = None
 
-    def check(self) -> None:
-        """Raise unless the project the import created is open: before anything is read from it or written to it."""
-        if self.replaced() or not self._project.is_open():
+    def check(self, *, loading: bool = False) -> None:
+        """Only poll while loading. Require a confirmed identity for any project access."""
+        if self._gone:
+            raise _ProjectGone
+        if loading:
+            # Until Painter allows editing, the mesh path can still be empty.
+            return
+        if self._event is None and not self._uuid:
+            raise _ProjectUnconfirmed
+        try:
+            opened = self._project.is_open()
+            mesh = self._project.last_imported_mesh_path()
+            current = resolved(Path(mesh)) if mesh else None
+            uuid = self._project.get_uuid()
+        except Exception as exc:  # noqa: BLE001 - unavailable host identity
+            raise _ProjectUnconfirmed from exc
+        if not uuid or current is None or self._model is None:
+            raise _ProjectUnconfirmed
+        if self._gone or current != self._model or not opened:
+            raise _ProjectGone
+        if self._uuid is None:
+            # Close events cover loading, when Painter may still change the UUID.
+            self._uuid = uuid
+        elif self._uuid != uuid:
             raise _ProjectGone
 
     def close(self) -> bool:
         """Close the project (it holds nothing of the user's); whether no project is open afterwards."""
-        if self._event is not None and not self.replaced():
+        self.check()
+        if self._event is not None:
             pump = _event_pump()
             until = time.monotonic() + CLOSE_SECONDS
             try:
@@ -825,8 +851,7 @@ def _wait_until_loaded(
             ready = project.is_in_edition_state()
         except Exception:  # noqa: BLE001 - Painter raises plain errors while the mesh is still loading
             pass
-        if created.replaced():
-            raise _ProjectGone
+        created.check(loading=not ready)
         if ready:
             try:
                 textureset.all_texture_sets()
@@ -929,9 +954,11 @@ def _texture_layers(
         sources = {}
         for role, path in usable.items():
             in_time()
-            sources[role] = resource.import_project_resource(
+            imported = resource.import_project_resource(
                 str(path), resource.Usage.TEXTURE, name=f"{name}_{role}", group=name
-            ).identifier()
+            )
+            created.check()
+            sources[role] = imported.identifier()
         for texture_set in texture_sets:
             created.check()
             for stack in texture_set.all_stacks():
@@ -942,16 +969,21 @@ def _texture_layers(
                     channel = getattr(textureset.ChannelType, channel_name)
                     created.check()
                     if not stack.has_channel(channel):
+                        created.check()
                         stack.add_channel(channel, getattr(textureset.ChannelFormat, channel_format))
                     channels[role] = channel
                 created.check()
-                layer = layerstack.insert_fill(layerstack.InsertPosition.from_textureset_stack(stack))
+                position = layerstack.InsertPosition.from_textureset_stack(stack)
+                created.check()
+                layer = layerstack.insert_fill(position)
                 created.check()
                 layer.set_name(label)
+                created.check()
                 layer.active_channels = set(channels.values())
                 for role, channel in channels.items():
                     created.check()
                     layer.set_source(channel, sources[role])
+                created.check()
                 layers.append(
                     {"texture_set": texture_set_name(texture_set), "layer": label, "channels": sorted(channels)}
                 )
