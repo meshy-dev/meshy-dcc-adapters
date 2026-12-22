@@ -2436,6 +2436,11 @@ def test_a_painter_that_unwraps_by_its_own_settings_gets_a_mesh_without_uvs(monk
         _fbx_objects((b"Model",), (b"Geometry", _FACES, _UV), (b"Geometry", (b"PolygonVertexIndex", 0)), (b"Geometry",)),
         f'; FBX 7.4.0 project file\nObjects:  {{\n{_FBX_MESH}Geometry: 2, "Geometry::", "Shape" {{\n  Vertices: *3 {{\n  }}\n}}\n'
         '  Geometry: 3 {\n  PolygonVertexIndex: *0 {\n  }\n}\n  Model: 4, "Model::Empty", "Null" {\n  }\n}\n',
+        # Records that share a line, which Painter is left to read.
+        b"; FBX 7.4.0 project file\nObjects: { Geometry: 1 { PolygonVertexIndex: *3 { a: 0,1,-3 } LayerElementUV: 0 { } } }\n",
+        b"; FBX 7.4.0 project file\nObjects: {\n Geometry: 1 {\n PolygonVertexIndex: *3 { a: 0,1,-3 } LayerElementUV: 0 {\n"
+        b" }\n }\n}\n",
+        b'; FBX 6.1.0 project file\nObjects:  {\n  Model: "Model::A", "Mesh" {\n    PolygonVertexIndex:\n    0,1,-3\n  }\n}\n',
     ],
 )
 def test_only_meshes_with_faces_need_uvs(monkeypatch, profile, downloads, content):

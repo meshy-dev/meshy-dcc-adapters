@@ -778,6 +778,8 @@ def _obj_meshes(model: Path) -> List[bool]:
 # In an FBX in text: an object that may be a mesh (Model in FBX 6), its faces (their number, or the first of
 # them in FBX 6) and its texture coordinates.
 _FBX_PART = re.compile(rb"\n[ \t]*(Geometry|Model|PolygonVertexIndex|LayerElementUV)[ \t]*:[ \t]*(\*?-?\d+)?")
+# The same two wherever they are: an FBX may have several of these on one line.
+_FBX_KEYS = (re.compile(rb"PolygonVertexIndex[ \t]*:"), re.compile(rb"LayerElementUV[ \t]*:"))
 
 
 def _fbx_meshes(model: Path) -> Optional[List[bool]]:
@@ -796,10 +798,15 @@ def _fbx_meshes(model: Path) -> Optional[List[bool]]:
         meshes: List[bool] = []
         faces = uv = False
         for lines in _whole_lines(stream):
-            for part in _FBX_PART.finditer(b"\n" + lines.replace(b"\r", b"\n")):
-                key, value = part.groups()
+            found = [part.groups() for part in _FBX_PART.finditer(b"\n" + lines.replace(b"\r", b"\n"))]
+            keys = sum(key in (b"PolygonVertexIndex", b"LayerElementUV") for key, _ in found)
+            if keys != sum(len(key.findall(lines)) for key in _FBX_KEYS):
+                return None
+            for key, value in found:
                 if key == b"PolygonVertexIndex":
-                    faces = value is not None and value != b"*0"
+                    if value is None:
+                        return None
+                    faces = value != b"*0"
                 elif key == b"LayerElementUV":
                     uv = True
                 else:
