@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -60,6 +61,11 @@ def test_invalid_operator_exception_name_is_omitted(tmp_path):
 
     assert result["error"] == "import_failed"
     assert "dcc.error" not in result.get("_meta", {})
+
+
+def test_a_lower_case_exception_class_is_named_after_its_module():
+    assert load_and_call(SCRIPT, func_name="_exception_name", exc=struct.error("cut short")) == "StructError"
+    assert load_and_call(SCRIPT, func_name="_exception_name", exc=ValueError("no")) == "ValueError"
 
 
 def test_import_error_reports_only_the_operator_exception_class(tmp_path):

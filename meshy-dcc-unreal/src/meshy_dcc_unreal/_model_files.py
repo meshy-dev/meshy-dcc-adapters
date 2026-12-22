@@ -772,3 +772,50 @@ def check_fbx(model: Path) -> None:
         raise
     except OSError as exc:
         raise ModelFileError("model_unreadable", f"{model.name} could not be read ({reason(exc)})") from None
+
+
+# After the magic of a binary FBX come 0x1A, the byte order (0 little-endian) and a 4-byte version.
+_FBX_HEAD_BYTES = 27
+# An FBX in text: a quoted string or a comment (what they hold does not count), or a brace.
+_FBX_BRACE = re.compile(rb'"[^"]*"|;[^\r\n]*|([{}])')
+
+
+def fbx_damage(model: Path) -> Optional[str]:
+    """Why *model* is no whole FBX, or None.
+
+    Only what the format rules out counts: a file that is empty or neither a binary nor a text FBX, a
+    top-level node of a binary FBX that ends past the end of the file, or a text FBX with a brace left
+    open. None is no proof that the model can be read.
+    """
+    size = model.stat().st_size
+    with model.open("rb") as stream:
+        head = stream.read(_MAX_PATH_BYTES)
+        if not head.strip():
+            return "is empty"
+        if head.startswith(_FBX_MAGIC):
+            position = _FBX_HEAD_BYTES
+            if size <= position:
+                return "is cut short"
+            if head[22]:
+                return None
+            (version,) = struct.unpack("<I", head[23:27])
+            width = 8 if version >= 7500 else 4
+            while position < size:
+                # A node starts with where it ends; zero closes the list.
+                end = int.from_bytes(_read_at(stream, position, width), "little")
+                if end == 0:
+                    break
+                if end <= position or end > size:
+                    return "is cut short or damaged"
+                position = end
+            return None
+        if _CONTROL.search(head):
+            return "is not an FBX file"
+        tail = _read_at(stream, max(0, size - _MAX_PATH_BYTES), _MAX_PATH_BYTES)
+        if _without_comments(tail).rstrip().endswith(b"}"):
+            return None
+        stream.seek(0)
+        braces = [match.group(1) for match in _FBX_BRACE.finditer(stream.read()) if match.group(1)]
+    if not braces:
+        return "is not an FBX file"
+    return "is cut short" if braces.count(b"{") > braces.count(b"}") else None

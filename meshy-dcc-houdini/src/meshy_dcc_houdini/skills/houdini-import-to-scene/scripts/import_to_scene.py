@@ -187,8 +187,16 @@ def _import_file_to_houdini(
     return imported_nodes, warnings
 
 
+def _exception_name(exc: BaseException) -> str:
+    """The class name of *exc*; a lower-case one gets its module: struct.error is StructError."""
+    kind = type(exc)
+    if kind.__module__ in ("struct", "zlib", "socket") and kind.__name__.islower():
+        return kind.__module__.capitalize() + kind.__name__.capitalize()
+    return kind.__name__
+
+
 def _error_meta(exc: BaseException) -> dict:
-    name = type(exc).__name__
+    name = _exception_name(exc)
     return {"dcc.error": {"type": name}} if re.fullmatch(r"[A-Z][A-Za-z0-9_]{1,47}", name) else {}
 
 

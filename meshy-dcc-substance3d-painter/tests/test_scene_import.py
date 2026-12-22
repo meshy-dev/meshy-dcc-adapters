@@ -107,6 +107,20 @@ class Painter:
         project.create = self._create
         project.close = self._close
         project.is_in_edition_state = self._edition
+        # Painter 12.0.2 and newer unwrap a model only when asked to.
+        project.AutoUnwrapSettings = object
+        # What project.close raises instead of closing, and whether Painter wrote that the mesh did not load.
+        self.close_error = None
+        self.load_error = b""
+        self.log = None
+
+        self.listeners = []
+        event = ModuleType("substance_painter.event")
+        event.ProjectAboutToClose = type("ProjectAboutToClose", (), {})
+        event.DISPATCHER = SimpleNamespace(
+            connect_strong=lambda kind, callback: self.listeners.append(callback),
+            disconnect=lambda kind, callback: self.listeners.remove(callback),
+        )
 
         textureset = ModuleType("substance_painter.textureset")
         textureset.all_texture_sets = self._all_texture_sets
@@ -134,6 +148,7 @@ class Painter:
             ("textureset", textureset),
             ("resource", resource),
             ("layerstack", layerstack),
+            ("event", event),
         ):
             setattr(package, name, module)
             monkeypatch.setitem(sys.modules, f"substance_painter.{name}", module)
@@ -146,6 +161,9 @@ class Painter:
         self.dirty = True
         self.loading = self.load_polls
         self.texture_sets = list(self.next_sets)
+        if self.load_error:
+            with self.log.open("ab") as stream:
+                stream.write(self.load_error)
 
     def _edition(self):
         self.polls += 1
@@ -161,8 +179,15 @@ class Painter:
 
     def _close(self):
         self.closed += 1
+        if self.close_error is not None:
+            raise self.close_error
+        self.announce_close()
         self.open = False
         self.texture_sets = []
+
+    def announce_close(self):
+        for callback in list(self.listeners):
+            callback(object())
 
     def _import_resource(self, path, usage, name, group):
         self.resources.append(
@@ -177,8 +202,14 @@ class Painter:
         return layer
 
 
+# What a model needs for Painter to load it, in each format: a face with UV coordinates.
+_MESHES = [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}}]}]
+_OBJ_MESH = "v 0 0 0\nvt 0 0\nf 1/1 1/1 1/1\n"
+_FBX_MESH = "Geometry: 1 {\n  Vertices: *3 {\n  }\n  LayerElementUV: 0 {\n  }\n}\n"
+
+
 def _glb(path: Path, document=None) -> Path:
-    data = json.dumps(document or {"asset": {"version": "2.0"}}).encode()
+    data = json.dumps(document or {"asset": {"version": "2.0"}, "meshes": _MESHES}).encode()
     data += b" " * (-len(data) % 4)
     path.write_bytes(
         struct.pack("<4sII", b"glTF", 2, 20 + len(data)) + struct.pack("<II", len(data), 0x4E4F534A) + data
@@ -294,7 +325,7 @@ def test_a_standard_request_creates_a_project_and_lists_its_texture_sets(monkeyp
     if suffix == ".glb":
         _glb(model)
     else:
-        model.write_bytes(b"mesh")
+        model.write_text(_OBJ_MESH if suffix == ".obj" else _FBX_MESH)
 
     result = _load_script().main(**_request(model))
 
@@ -610,7 +641,9 @@ def test_textures_left_when_the_import_runs_out_of_time_are_a_warning(monkeypatc
 
 def test_a_glb_with_its_own_images_says_painter_does_not_apply_them(monkeypatch, profile, downloads):
     Painter(monkeypatch)
-    model = _glb(downloads / "golem.glb", {"asset": {"version": "2.0"}, "images": [{"bufferView": 0}]})
+    model = _glb(
+        downloads / "golem.glb", {"asset": {"version": "2.0"}, "meshes": _MESHES, "images": [{"bufferView": 0}]}
+    )
 
     result = _load_script().main(**_request(model))
 
@@ -704,6 +737,8 @@ def _binary_fbx(path: Path, *names: str) -> Path:
         key = b"FileName"
         end = len(data) + 13 + len(key) + len(prop)
         data += struct.pack("<IIIB", end, 1, len(prop), len(key)) + key + prop
+    for key in (b"Vertices", b"LayerElementUV"):
+        data += struct.pack("<IIIB", len(data) + 13 + len(key), 0, 0, len(key)) + key
     data += b"\x00" * 13
     path.write_bytes(bytes(data))
     return path
@@ -794,7 +829,9 @@ def test_a_glb_reference_through_a_link_out_of_its_folder_is_refused(monkeypatch
 def test_a_glb_with_a_buffer_beside_it_is_imported(monkeypatch, profile, downloads):
     painter = Painter(monkeypatch)
     (downloads / "golem.bin").write_bytes(b"bin")
-    model = _glb(downloads / "golem.glb", {"asset": {"version": "2.0"}, "buffers": [{"uri": "golem.bin"}]})
+    model = _glb(
+        downloads / "golem.glb", {"asset": {"version": "2.0"}, "meshes": _MESHES, "buffers": [{"uri": "golem.bin"}]}
+    )
 
     result = _load_script().main(**_request(model))
 
@@ -877,7 +914,7 @@ def test_an_obj_material_library_linked_out_of_its_folder_is_refused(monkeypatch
 def test_an_obj_with_local_materials_is_imported(monkeypatch, profile, downloads):
     painter = Painter(monkeypatch)
     model = downloads / "golem.obj"
-    model.write_text("mtllib golem.mtl\r\nusemtl Stone\r\nv 0 0 0\r\n", encoding="utf-8")
+    model.write_text("mtllib golem.mtl\r\nusemtl Stone\r\n" + _OBJ_MESH, encoding="utf-8")
     (downloads / "golem.mtl").write_text("newmtl Stone\nmap_Kd C:\\textures\\golem.png\n", encoding="utf-8")
 
     result = _load_script().main(**_request(model))
@@ -1311,7 +1348,7 @@ def _record_readlink(monkeypatch):
     return seen
 
 
-_DOCUMENT = {"asset": {"version": "2.0"}, "buffers": [{"byteLength": 64}]}
+_DOCUMENT = {"meshes": _MESHES, "asset": {"version": "2.0"}, "buffers": [{"byteLength": 64}]}
 _WHOLE = _glb_bytes(_DOCUMENT, b"\0" * 64)
 
 
@@ -1616,7 +1653,7 @@ def test_an_ascii_fbx_with_old_mac_line_ends_is_read_line_by_line(monkeypatch, p
     Painter(monkeypatch)
     model = downloads / "golem.fbx"
     head = b"; FBX 7.4.0 project file\r" + b"; padding line\r" * 2000
-    model.write_bytes(head + b'Texture: 1 {\r\tFileName: "C:\\\\work\\\\a.png"\r}\r')
+    model.write_bytes(head + _FBX_MESH.encode() + b'Texture: 1 {\r\tFileName: "C:\\\\work\\\\a.png"\r}\r')
 
     assert _load_script().main(**_request(model))["success"] is True
     model.write_bytes(head + b'Texture: 1 {\r\tFileName: "\\\\\\\\server\\\\share\\\\a.png"\r}\r')
@@ -1635,7 +1672,7 @@ def test_an_ascii_fbx_with_old_mac_line_ends_is_read_line_by_line(monkeypatch, p
 def test_a_url_in_an_fbx_comment_or_original_file_name_is_not_a_texture_path(monkeypatch, profile, downloads, line):
     painter = Painter(monkeypatch)
     model = downloads / "golem.fbx"
-    model.write_text(f"; FBX 7.4.0 project file\nObjects:  {{\n{line}\n}}\n", encoding="utf-8")
+    model.write_text(f"; FBX 7.4.0 project file\nObjects:  {{\n{line}\n}}\n{_FBX_MESH}", encoding="utf-8")
 
     result = _load_script().main(**_request(model))
 
@@ -1776,7 +1813,7 @@ def test_an_mtl_map_is_checked_however_its_line_ends_are_read(monkeypatch, profi
 def test_an_mtl_with_continued_lines_and_local_maps_is_imported(monkeypatch, profile, downloads):
     painter = Painter(monkeypatch)
     model = downloads / "golem.obj"
-    model.write_text("mtllib golem.mtl\nv 0 0 0\n", encoding="utf-8")
+    model.write_text("mtllib golem.mtl\n" + _OBJ_MESH, encoding="utf-8")
     (downloads / "golem.mtl").write_text(
         "newmtl Stone\n# a note \\\nmap_Kd golem.png\nKd 1 1 1 \\\n  0.5\nmap_Bump -bm 1 \\\n golem_n.png\n",
         encoding="utf-8",
@@ -1876,7 +1913,7 @@ def test_an_mtllib_parted_right_at_the_end_of_a_piece_is_checked(monkeypatch, pr
 def test_an_mtllib_carried_on_by_a_lone_backslash_is_imported(monkeypatch, profile, downloads, obj):
     painter = Painter(monkeypatch)
     model = downloads / "golem.obj"
-    model.write_bytes(obj)
+    model.write_bytes(_OBJ_MESH.encode() + obj)
     (downloads / "golem.mtl").write_text("newmtl Stone\nmap_Kd \\\ngolem.png\n", encoding="utf-8")
 
     result = _load_script().main(**_request(model))
@@ -1901,7 +1938,7 @@ def test_an_mtllib_carried_on_by_a_lone_backslash_is_still_checked(monkeypatch, 
 def test_an_obj_with_a_few_hundred_carried_mtllib_lines_is_imported(monkeypatch, profile, downloads):
     painter = Painter(monkeypatch)
     model = downloads / "golem.obj"
-    model.write_bytes(b"".join(b"mtllib a%d.mtl\\\n b%d.mtl\n" % (n, n) for n in range(300)) + b"v 0 0 0\n")
+    model.write_bytes(b"".join(b"mtllib a%d.mtl\\\n b%d.mtl\n" % (n, n) for n in range(300)) + _OBJ_MESH.encode())
 
     result = _load_script().main(**_request(model))
 
@@ -1915,7 +1952,7 @@ def test_an_obj_with_continued_faces_is_imported(monkeypatch, profile, downloads
     painter = Painter(monkeypatch)
     monkeypatch.setattr(_model_files, "_CHUNK", 64, raising=False)
     model = downloads / "golem.obj"
-    model.write_bytes(b"mtllib golem.mtl\n" + b"v 0 0 0\n" * 3 + b"f 1 2 \\\n 3\n" * 40)
+    model.write_bytes(b"mtllib golem.mtl\n" + _OBJ_MESH.encode() + b"v 0 0 0\n" * 3 + b"f 1 2 \\\n 3\n" * 40)
     (downloads / "golem.mtl").write_text("newmtl Stone\nmap_Kd golem.png\n", encoding="utf-8")
 
     result = _load_script().main(**_request(model))
@@ -2100,7 +2137,7 @@ def test_a_long_line_of_mtllib_words_is_read_once(monkeypatch, profile, download
     painter = Painter(monkeypatch)
     model = downloads / "golem.obj"
     # Read once per line, not once per word: this took seconds when each word was looked at to the line's end.
-    model.write_bytes(b"mtllib" * 40_000 + b"\n\\\nv 0 0 0\n")
+    model.write_bytes(b"mtllib" * 40_000 + b"\n\\\n" + _OBJ_MESH.encode())
 
     started = time.monotonic()
     result = _load_script().main(**_request(model))
@@ -2156,3 +2193,287 @@ def test_an_error_quoting_a_path_names_only_the_file(folder):
 
     assert "meshy-dcc-copy" not in said and said.count("base_color.png") == 2, said
     assert said.endswith(" are the same file"), said
+
+
+# ── models Painter cannot load ────────────────────────────────────────────────
+
+_FBX_HEAD = b"Kaydara FBX Binary  \x00\x1a\x00"
+_LOAD_FAILED = b'[ERROR] <Qt> "[Scene 3D]" "Failed to load 3D scene"\n'
+
+
+def _fbx_nodes(*names: bytes, version: int = 7400) -> bytes:
+    """A binary FBX with one empty top-level node per name."""
+    record = struct.Struct("<QQQB" if version >= 7500 else "<IIIB")
+    data = _FBX_HEAD + struct.pack("<I", version)
+    for name in names:
+        data += record.pack(len(data) + record.size + len(name), 0, 0, len(name)) + name
+    return data + b"\0" * record.size
+
+
+@pytest.fixture
+def painter_log(tmp_path, monkeypatch):
+    """Painter's log file, with a load that failed earlier in the session."""
+    log = tmp_path / "log.txt"
+    log.write_bytes(_LOAD_FAILED)
+    monkeypatch.setattr(scene_import, "_log_file", lambda: log)
+    monkeypatch.setattr(scene_import, "LOAD_FAILED_SECONDS", 0.05)
+    return log
+
+
+def _stuck(monkeypatch, painter_log, *lines: bytes) -> Painter:
+    """A Painter that writes *lines* to its log and never lets the new project be edited."""
+    painter = Painter(monkeypatch)
+    painter.load_polls = 10**6
+    painter.log = painter_log
+    painter.load_error = b"".join(lines)
+    return painter
+
+
+@pytest.mark.parametrize(
+    ("content", "said"),
+    [
+        (b"", "is empty"),
+        (_FBX_HEAD, "is cut short"),
+        (_FBX_HEAD + struct.pack("<I", 7400), "is cut short"),
+        (_FBX_HEAD + struct.pack("<I", 7400) + b"\xff" * 512, "is cut short"),
+        (_fbx_nodes(b"Vertices", b"LayerElementUV")[:60], "is cut short"),
+        (_fbx_nodes(b"Vertices", b"LayerElementUV", version=7700)[:70], "is cut short"),
+        (bytes(range(256)) * 64, "is not an FBX file"),
+        (b"not a model", "is not an FBX file"),
+        (
+            b'; FBX 7.4.0 project file\nObjects:  {\n  Geometry: 1, "Geometry::", "Mesh" {\n    Vertices: *9 {\n      a: 0,0',
+            "is cut short",
+        ),
+    ],
+)
+def test_a_damaged_fbx_is_refused_before_painter_opens_it(monkeypatch, profile, downloads, content, said):
+    painter = Painter(monkeypatch)
+    model = downloads / "golem.fbx"
+    model.write_bytes(content)
+
+    result = _load_script().main(**_request(model))
+
+    assert result["error"] == "model_unreadable"
+    assert said in result["message"]
+    assert painter.created == []
+
+
+@pytest.mark.parametrize("version", [7400, 7700])
+def test_a_whole_binary_fbx_is_imported(monkeypatch, profile, downloads, version):
+    Painter(monkeypatch)
+    model = downloads / "golem.fbx"
+    model.write_bytes(_fbx_nodes(b"Vertices", b"LayerElementUV", version=version))
+
+    assert _load_script().main(**_request(model))["success"] is True
+
+
+def _document(attributes, mode=4):
+    return {"asset": {"version": "2.0"}, "meshes": [{"primitives": [{"attributes": attributes, "mode": mode}]}]}
+
+
+def _model(folder: Path, content) -> Path:
+    if isinstance(content, dict):
+        return _glb(folder / "golem.glb", content)
+    model = folder / ("golem.fbx" if content.startswith((b"Kaydara", b";")) else "golem.obj")
+    model.write_bytes(content)
+    return model
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"asset": {"version": "2.0"}},
+        _document({"POSITION": 0}, mode=1),
+        b"# No vertices or faces\n",
+        b"v 0 0 0\nv 1 0 0\nl 1 2\n",
+        _fbx_nodes(b"Objects"),
+    ],
+)
+def test_a_model_without_a_mesh_imports_nothing_and_creates_no_project(monkeypatch, profile, downloads, content):
+    painter = Painter(monkeypatch)
+    # Even with a project the caller agreed to close: it stays.
+    painter.open = True
+
+    result = _load_script().main(**_request(_model(downloads, content), conflict_policy="close_and_new"))
+
+    assert result["error"] == "nothing_imported"
+    assert "_meta" not in result or "dcc.error" not in result["_meta"]
+    assert painter.created == [] and painter.closed == 0
+
+
+_NO_UVS = [
+    _document({"POSITION": 0}),
+    b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+    b"v 0 0 0\rv 1 0 0\rv 0 1 0\rvn 0 0 1\rf 1//1 2//1 3//1\r",
+    _fbx_nodes(b"Vertices"),
+]
+
+
+@pytest.mark.parametrize("content", _NO_UVS)
+def test_a_model_without_uvs_is_refused_before_painter_opens_it(monkeypatch, profile, downloads, content):
+    painter = Painter(monkeypatch)
+
+    result = _load_script().main(**_request(_model(downloads, content)))
+
+    assert result["error"] == "import_failed"
+    assert "no UV coordinates" in result["message"]
+    assert painter.created == []
+
+
+@pytest.mark.parametrize("content", _NO_UVS)
+def test_a_painter_that_unwraps_by_its_own_settings_gets_a_model_without_uvs(monkeypatch, profile, downloads, content):
+    painter = Painter(monkeypatch)
+    del painter.project.AutoUnwrapSettings
+
+    assert _load_script().main(**_request(_model(downloads, content)))["success"] is True
+
+
+@pytest.mark.parametrize(
+    "obj",
+    [
+        b"vt 0 0\nf 1/1 1/1 1/1",
+        b"v 0 0 0\rvt 0 0\rf 1/1 1/1 1/1\r",
+        b"v 0 0 0\r\n  vt\t0 0\r\n\tf\t-1/-1 -1/-1 -1/-1\r\n",
+        b"v 0 0 0\nvt \\\n0 0\nf \\\n1/1/1 1/1/1 1/1/1\n",
+    ],
+)
+def test_an_obj_mesh_is_found_however_it_is_written(monkeypatch, profile, downloads, obj):
+    Painter(monkeypatch)
+    model = downloads / "golem.obj"
+    model.write_bytes(obj)
+
+    assert _load_script().main(**_request(model))["success"] is True
+
+
+def test_a_face_split_between_the_pieces_read_is_found(monkeypatch, profile, downloads):
+    from meshy_dcc_substance3d_painter import _model_files
+
+    Painter(monkeypatch)
+    model = downloads / "golem.obj"
+    model.write_bytes(b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nf 1/1 2/1 3/1\n")
+    for size in range(1, 45):
+        monkeypatch.setattr(_model_files, "_CHUNK", size)
+        assert _model_files.lacks(model, None) is None, size
+
+
+# ── a mesh Painter reports it could not load ──────────────────────────────────
+
+
+def test_a_load_painter_logs_as_failed_ends_at_once_and_its_project_is_closed(
+    monkeypatch, profile, downloads, painter_log
+):
+    painter = _stuck(monkeypatch, painter_log, _LOAD_FAILED)
+    started = time.monotonic()
+
+    result = _load_script().main(**_request(_glb(downloads / "golem.glb")))
+
+    assert time.monotonic() - started < 5
+    assert result["error"] == "import_failed"
+    assert "could not load golem.glb" in result["message"]
+    assert "was closed" in result["message"]
+    assert painter.open is False and painter.closed == 1
+    assert painter.listeners == []
+    # The next import finds no project in its way.
+    painter.load_polls, painter.load_error = 2, b""
+    assert _load_script().main(**_request(_glb(downloads / "golem.glb")))["success"] is True
+
+
+def test_the_reason_painter_logs_names_no_path(monkeypatch, profile, downloads, painter_log):
+    line = b"[ERROR] mesh 'alice' of C:/Users/alice/golem.glb has no UV coordinates\n"
+    _stuck(monkeypatch, painter_log, line, _LOAD_FAILED)
+
+    result = _load_script().main(**_request(_glb(downloads / "golem.glb")))
+
+    assert "no UV coordinates" in result["message"]
+    assert "alice" not in json.dumps(result)
+
+
+def test_a_failed_load_whose_project_does_not_close_says_how_to_clear_it(monkeypatch, profile, downloads, painter_log):
+    monkeypatch.setattr(scene_import, "CLOSE_SECONDS", 0.05)
+    painter = _stuck(monkeypatch, painter_log, _LOAD_FAILED)
+    painter.close_error = RuntimeError("Cannot do 'Lock' action from current 'Project locked' state")
+
+    result = _load_script().main(**_request(_glb(downloads / "golem.glb")))
+
+    assert result["error"] == "import_failed"
+    assert "close it in Painter (discard it)" in result["message"]
+    assert painter.open is True
+
+
+def test_a_project_the_user_opened_meanwhile_is_never_closed(monkeypatch, profile, downloads, painter_log):
+    painter = _stuck(monkeypatch, painter_log, _LOAD_FAILED)
+    edition = painter.project.is_in_edition_state
+
+    def the_user_opens_another_project():
+        if painter.polls == 1:
+            painter.announce_close()
+        return edition()
+
+    painter.project.is_in_edition_state = the_user_opens_another_project
+
+    result = _load_script().main(**_request(_glb(downloads / "golem.glb")))
+
+    assert result["error"] == "import_failed"
+    assert painter.closed == 0 and painter.open is True
+
+
+def test_a_project_is_not_closed_when_painter_reports_no_events(monkeypatch, profile, downloads, painter_log):
+    painter = _stuck(monkeypatch, painter_log, _LOAD_FAILED)
+    monkeypatch.setitem(sys.modules, "substance_painter.event", None)
+
+    result = _load_script().main(**_request(_glb(downloads / "golem.glb")))
+
+    assert result["error"] == "import_failed"
+    assert painter.closed == 0
+
+
+def test_a_project_that_loads_after_a_logged_failure_is_imported(monkeypatch, profile, downloads, painter_log):
+    # The project that opens decides, whatever the log says.
+    monkeypatch.setattr(scene_import, "LOAD_FAILED_SECONDS", 30)
+    painter = _stuck(monkeypatch, painter_log, _LOAD_FAILED)
+    painter.load_polls = 3
+
+    assert _load_script().main(**_request(_glb(downloads / "golem.glb")))["success"] is True
+    assert painter.closed == 0
+
+
+def test_a_logged_failure_of_a_painter_mesh_is_not_the_model(monkeypatch, profile, downloads, painter_log):
+    painter = _stuck(monkeypatch, painter_log, b'[ERROR] "Failed to load 3D scene qt:///gizmo/axis.obj"\n')
+    monkeypatch.setattr(scene_import, "CALL_SECONDS", 0.3)
+    monkeypatch.setattr(scene_import, "LOAD_GRACE_SECONDS", 0)
+
+    result = _load_script().main(**_request(_glb(downloads / "golem.glb")))
+
+    assert "still loading" in result["message"]
+    assert painter.closed == 0
+
+
+def test_a_painter_without_a_log_file_waits_for_the_limit(monkeypatch, profile, downloads, tmp_path):
+    painter = Painter(monkeypatch)
+    painter.load_polls = 10**6
+    monkeypatch.setattr(scene_import, "_log_file", lambda: tmp_path / "missing" / "log.txt")
+    monkeypatch.setattr(scene_import, "CALL_SECONDS", 0.2)
+    monkeypatch.setattr(scene_import, "LOAD_GRACE_SECONDS", 0)
+
+    result = _load_script().main(**_request(_glb(downloads / "golem.glb")))
+
+    assert result["error"] == "import_failed" and painter.closed == 0
+
+
+def test_the_wait_ends_well_before_the_caller_gives_up():
+    # The caller allows 120 s, loading the skill included; a gateway may be set to 100 s.
+    assert scene_import.CALL_SECONDS <= scene_import.LIMIT_SECONDS <= 95
+    assert scene_import.LIMIT_SECONDS + scene_import.CLOSE_SECONDS < 99
+
+
+def test_a_lower_case_exception_class_is_named_after_its_module():
+    try:
+        struct.unpack("<I", b"")
+    except struct.error as exc:
+        result = scene_import.failed("cut short", "import_failed", exc=exc)
+    assert result["_meta"] == {"dcc.error": {"type": "StructError"}}
+
+    class alice(Exception):  # noqa: N801
+        pass
+
+    assert "dcc.error" not in (scene_import.failed("x", "import_failed", exc=alice()).get("_meta") or {})

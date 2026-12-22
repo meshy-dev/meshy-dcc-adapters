@@ -116,6 +116,14 @@ def run_import_tool(**arguments: Any) -> Dict[str, Any]:
 # ── the standard request ──────────────────────────────────────────────────────
 
 
+def _exception_name(exc: BaseException) -> str:
+    """The class name of *exc*; a lower-case one gets its module: struct.error is StructError."""
+    kind = type(exc)
+    if kind.__module__ in ("struct", "zlib", "socket") and kind.__name__.islower():
+        return kind.__module__.capitalize() + kind.__name__.capitalize()
+    return kind.__name__
+
+
 def _failed(
     message: str,
     code: str,
@@ -125,7 +133,7 @@ def _failed(
     **context: Any,
 ) -> Dict[str, Any]:
     result = ImportToSceneResult(success=False, warnings=list(warnings or []), error_message=message)
-    name = type(exc).__name__ if exc is not None else ""
+    name = _exception_name(exc) if exc is not None else ""
     meta = {"dcc.error": {"type": name}} if re.fullmatch(r"[A-Z][A-Za-z0-9_]{1,47}", name) else None
     return skill_error(message, code, _meta=meta, **context, **result.to_dict())
 

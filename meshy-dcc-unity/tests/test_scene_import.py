@@ -469,6 +469,12 @@ def test_an_empty_result_is_a_failure(unity, project, download):
     assert result["error"] == "nothing_imported"
 
 
+def test_a_lower_case_exception_class_is_named_after_its_module():
+    result = model_import._failed("cut short", "import_failed", exc=struct.error("cut short"))
+
+    assert result["_meta"] == {"dcc.error": {"type": "StructError"}}
+
+
 def test_a_refused_import_leaves_no_copy(unity, project, download):
     fbx, _textures = _fbx_with_textures(download)
     unity.fail = BridgeRpcError(

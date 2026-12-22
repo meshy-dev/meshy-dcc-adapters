@@ -398,6 +398,9 @@ def check_model(model: Path) -> Optional[Dict[str, Any]]:
             return _check_glb(model)
         if suffix == ".fbx":
             _check_fbx(model)
+            damage = fbx_damage(model)
+            if damage is not None:
+                raise ModelFileError("model_unreadable", f"{model.name} {damage}")
         elif suffix == ".obj":
             _check_obj(model)
     except OSError as exc:
@@ -616,6 +619,116 @@ def _check_fbx(model: Path) -> None:
         if exc.code == "model_unreadable":
             raise ModelFileError("model_unreadable", f"{model.name}: {exc}") from None
         raise
+
+
+# How a binary FBX starts: this, 0x1A, the byte order (0 little-endian) and a 4-byte version.
+_FBX_BINARY = b"Kaydara FBX Binary  \x00"
+_FBX_HEAD_BYTES = 27
+# An FBX in text: a quoted string or a comment (what they hold does not count), or a brace.
+_FBX_BRACE = re.compile(rb'"[^"]*"|;[^\r\n]*|([{}])')
+
+
+def fbx_damage(model: Path) -> Optional[str]:
+    """Why *model* is no whole FBX, or None.
+
+    Only what the format rules out counts: a file that is empty or neither a binary nor a text FBX, a
+    top-level node of a binary FBX that ends past the end of the file, or a text FBX with a brace left
+    open. None is no proof that the model can be read.
+    """
+    size = model.stat().st_size
+    with model.open("rb") as stream:
+        head = stream.read(_MAX_PATH_BYTES)
+        if not head.strip():
+            return "is empty"
+        if head.startswith(_FBX_BINARY):
+            position = _FBX_HEAD_BYTES
+            if size <= position:
+                return "is cut short"
+            if head[22]:
+                return None
+            (version,) = struct.unpack("<I", head[23:27])
+            width = 8 if version >= 7500 else 4
+            while position < size:
+                # A node starts with where it ends; zero closes the list.
+                end = int.from_bytes(_read_at(stream, position, width), "little")
+                if end == 0:
+                    break
+                if end <= position or end > size:
+                    return "is cut short or damaged"
+                position = end
+            return None
+        if _CONTROL.search(head):
+            return "is not an FBX file"
+        tail = _read_at(stream, max(0, size - _MAX_PATH_BYTES), _MAX_PATH_BYTES)
+        if _without_comments(tail).rstrip().endswith(b"}"):
+            return None
+        stream.seek(0)
+        braces = [match.group(1) for match in _FBX_BRACE.finditer(stream.read()) if match.group(1)]
+    if not braces:
+        return "is not an FBX file"
+    return "is cut short" if braces.count(b"{") > braces.count(b"}") else None
+
+
+# What gives a model a mesh and texture coordinates: an OBJ's f and vt statements, and what an FBX names
+# a mesh's points (Points those of a NURBS surface) and coordinates. The plain forms are looked for first:
+# finding a pattern at a line start takes far longer in a large file.
+_MESH_AND_UV = {
+    ".obj": (
+        ((b"\nf ",), re.compile(rb"(?:\A|[\r\n])[ \t]*f[ \t\\]")),
+        ((b"\nvt ",), re.compile(rb"(?:\A|[\r\n])[ \t]*vt[ \t\\]")),
+    ),
+    ".fbx": (((b"Vertices", b"Points"), None), ((b"LayerElementUV", b"GeometryUVInfo"), None)),
+}
+
+
+def lacks(model: Path, document: Optional[Dict[str, Any]]) -> Optional[str]:
+    """What *model* has none of: ``mesh``, ``uv`` (texture coordinates) or None; *document* is a GLB's JSON.
+
+    A model with texture coordinates on some of its meshes only has them here.
+    """
+    if document is not None:
+        attributes = [item.get("attributes") for item in _primitives(document) if item.get("mode", 4) in (4, 5, 6)]
+        if not attributes:
+            return "mesh"
+        return None if any("TEXCOORD_0" in item for item in attributes if isinstance(item, dict)) else "uv"
+    mesh, uv = _MESH_AND_UV[model.suffix.lower()]
+    if not _holds(model, *mesh):
+        return "mesh"
+    return None if _holds(model, *uv) else "uv"
+
+
+def _holds(model: Path, words: Sequence[bytes], pattern: Optional["re.Pattern[bytes]"]) -> bool:
+    """Whether the file has one of *words* or, when it has none, *pattern*."""
+    with model.open("rb") as stream:
+        if any(word in piece for piece in _overlapping(stream) for word in words):
+            return True
+        stream.seek(0)
+        return pattern is not None and any(pattern.search(piece) for piece in _overlapping(stream))
+
+
+def _primitives(document: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+    """The primitives of a GLB's meshes."""
+    meshes = document.get("meshes")
+    for mesh in meshes if isinstance(meshes, list) else []:
+        primitives = mesh.get("primitives") if isinstance(mesh, dict) else None
+        yield from (item for item in (primitives if isinstance(primitives, list) else []) if isinstance(item, dict))
+
+
+def _overlapping(stream: BinaryIO) -> Iterator[bytes]:
+    """The file in pieces, each after the first starting with the last bytes of the one before."""
+    carry = b""
+    while True:
+        chunk = stream.read(_CHUNK)
+        if not chunk:
+            return
+        piece = carry + chunk
+        yield piece
+        # From a line start where there is one, so that a line's middle is not read as its start.
+        begin = max(0, len(piece) - _MAX_PATH_BYTES)
+        carry = piece[begin:]
+        ends = [index for index in (carry.find(b"\n"), carry.find(b"\r")) if index >= 0]
+        if begin and ends:
+            carry = carry[min(ends) :]
 
 
 def _obj_libraries(model: Path) -> List[str]:

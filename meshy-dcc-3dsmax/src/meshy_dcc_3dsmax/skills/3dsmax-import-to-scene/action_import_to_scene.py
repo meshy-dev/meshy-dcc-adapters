@@ -49,7 +49,7 @@ def main(*args: Any, **kwargs: Any) -> Dict[str, Any]:
             ImportToSceneResult(success=False, error_message=str(exc)),
             message="Asset import failed",
             error="import_failed",
-            exception_type=type(exc).__name__,
+            exception_type=_exception_name(exc),
         )
 
 
@@ -88,7 +88,7 @@ def _import_to_scene(
             ImportToSceneResult(success=False, error_message=str(exc)),
             message="Import request validation failed",
             error="invalid_descriptor",
-            exception_type=type(exc).__name__,
+            exception_type=_exception_name(exc),
         )
 
     runtime = get_runtime()
@@ -844,6 +844,14 @@ def _warnings_from_result(result: Mapping[str, Any]) -> List[ImportWarning]:
         else:
             warnings.append(ImportWarning(code=ImportWarningCode.UNKNOWN, message=str(entry)))
     return warnings
+
+
+def _exception_name(exc: BaseException) -> str:
+    """The class name of *exc*; a lower-case one gets its module: struct.error is StructError."""
+    kind = type(exc)
+    if kind.__module__ in ("struct", "zlib", "socket") and kind.__name__.islower():
+        return kind.__module__.capitalize() + kind.__name__.capitalize()
+    return kind.__name__
 
 
 def _envelope(

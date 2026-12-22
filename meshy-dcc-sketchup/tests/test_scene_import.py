@@ -429,6 +429,12 @@ def test_a_read_back_mismatch_says_the_import_ran(tmp_path, monkeypatch):
     assert "read-back did not match" in result["context"]["error_message"]
 
 
+def test_a_lower_case_exception_class_is_named_after_its_module():
+    result = scene_import._failed("cut short", "import_failed", exc=struct.error("cut short"))
+
+    assert result["_meta"] == {"dcc.error": {"type": "StructError"}}
+
+
 def test_a_host_error_is_a_failure_with_an_error_message(tmp_path, monkeypatch):
     fake = FakeBridge(
         error=bridge_module.BridgeError(
