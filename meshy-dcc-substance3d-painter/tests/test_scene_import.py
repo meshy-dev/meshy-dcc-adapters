@@ -414,13 +414,14 @@ def test_a_painter_project_error_is_a_structured_failure(monkeypatch, profile, d
         pass
 
     def refuse(_mesh, **_kwargs):
-        raise ProjectError("Failed to load mesh")
+        raise ProjectError("Failed to load mesh /Users/alice/private.fbx")
 
     painter.project.create = refuse
     model = _glb(downloads / "golem.glb")
 
     result = _load_script().main(**_request(model, animation=True))
 
+    assert result["_meta"] == {"dcc.error": {"type": "ProjectError"}}
     assert result["error"] == "import_failed"
     assert "Failed to load mesh" in result["context"]["error_message"]
     assert [warning["code"] for warning in result["context"]["warnings"]] == ["unsupported_feature"]

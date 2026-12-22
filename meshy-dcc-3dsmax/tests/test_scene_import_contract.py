@@ -161,11 +161,33 @@ def test_standard_request_imports_through_the_executor(tmp_path, runtime_factory
     assert runtime.imported == [path]
 
 
+@pytest.mark.parametrize("suffix", [".fbx", ".obj"])
+def test_file_validation_failure_keeps_the_geometry_action_exception_type(tmp_path, runtime_factory, monkeypatch, suffix):
+    runtime = runtime_factory([])
+    model = _model(tmp_path, suffix)
+    exists = Path.exists
+
+    def deny_model_access(path):
+        if str(path) == model:
+            raise PermissionError("/Users/alice/private" + suffix)
+        return exists(path)
+
+    monkeypatch.setattr(Path, "exists", deny_model_access)
+
+    result = _executor.run_skill_script(SCRIPT, _standard_request(model, suffix[1:]))
+
+    assert result["error"] == "import_failed"
+    assert result["_meta"] == {"dcc.error": {"type": "PermissionError"}}
+    assert result["data"]["extra"]["import_response"]["exception_type"] == "PermissionError"
+    assert runtime.imported == []
+
+
 def test_an_import_that_adds_nothing_is_a_failure(tmp_path, runtime_factory):
     runtime_factory([])
 
     result = _executor.run_skill_script(SCRIPT, _standard_request(_model(tmp_path, ".fbx"), "fbx"))
 
+    assert result["error"] == "nothing_imported"
     assert result["success"] is False
     assert result["data"]["imported_nodes"] == []
 
@@ -188,12 +210,14 @@ def test_scene_timeline_is_restored_when_the_importer_raises(tmp_path, runtime_f
     def importer_changes_rate_then_fails(*_args, **_kwargs):
         runtime.frameRate = 24.0
         runtime.animationRange = _Interval(0, 48)
-        raise RuntimeError("unreadable file")
+        raise RuntimeError("unreadable file /Users/alice/private.fbx")
 
     monkeypatch.setattr(runtime, "importFile", importer_changes_rate_then_fails)
 
     result = _executor.run_skill_script(SCRIPT, _standard_request(_model(tmp_path, ".fbx"), "fbx"))
 
+    assert result["error"] == "import_failed"
+    assert result["_meta"] == {"dcc.error": {"type": "RuntimeError"}}
     assert result["success"] is False
     assert runtime.frameRate == 30.0
     assert (runtime.animationRange.start, runtime.animationRange.end) == (0, 100)

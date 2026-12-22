@@ -228,6 +228,7 @@ def test_standard_request_imports_and_reports_nodes(tmp_path, fmt):
 def test_an_import_that_adds_nothing_is_a_failure(tmp_path):
     result = _call(FakeCmds(adds=[]), **_standard_request(_model(tmp_path), "fbx"))
 
+    assert result["error"] == "nothing_imported"
     assert result["success"] is False
     # The context is a failed ImportToSceneResult, so callers can show error_message.
     assert result["context"]["imported_nodes"] == []
@@ -356,18 +357,43 @@ def test_obj_up_axis_counts_only_when_the_descriptor_states_it(tmp_path, up_axis
     assert (result["success"] is False) is refused, result
 
 
+@pytest.mark.parametrize("shape", ["descriptor", "asset"])
+@pytest.mark.parametrize("stage, code", [("file", "import_failed"), ("plugin", "plugin_unavailable")])
+def test_import_keeps_the_host_explanation_local(tmp_path, shape, stage, code):
+    cmds = FakeCmds(adds=[])
+    path = _model(tmp_path)
+    request = _standard_request(path, "fbx") if shape == "descriptor" else {"asset": {"path": path, "format": "fbx"}}
+    reason = "Unsupported version in /Users/alice/private.fbx"
+    if stage == "plugin":
+        cmds.pluginInfo.return_value = False
+        cmds.loadPlugin.side_effect = RuntimeError(reason)
+    else:
+        cmds.file.side_effect = RuntimeError(reason)
+
+    result = _call(cmds, **request)
+
+    assert result["error"] == code
+    assert result["_meta"] == {"dcc.error": {"type": "RuntimeError"}}
+    assert result["context"]["host_message"] == reason
+    assert reason not in result["message"]
+    if shape == "descriptor":
+        assert result["context"]["error_message"] == result["message"]
+
+
 def test_scene_time_is_restored_when_the_importer_raises(tmp_path):
     cmds = FakeCmds(adds=[], importer_changes={"time": "ntsc", "maxTime": 48.0})
     change_time = cmds._file
 
     def broken(path, **kwargs):
         change_time(path, **kwargs)
-        raise ValueError("unreadable file")
+        raise ValueError("unreadable file /Users/alice/private.fbx")
 
     cmds.file.side_effect = broken
 
     result = _call(cmds, **_standard_request(_model(tmp_path), "fbx"))
 
+    assert result["error"] == "import_failed"
+    assert result["_meta"] == {"dcc.error": {"type": "ValueError"}}
     assert result["success"] is False
     assert (cmds.time["time"], cmds.playback["maxTime"]) == ("film", 120.0)
 

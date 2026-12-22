@@ -179,6 +179,7 @@ def test_an_import_that_builds_no_mesh_part_is_a_failure(tmp_path, studio):
 
     result = _tool(SCENE)(**_request(model))
 
+    assert result["error"] == "nothing_imported"
     assert result["success"] is False
     assert result["context"]["success"] is False
     assert result["context"]["imported_nodes"] == []
@@ -243,7 +244,9 @@ def test_a_confirmed_or_early_bridge_failure_is_an_import_failure(
 def test_a_plugin_error_is_a_failure_with_an_error_message(tmp_path, monkeypatch):
     def broken(method, params):
         if method == "meshy.import_finish":
-            raise RuntimeError("Studio has no memory left for an editable mesh")
+            raise RuntimeError(
+                "Studio has no memory left for an editable mesh /Users/alice/private.fbx"
+            )
         return FakeStudio()(method, params)
 
     monkeypatch.setattr(model_import, "call_host", broken)
@@ -251,6 +254,7 @@ def test_a_plugin_error_is_a_failure_with_an_error_message(tmp_path, monkeypatch
 
     result = _tool(SCENE)(**_request(model))
 
+    assert result["_meta"] == {"dcc.error": {"type": "RuntimeError"}}
     assert (result["success"], result["error"]) == (False, "import_failed")
     assert "no memory left" in result["context"]["error_message"]
 

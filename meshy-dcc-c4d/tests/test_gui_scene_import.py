@@ -1299,6 +1299,19 @@ def test_a_path_that_cannot_be_resolved_counts_as_outside(download, monkeypatch)
     assert scene_import._inside("wood.png", download, download) is None
 
 
+def test_transport_setup_failure_reports_only_the_exception_class(download, monkeypatch):
+    def disconnected():
+        raise TransportError("bad port for /Users/alice/private.glb", "invalid_config")
+
+    monkeypatch.setattr(tools, "transport_from_env", disconnected)
+
+    result = tools.import_model(**_request(download / "chair.glb"))
+
+    assert result["error"] == "invalid_config"
+    assert result["_meta"] == {"dcc.error": {"type": "TransportError"}}
+    assert result["context"]["success"] is False
+
+
 def test_an_unexpected_error_is_reported_without_a_traceback(download, tmp_path, monkeypatch):
     def broken(*args, **kwargs):
         raise ValueError("boom at /Users/someone/private/path")
@@ -1308,6 +1321,7 @@ def test_an_unexpected_error_is_reported_without_a_traceback(download, tmp_path,
 
     result = tools.import_model(**_request(download / "chair.glb"))
 
+    assert result["_meta"] == {"dcc.error": {"type": "ValueError"}}
     assert result["success"] is False
     assert result["error"] == "import_failed"
     text = json.dumps(result)

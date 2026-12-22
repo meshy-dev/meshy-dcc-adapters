@@ -142,10 +142,19 @@ def readable_warnings(warnings: Sequence[ImportWarning]) -> List[ImportWarning]:
     return [dataclasses.replace(warning, message=readable(warning.message)) for warning in warnings]
 
 
-def failed(message: str, code: str, warnings: Optional[List[ImportWarning]] = None, **context: Any) -> Dict[str, Any]:
+def failed(
+    message: str,
+    code: str,
+    warnings: Optional[List[ImportWarning]] = None,
+    *,
+    exc: Optional[Exception] = None,
+    **context: Any,
+) -> Dict[str, Any]:
     message = readable(message)
     result = ImportToSceneResult(success=False, warnings=readable_warnings(warnings or []), error_message=message)
-    return skill_error(message, code, **context, **result.to_dict())
+    name = type(exc).__name__ if exc is not None else ""
+    meta = {"dcc.error": {"type": name}} if re.fullmatch(r"[A-Z][A-Za-z0-9_]{1,47}", name) else None
+    return skill_error(message, code, _meta=meta, **context, **result.to_dict())
 
 
 def _importable(variant: AssetFileVariant) -> bool:
@@ -643,6 +652,13 @@ def _editor() -> UnrealEditor:
 
 def import_to_scene(arguments: Dict[str, Any], editor: Optional[UnrealEditor] = None) -> Dict[str, Any]:
     """Import the file an ImportToSceneRequest names and return an ImportToSceneResult."""
+    try:
+        return _import_to_scene(arguments, editor)
+    except Exception as exc:  # noqa: BLE001 - host errors outside the known failure paths
+        return failed("The model import failed unexpectedly", "import_failed", exc=exc)
+
+
+def _import_to_scene(arguments: Dict[str, Any], editor: Optional[UnrealEditor] = None) -> Dict[str, Any]:
     if arguments.get("source_path"):
         return failed("Pass either descriptor or source_path, not both", "invalid_arguments")
     if arguments.get("descriptor") is None:
@@ -651,7 +667,7 @@ def import_to_scene(arguments: Dict[str, Any], editor: Optional[UnrealEditor] = 
         desc = AssetDescriptor.from_dict(arguments["descriptor"])
         desc.validate()
     except (AssetImportValidationError, AttributeError, KeyError, TypeError, ValueError) as exc:
-        return failed(f"Invalid AssetDescriptor: {exc}", "invalid_descriptor")
+        return failed(f"Invalid AssetDescriptor: {exc}", "invalid_descriptor", exc=exc)
     extra = {} if arguments.get("extra") is None else arguments["extra"]
     placement = {} if arguments.get("placement") is None else arguments["placement"]
     if not isinstance(extra, dict) or not isinstance(placement, dict):
@@ -663,7 +679,7 @@ def import_to_scene(arguments: Dict[str, Any], editor: Optional[UnrealEditor] = 
         rotation = _vector(placement.get("rotate"), "rotate")
         scale = _vector(placement.get("scale"), "scale")
     except SceneImportError as exc:
-        return failed(str(exc), exc.code)
+        return failed(str(exc), exc.code, exc=exc)
     place = extra.get("place", True) is not False
     variant = pick_variant(list(desc.variants))
     if variant is None:
@@ -672,7 +688,7 @@ def import_to_scene(arguments: Dict[str, Any], editor: Optional[UnrealEditor] = 
     try:
         model = model_file(variant)
     except SceneImportError as exc:
-        return failed(str(exc), exc.code)
+        return failed(str(exc), exc.code, exc=exc)
     model_format = FORMATS[model.suffix.lower()]
     warnings = unapplied(arguments, material_mode, placement)
 
@@ -694,15 +710,15 @@ def import_to_scene(arguments: Dict[str, Any], editor: Optional[UnrealEditor] = 
             missing, has_images = gltf_companions(model, plan)
         textures, refused = listed_textures(descriptor_extra.get("textures"), plan)
     except SceneImportError as exc:
-        return failed(str(exc), exc.code, warnings)
+        return failed(str(exc), exc.code, warnings, exc=exc)
     except OSError as exc:
-        return failed(f"Could not read {model.name} ({reason(exc)})", "copy_failed", warnings)
+        return failed(f"Could not read {model.name} ({reason(exc)})", "copy_failed", warnings, exc=exc)
     warnings.extend(missing_warnings(model.name, missing, refused, skipped))
 
     try:
         editor = editor or _editor()
     except SceneImportError as exc:
-        return failed(str(exc), exc.code, warnings)
+        return failed(str(exc), exc.code, warnings, exc=exc)
     name = content_name(label)
     folder = f"{root}/{unique(name, lambda candidate: editor.folder_has_assets(f'{root}/{candidate}'))}"
 
@@ -720,7 +736,7 @@ def import_to_scene(arguments: Dict[str, Any], editor: Optional[UnrealEditor] = 
             shutil.copyfile(model, work / copy_name)
         except OSError as exc:
             said = reason(exc, *copying, model, model.parent, work)
-            return failed(f"Could not copy {model.name} for the import ({said})", "copy_failed", warnings)
+            return failed(f"Could not copy {model.name} for the import ({said})", "copy_failed", warnings, exc=exc)
         return _import(
             editor,
             desc,
@@ -788,7 +804,7 @@ def _import(
     except Exception as exc:  # noqa: BLE001 - the editor raises its own error types
         editor.delete_folder(folder)
         said = reason(exc, work_model, work_model.parent, model, model.parent)
-        return failed(f"Unreal could not import {model.name}: {said}", "import_failed", warnings)
+        return failed(f"Unreal could not import {model.name}: {said}", "import_failed", warnings, exc=exc)
     meshes = _meshes(assets)
     if not meshes:
         editor.delete_folder(folder)

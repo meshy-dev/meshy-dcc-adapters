@@ -471,10 +471,13 @@ def test_an_empty_result_is_a_failure(unity, project, download):
 
 def test_a_refused_import_leaves_no_copy(unity, project, download):
     fbx, _textures = _fbx_with_textures(download)
-    unity.fail = BridgeRpcError(-32000, "Unity could not load a model from Assets/x.fbx")
+    unity.fail = BridgeRpcError(
+        -32000, "Unity could not load a model from Assets/x.fbx /Users/alice/private.fbx"
+    )
 
     result = _tool(SCENE, "import_model")(**_request(fbx))
 
+    assert result["_meta"] == {"dcc.error": {"type": "BridgeRpcError"}}
     assert result["success"] is False
     assert result["error"] == "import_failed"
     assert "could not load" in result["context"]["error_message"]

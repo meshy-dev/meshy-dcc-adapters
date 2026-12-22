@@ -81,6 +81,7 @@ def test_an_import_that_reads_no_geometry_is_a_failure(
 
     result = script.import_to_scene(**_standard_request(_glb(tmp_path), "glb"))
 
+    assert result["error"] == "nothing_imported"
     assert result["success"] is False
     assert "/obj/Stone_Golem" not in hou.registry
     # The context is a failed ImportToSceneResult, so callers can show error_message.
@@ -230,12 +231,14 @@ def test_a_cook_that_raises_fails_with_an_import_result(
     script: ModuleType, hou: FakeHou, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     def _fail(self: FakeNode, force: bool = False) -> None:
-        raise RuntimeError("Error while cooking.")
+        raise ValueError("Error while cooking. /Users/alice/private.fbx")
 
     monkeypatch.setattr(FakeNode, "cook", _fail)
 
     result = script.import_to_scene(**_standard_request(str(_source_folder(tmp_path, "obj")), "obj"))
 
+    assert result["error"] == "import_failed"
+    assert result["_meta"] == {"dcc.error": {"type": "ValueError"}}
     assert result["success"] is False
     assert "/obj/Stone_Golem" not in hou.registry
     assert result["context"]["imported_nodes"] == []

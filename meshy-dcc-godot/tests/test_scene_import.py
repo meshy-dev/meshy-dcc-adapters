@@ -226,6 +226,15 @@ def _fbx(path: Path, names=(), embedded=()) -> Path:
 # ── declaration ──────────────────────────────────────────────────────────────
 
 
+def test_unexpected_editor_exception_keeps_only_its_class(godot, download):
+    godot.fail_import = ValueError("/Users/alice/private.glb")
+
+    result = _tool(SCENE)(**_request(_glb(download)))
+
+    assert result["error"] == "import_failed"
+    assert result["_meta"] == {"dcc.error": {"type": "ValueError"}}
+
+
 def test_declaration_names_the_godot_scene_import_tool():
     declared = capability.SCENE_IMPORT_CAPABILITY
     assert declared == {
@@ -449,10 +458,13 @@ def test_an_import_still_running_at_the_deadline_keeps_the_copy(
 
 
 def test_a_refused_instance_leaves_no_copy(godot, project, download):
-    godot.fail_import = BridgeRpcError(-32000, "Imported GLB root is not a Node3D")
+    godot.fail_import = BridgeRpcError(
+        -32000, "Imported GLB root is not a Node3D /Users/alice/private.fbx"
+    )
 
     result = _tool(SCENE)(**_request(_glb(download)))
 
+    assert result["_meta"] == {"dcc.error": {"type": "BridgeRpcError"}}
     assert result["error"] == "import_failed"
     assert "not a Node3D" in result["context"]["error_message"]
     assert list((project / "assets" / "imports").iterdir()) == []

@@ -132,13 +132,17 @@ def failed(
     code: str,
     warnings: Optional[List[ImportWarning]] = None,
     extra: Optional[Dict[str, Any]] = None,
+    *,
+    exc: Optional[Exception] = None,
     **context: Any,
 ) -> Dict[str, Any]:
     message = readable(message)
     result = ImportToSceneResult(
         success=False, warnings=readable_warnings(warnings or []), error_message=message, extra=dict(extra or {})
     )
-    return skill_error(message, code, **context, **result.to_dict())
+    name = type(exc).__name__ if exc is not None else ""
+    meta = {"dcc.error": {"type": name}} if re.fullmatch(r"[A-Z][A-Za-z0-9_]{1,47}", name) else None
+    return skill_error(message, code, _meta=meta, **context, **result.to_dict())
 
 
 def _importable(variant: AssetFileVariant) -> bool:
@@ -246,6 +250,13 @@ def unapplied(arguments: Dict[str, Any], extra: Dict[str, Any]) -> List[ImportWa
 
 def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     """Create a project from the file an ImportToSceneRequest names and return an ImportToSceneResult."""
+    try:
+        return _import_to_scene(arguments)
+    except Exception as exc:  # noqa: BLE001 - host errors outside the known failure paths
+        return failed("The model import failed unexpectedly", "import_failed", exc=exc)
+
+
+def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     start = time.monotonic()
     deadline = start + CALL_SECONDS
     if arguments.get("mesh_path"):
@@ -256,7 +267,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         desc = AssetDescriptor.from_dict(arguments["descriptor"])
         desc.validate()
     except (AssetImportValidationError, AttributeError, KeyError, TypeError, ValueError) as exc:
-        return failed(f"Invalid AssetDescriptor: {exc}", "invalid_descriptor")
+        return failed(f"Invalid AssetDescriptor: {exc}", "invalid_descriptor", exc=exc)
     extra = {} if arguments.get("extra") is None else arguments["extra"]
     if not isinstance(extra, dict):
         return failed("extra must be an object", "invalid_arguments")
@@ -267,7 +278,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     try:
         settings = _settings(arguments, extra)
     except SceneImportError as exc:
-        return failed(str(exc), exc.code)
+        return failed(str(exc), exc.code, exc=exc)
     variant = pick_variant(list(desc.variants))
     if variant is None:
         formats = sorted({variant.format for variant in desc.variants})
@@ -276,7 +287,7 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         model = model_file(variant)
         document = check_model(model)
     except (SceneImportError, ModelFileError) as exc:
-        return failed(str(exc), exc.code)
+        return failed(str(exc), exc.code, exc=exc)
     model_format = FORMATS[model.suffix.lower()]
     warnings = unapplied(arguments, extra)
     descriptor_extra = desc.extra if isinstance(desc.extra, dict) else {}
@@ -325,7 +336,9 @@ def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         project.create(str(model), **create_kwargs)
     except Exception as exc:  # noqa: BLE001 - Painter raises its own ProjectError, not a RuntimeError
         said = reason(exc, model, model.parent, output, output.parent)
-        return failed(f"Painter could not create a project from {model.name}: {said}", "import_failed", warnings)
+        return failed(
+            f"Painter could not create a project from {model.name}: {said}", "import_failed", warnings, exc=exc
+        )
     if not project.is_open():
         return failed(
             f"Painter did not open a project for {model.name}; nothing was imported", "import_failed", warnings
@@ -462,7 +475,7 @@ def _open_project(project: Any, policy: str, label: str, warnings: List[ImportWa
             project.close()
         except Exception as exc:  # noqa: BLE001 - Painter raises its own ProjectError, not a RuntimeError
             said = reason(exc, *([Path(str(path)), Path(str(path)).parent] if path else []))
-            return failed(f"Painter could not close the open project: {said}", "import_failed", warnings)
+            return failed(f"Painter could not close the open project: {said}", "import_failed", warnings, exc=exc)
         if not project.is_open():
             return None
         return failed("Painter still has the project open after closing it", "import_failed", warnings)

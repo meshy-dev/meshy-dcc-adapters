@@ -210,6 +210,7 @@ def test_an_import_that_builds_nothing_is_a_failure_and_leaves_nothing(fake_td, 
 
     result = _tool(SCRIPTING)(**_request(model))
 
+    assert result["error"] == "nothing_imported"
     assert result["success"] is False
     assert result["context"]["success"] is False
     assert result["context"]["imported_nodes"] == []
@@ -236,12 +237,17 @@ def test_an_empty_import_cleans_up_even_when_the_component_cannot_be_destroyed(
     assert list((project / "imports").iterdir()) == []
 
 
-def test_importer_failure_reports_an_error_message_and_cleans_up(fake_td, project, download):
-    fake_td.fail_import = True
+def test_importer_failure_reports_an_error_message_and_cleans_up(fake_td, project, download, monkeypatch):
+    def broken(self, comp):
+        raise RuntimeError("importer crashed at /Users/alice/private.glb")
+
+    monkeypatch.setattr(_Td, "_import", broken)
     model = _glb_model(download)
 
     result = _tool(SCRIPTING)(**_request(model))
 
+    assert result["error"] == "import_failed"
+    assert result["_meta"] == {"dcc.error": {"type": "RuntimeError"}}
     assert (result["success"], result["context"]["success"]) == (False, False)
     assert "importer crashed" in result["context"]["error_message"]
     assert fake_td.op("/project1/Stone_Golem") is None
