@@ -559,6 +559,7 @@ def _import_asset(  # noqa: PLR0913
                     "Plugin unavailable",
                     "plugin_unavailable",
                     _meta=_error_meta(exc),
+                    host_message=str(exc),
                     format=fmt,
                     plugin=plugin,
                 )
@@ -634,7 +635,12 @@ def _import_asset(  # noqa: PLR0913
         except Exception as exc:  # noqa: BLE001
             _restore_scene_time_settings(cmds, time_before)
             return skill_error(
-                "cmds.file import raised", "import_failed", _meta=_error_meta(exc), path=normalized, format=fmt
+                "cmds.file import raised",
+                "import_failed",
+                _meta=_error_meta(exc),
+                host_message=str(exc),
+                path=normalized,
+                format=fmt,
             )
         time_warning = _restore_scene_time_settings(cmds, time_before)
         if time_warning:

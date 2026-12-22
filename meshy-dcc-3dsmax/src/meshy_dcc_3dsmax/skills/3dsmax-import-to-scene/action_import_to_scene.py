@@ -141,7 +141,8 @@ def _import_to_scene(
             ),
             message=str(dispatch_result.get("message") or "Asset import failed"),
             error="import_failed",
-            exception_type=dispatch_data.get("exception_type"),
+            # The native importer reports in data, while the action wrapper reports at the top level.
+            exception_type=dispatch_data.get("exception_type") or dispatch_result.get("exception_type"),
         )
 
     dispatch_warnings = _warnings_from_result(dispatch_data)
