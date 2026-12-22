@@ -4,6 +4,7 @@
 
 - Install the Studio plugin and a user-wide launch plan without a project.
 - Connect to an open place before starting Studio. Keep existing project bindings.
+- A failed model import now returns a stable error code, with the exception name when Studio raised one.
 
 ## 0.1.6 (2026-12-17)
 
