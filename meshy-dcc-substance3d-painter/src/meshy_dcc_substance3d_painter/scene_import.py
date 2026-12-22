@@ -50,6 +50,7 @@ file exists.
 from __future__ import annotations
 
 import atexit
+import collections
 import dataclasses
 import functools
 import os
@@ -60,7 +61,7 @@ import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
 
 from meshy_dcc_core.asset_import import (
     AssetDescriptor,
@@ -117,10 +118,13 @@ CLOSE_SECONDS = 3
 # Painter writes its log in the language of its interface; the level and the module are the same in all.
 # The paint editor reports a scene it cannot open. English releases also wrote the second line.
 _LOAD_FAILED = re.compile(rb"\[ *ERR(?:OR)?\] <Paint editor>|(?!.*qt:///).*Failed to load 3D scene")
-# Painter repeats an Assimp failure in Scene 3D, then logs a localized scene error.
-# Missing materials and tangent errors also appear on successful loads, even very slow ones.
-_SCENE_ERROR = re.compile(rb"\[ *ERR(?:OR)?\] <Scene 3D> (.+)")
-_FATAL_MESH_ERRORS = (b"OBJ: vertex index out of range", b"No meshes remaining")
+# What the Scene 3D module writes when it gives up on a model, as Painter's translations name it. The
+# rest of its errors repeat what the importer (Assimp) just wrote, also for a model that then loads.
+_SCENE_FAILURE = ("Alg::ResourceScene", "Failed to load 3D scene.\n%1")
+_SCENE_ERROR = re.compile(rb"\[ *ERR(?:OR)?\] <Scene 3D> (.*)")
+_IMPORTER_ERROR = re.compile(rb'\[ *ERR(?:OR)?\] <Qt> "\[DBG [A-Z]+\]\[Assimp\]" "Error, T\d+: (.*)"')
+_LOG_PREFIX = re.compile(rb"\[[ A-Z]+\] <")
+_NOT_WORDS = re.compile(rb"[^0-9A-Za-z\x80-\xff]+")
 _READING = re.compile(rb"\[[^\]]*\] <Qt> \"\[DBG [A-Z]+\]\[(?:Assimp|Scene 3D)\]")
 # What the reason is, where Painter says it in English.
 _NO_UVS = re.compile(rb"\[ *ERR(?:OR)?\].*(?:need UV data|has no UV coordinates)")
@@ -705,6 +709,15 @@ def _log_file() -> Path:
     return base / "Adobe" / "Adobe Substance 3D Painter" / "log.txt"
 
 
+def _scene_failure() -> bytes:
+    """The first line of _SCENE_FAILURE in the language Painter runs in, asked of the translation it loaded."""
+    try:
+        said = str(_qt().QCoreApplication.translate(*_SCENE_FAILURE) or "")
+    except Exception:  # noqa: BLE001 - no Qt, or one without translations
+        said = ""
+    return (said.strip() or _SCENE_FAILURE[1]).split("\n")[0].strip().encode("utf-8", "replace")
+
+
 class _PainterLog:
     """What Painter writes to its log from now on about a mesh it could not load.
 
@@ -716,7 +729,9 @@ class _PainterLog:
         self.no_uvs = False
         # When Painter wrote the error, or read a mesh after it.
         self._failed_at: Optional[float] = None
-        self._scene_diagnostic = False
+        self._scene_failure = _scene_failure()
+        self._importer_errors: Deque[bytes] = collections.deque(maxlen=64)
+        self._scene_error = False
         self._tail = b""
         self._path = _log_file()
         try:
@@ -725,11 +740,28 @@ class _PainterLog:
             self._at = None
 
     def _scene_failed(self, line: bytes) -> bool:
-        """Confirm a fatal importer diagnostic with the next localized Scene 3D error."""
-        previous = self._scene_diagnostic
-        scene = _SCENE_ERROR.fullmatch(line.rstrip(b"\r"))
-        self._scene_diagnostic = scene is not None and scene[1] in _FATAL_MESH_ERRORS
-        return previous and scene is not None and not self._scene_diagnostic and b"qt:///" not in line
+        """Whether *line* tells that Painter gave up on the model.
+
+        Either it is the text of _SCENE_FAILURE, or, should Painter word it in
+        another way, the second line of an error of the Scene 3D module that
+        the importer did not write before: no other error there has two lines.
+        """
+        pending, self._scene_error = self._scene_error, False
+        if b"qt:///" in line:  # one of Painter's own models
+            return False
+        if pending and not _LOG_PREFIX.match(line):
+            return True
+        importer = _IMPORTER_ERROR.fullmatch(line)
+        if importer is not None:
+            self._importer_errors.append(_NOT_WORDS.sub(b"", importer[1]))
+            return False
+        scene = _SCENE_ERROR.fullmatch(line)
+        if scene is None:
+            return False
+        # Qt escapes the importer's text, and puts all its lines in one.
+        words = _NOT_WORDS.sub(b"", scene[1])
+        self._scene_error = not any(said.startswith(words) for said in self._importer_errors)
+        return scene[1].strip() == self._scene_failure
 
     def load_failed(self) -> bool:
         """Whether Painter wrote that the load failed and has read no mesh for LOAD_FAILED_SECONDS since."""
@@ -744,7 +776,7 @@ class _PainterLog:
                     added = stream.read(_MAX_LOG_BYTES)
                 self._at += len(added)
                 *lines, self._tail = (self._tail + added).split(b"\n")
-                for line in lines:
+                for line in (line.rstrip(b"\r") for line in lines):
                     self.no_uvs = self.no_uvs or _NO_UVS.match(line) is not None
                     if self._scene_failed(line) or _LOAD_FAILED.match(line):
                         self._failed_at = now

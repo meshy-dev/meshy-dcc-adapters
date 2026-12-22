@@ -114,9 +114,9 @@ While Painter shows a dialog (such as one at startup), the import creates
 nothing and asks for the dialog to be closed first. Painter's Home screen does
 not count: the project opens behind it. The import waits for
 Painter to load the new mesh for up to about 90 seconds. Painter's Python API
-does not report a mesh that could not be loaded; when Painter's own log has an
-error of its paint editor, in any language, the import fails within seconds
-and closes the project it created. When the mesh is still loading at the
+does not report a mesh that could not be loaded; when Painter's own log says
+so, in any language of its interface, the import fails within seconds and
+closes the project it created. When the mesh is still loading at the
 limit, the import fails and the new project stays open: close it in Painter
 before importing again. When the new project is closed before the import has
 finished, the import fails, and a project opened since is not read, changed or

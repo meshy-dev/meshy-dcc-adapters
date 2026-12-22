@@ -2538,20 +2538,49 @@ def test_a_face_split_between_the_pieces_read_is_found(monkeypatch, profile, dow
 # ── a mesh Painter reports it could not load ──────────────────────────────────
 
 
-# Painter 12.2.1 emits the missing-material pair even on a successful OBJ.
+# What Painter 12.2.1 for Windows wrote for each of these models in Chinese, but for the folder names.
+_LOGS = Path(__file__).parent / "painter_logs"
+_NOT_LOADED = (
+    "out.obj",
+    "flat-spec.obj",
+    "glb_coincident_zero.glb",
+    "glb_bad_index.glb",
+    "fbx_ascii_bad_index.fbx",
+    "fbx_ascii_degenerate.fbx",
+)
+# Painter's own translations of "Failed to load 3D scene.\n%1".
+_TRANSLATIONS = {
+    "zh": "无法加载 3D 场景。\n%1",
+    "ja": "3D シーンの読み込みに失敗しました。\n%1",
+    "ko": "3D 장면을 로드하지 못했습니다.\n%1",
+    "de": "3D-Szene konnte nicht geladen werden.\n%1",
+    "fr": "Échec du chargement de la scène 3D.\n%1",
+    "es": "Error al cargar la escena 3D.\n%1",
+    "it": "Impossibile caricare la scena 3D.\n%1",
+    "pt": "Falha ao carregar cena 3D.\n%1",
+}
+# Painter logs this pair for an OBJ it goes on to load, too.
 _MISSING_MATERIAL = (
     b'[ ERR] <Qt> "[DBG ERROR][Assimp]" "Error, T59788: OBJ: failed to locate material Same, creating a new one"\r\n'
     b"[ ERR] <Scene 3D> OBJ: failed to locate material Same, creating a new one\r\n"
 )
-_BAD_INDEX = (
-    b'[ ERR] <Qt> "[DBG ERROR][Assimp]" "Error, T59788: OBJ: vertex index out of range"\r\n'
-    b"[ ERR] <Scene 3D> OBJ: vertex index out of range\r\n"
-)
-_NO_MESHES = (
-    b'[ ERR] <Qt> "[DBG ERROR][Assimp]" "Error, T59788: No meshes remaining"\r\n'
-    b"[ ERR] <Scene 3D> No meshes remaining\r\n"
-)
-_SCENE_FAILED = "[ ERR] <Scene 3D> 无法加载 3D 场景。\r\n".encode()
+_SCENE_FAILED = "[ ERR] <Scene 3D> 无法加载 3D 场景。\r\n场景中没有模型\r\n".encode()
+
+
+def _logged(name: str) -> bytes:
+    """What Painter logged for the model *name*, with the line ends it writes."""
+    return b"".join(line + b"\r\n" for line in (_LOGS / f"{name}.txt").read_bytes().splitlines())
+
+
+def _speaks(monkeypatch, language):
+    """Painter's Qt in *language*: without a translation Qt gives the text back; None is no Qt at all."""
+
+    def translate(context, text):
+        known = {("Alg::ResourceScene", "Failed to load 3D scene.\n%1"): _TRANSLATIONS.get(language)}
+        return known.get((context, text)) or text
+
+    qt = SimpleNamespace(QCoreApplication=SimpleNamespace(translate=translate))
+    monkeypatch.setattr(scene_import, "_qt", lambda: qt if language else None)
 
 
 @pytest.fixture
@@ -2567,49 +2596,109 @@ def load_clock(monkeypatch):
     return clock
 
 
-@pytest.mark.parametrize(
-    ("vertices", "face", "diagnostic"),
-    [
-        ("v 1 0 0\nv 0 1 0", "1/1 2/1 999/1", _BAD_INDEX),
-        ("v 1 0 0\nv 0 1 0", "1/1 1/1 1/1", _NO_MESHES),
-        ("v 0 0 0\nv 0 0 0", "1/1 2/1 3/1", _NO_MESHES),
-    ],
-    ids=["out-of-range", "degenerate", "coincident"],
-)
-@pytest.mark.parametrize(
-    "summary",
-    [
-        _SCENE_FAILED,
-        b"[ ERR] <Scene 3D> Failed to load 3D scene\r\n",
-        # Synthetic translations. Detection must not need a dictionary or a particular encoding.
-        "[ ERR] <Scene 3D> シーンを読み込めませんでした。\r\n".encode("shift_jis"),
-        "[ ERR] <Scene 3D> Szene konnte nicht geladen werden.\r\n".encode(),
-    ],
-    ids=["zh", "en", "ja", "de"],
-)
-def test_scene_load_failure_closes_only_the_failed_import(
-    monkeypatch, profile, downloads, session_log, load_clock, vertices, face, diagnostic, summary
+# With the text Painter's own translation gives, and by the shape of the log alone.
+@pytest.mark.parametrize("language", ["zh", None])
+@pytest.mark.parametrize("name", _NOT_LOADED)
+def test_a_model_painter_could_not_load_fails_within_seconds(
+    monkeypatch, profile, downloads, session_log, load_clock, name, language
 ):
-    painter = _stuck(monkeypatch, session_log, _MISSING_MATERIAL, diagnostic, summary)
-    model = downloads / "private-name.obj"
-    model.write_text(f"v 0 0 0\n{vertices}\nvt 0 0\nusemtl Same\nf {face}\n", encoding="ascii")
+    _speaks(monkeypatch, language)
+    painter = _stuck(monkeypatch, session_log, _logged(name))
 
-    result = _load_script().main(**_request(model))
+    result = _load_script().main(**_request(_glb(downloads / "private-name.glb")))
 
     assert load_clock.seconds < 10
     assert result["error"] == "import_failed"
-    assert painter.closed == 1 and not painter.open
     assert "was closed" in result["message"]
-    assert model.name not in json.dumps(result) and "downloads" not in json.dumps(result)
+    assert painter.closed == 1 and not painter.open
+    assert "private-name" not in json.dumps(result) and "downloads" not in json.dumps(result)
+    # The next import finds no project in its way.
+    painter.load_polls, painter.load_error = 2, _logged("valid-uv.glb")
+    assert _load_script().main(**_request(_glb(downloads / "golem.glb")))["success"] is True
 
 
-@pytest.mark.parametrize("seconds", [5, 60])
-def test_nonfatal_scene_errors_leave_the_whole_loading_budget(
-    monkeypatch, profile, downloads, session_log, load_clock, seconds
+@pytest.mark.parametrize("language", [*_TRANSLATIONS, "en"])
+def test_painters_own_translation_names_the_failure(monkeypatch, profile, downloads, session_log, load_clock, language):
+    _speaks(monkeypatch, language)
+    said = _TRANSLATIONS.get(language, "Failed to load 3D scene.\n%1").split("\n")[0]
+    painter = _stuck(monkeypatch, session_log, f"[ ERR] <Scene 3D> {said}\r\n[INFO] <Qt> next\r\n".encode())
+
+    result = _load_script().main(**_request(_glb(downloads / "golem.glb")))
+
+    assert load_clock.seconds < 10
+    assert result["error"] == "import_failed" and painter.closed == 1
+
+
+@pytest.mark.parametrize("answer", [RuntimeError("no translator"), None, "", "\n%1", "\ud800"])
+def test_a_translation_that_cannot_be_had_leaves_the_shape_of_the_log(
+    monkeypatch, profile, downloads, session_log, load_clock, answer
 ):
+    translate = MagicMock(side_effect=[answer] * 2)
+    qt = SimpleNamespace(QCoreApplication=SimpleNamespace(translate=translate))
+    monkeypatch.setattr(scene_import, "_qt", lambda: qt)
+    painter = _stuck(monkeypatch, session_log, _logged("glb_bad_index.glb"))
+
+    result = _load_script().main(**_request(_glb(downloads / "golem.glb")))
+
+    assert load_clock.seconds < 10
+    assert result["error"] == "import_failed" and painter.closed == 1
+    # Nor does it stand in the way of a model that loads.
+    painter.load_polls, painter.load_error = 2, _logged("valid-uv.glb")
+    assert _load_script().main(**_request(_glb(downloads / "golem.glb")))["success"] is True
+    assert translate.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "3D シーンの読み込みに失敗しました。\r\nシーンにメッシュがありません\r\n".encode("shift_jis"),
+        "Nie można wczytać sceny 3D.\r\n\r\n".encode(),
+    ],
+    ids=["another encoding", "a language Painter does not have"],
+)
+def test_a_failure_in_words_nobody_knows_is_told_by_its_shape(
+    monkeypatch, profile, downloads, session_log, load_clock, summary
+):
+    _speaks(monkeypatch, "en")
+    painter = _stuck(monkeypatch, session_log, _MISSING_MATERIAL, b"[ ERR] <Scene 3D> " + summary)
+
+    result = _load_script().main(**_request(_glb(downloads / "golem.glb")))
+
+    assert load_clock.seconds < 10
+    assert result["error"] == "import_failed" and painter.closed == 1
+
+
+@pytest.mark.parametrize("language", ["zh", None])
+@pytest.mark.parametrize("seconds", [5, 60])
+@pytest.mark.parametrize(
+    "lines",
+    [
+        (_logged("valid-uv.glb"),),
+        (_MISSING_MATERIAL, *_CHINESE[:2]),
+        # The importer's thread and Painter's write between each other.
+        _MISSING_MATERIAL.splitlines(True)[:1]
+        + [b'[ ERR] <Qt> "[DBG ERROR][Assimp]" "Error, T7: No meshes remaining"\r\n']
+        + _MISSING_MATERIAL.splitlines(True)[1:]
+        + [b"[INFO] <Qt> next\r\n"],
+        # Qt escapes the text it quotes; Scene 3D writes it as it is, here over two lines.
+        (
+            b'[ ERR] <Qt> "[DBG ERROR][Assimp]" "Error, T7: FBX-DOM: \\"skin\\" skipped\\nnot \\\\ supported"\r\n',
+            b'[ ERR] <Scene 3D> FBX-DOM: "skin" skipped\r\nnot \\ supported\r\n',
+        ),
+        # An error of one line that Painter may give for something else.
+        ("[ ERR] <Scene 3D> 场景中没有材质\r\n[INFO] <Qt> next\r\n".encode(),),
+        (b"[ ERR] <Scene 3D> Failed to open qt:///quad.fbx\r\nNo such file\r\n",),
+    ],
+    ids=["loaded", "missing material and tangents", "interleaved", "quoted", "one line", "built in"],
+)
+def test_other_scene_errors_leave_the_whole_loading_budget(
+    monkeypatch, profile, downloads, session_log, load_clock, seconds, lines, language
+):
+    _speaks(monkeypatch, language)
+    # Written before this import began.
     with session_log.open("ab") as stream:
-        stream.write(_BAD_INDEX + _SCENE_FAILED)
-    painter = _stuck(monkeypatch, session_log, _MISSING_MATERIAL, *_CHINESE[:2])
+        stream.write(_logged("flat-spec.obj"))
+    painter = _stuck(monkeypatch, session_log, *lines)
     painter.load_polls = seconds
 
     result = _load_script().main(**_request(_glb(downloads / "large.glb")))
@@ -2619,15 +2708,17 @@ def test_nonfatal_scene_errors_leave_the_whole_loading_budget(
     assert painter.closed == 0
 
 
-def test_a_scene_diagnostic_needs_a_new_complete_summary(session_log, load_clock):
+def test_a_scene_error_counts_once_all_of_it_is_written(monkeypatch, session_log, load_clock):
+    _speaks(monkeypatch, None)
     with session_log.open("ab") as stream:
-        stream.write(_NO_MESHES)
+        stream.write(_SCENE_FAILED[:20])
     log = scene_import._PainterLog()
-    with session_log.open("ab") as stream:
-        stream.write(_SCENE_FAILED + _BAD_INDEX + _SCENE_FAILED[:-1])
-    assert not log.load_failed()
-    load_clock.seconds += 60
-    assert not log.load_failed()
+    for piece in (_SCENE_FAILED[20:], _SCENE_FAILED[:-1]):
+        with session_log.open("ab") as stream:
+            stream.write(piece)
+        assert not log.load_failed()
+        load_clock.seconds += 60
+        assert not log.load_failed()
     with session_log.open("ab") as stream:
         stream.write(b"\n")
     assert not log.load_failed()
@@ -2744,7 +2835,7 @@ def test_a_failed_load_whose_project_does_not_close_says_how_to_clear_it(monkeyp
     assert painter.open is True
 
 
-@pytest.mark.parametrize("failure", [_LOAD_FAILED, _BAD_INDEX + _SCENE_FAILED], ids=["english", "localized"])
+@pytest.mark.parametrize("failure", [_LOAD_FAILED, _SCENE_FAILED], ids=["english", "localized"])
 def test_a_project_the_user_opened_meanwhile_is_never_closed(monkeypatch, profile, downloads, painter_log, failure):
     painter = _stuck(monkeypatch, painter_log, failure)
     edition = painter.project.is_in_edition_state
@@ -2976,7 +3067,7 @@ def test_a_missing_mesh_at_readiness_prevents_readback(monkeypatch, profile, dow
 
 @pytest.mark.parametrize(
     ("failure", "reason"),
-    [(b"".join(_CHINESE), "no UV coordinates"), (_NO_MESHES + _SCENE_FAILED, "loading the mesh failed")],
+    [(b"".join(_CHINESE), "no UV coordinates"), (_SCENE_FAILED, "loading the mesh failed")],
     ids=["uv", "scene"],
 )
 def test_a_failed_load_with_unknown_mesh_is_not_closed(monkeypatch, profile, downloads, painter_log, failure, reason):
