@@ -30,6 +30,10 @@ _POLL_S = 0.2
 # reported. The sidecar is gone about 1.5 s after the close starts.
 _SETTLE_S = 0.8
 
+_RESPONSE_MS = 1000
+
+_WM_NULL = 0x0000
+_SMTO_ABORTIFHUNG = 0x0002
 _WM_CLOSE = 0x0010
 _WM_COMMAND = 0x0111
 _GW_OWNER = 4
@@ -58,6 +62,15 @@ class _Win32:
         user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
         user32.GetDlgCtrlID.argtypes = [wintypes.HWND]
         user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.SendMessageTimeoutW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.POINTER(ctypes.c_size_t),
+        ]
 
     def open_process(self, pid: int) -> int:
         import _winapi
@@ -109,6 +122,15 @@ class _Win32:
         if not self._user32.PostMessageW(hwnd, message, wparam, 0):
             raise OSError(f"Could not post a message to window {hwnd}")
 
+    def responsive(self, hwnd: int, timeout_ms: int) -> bool:
+        """Whether the window's thread answers a message within ``timeout_ms``."""
+        reply = self._ctypes.c_size_t()
+        return bool(
+            self._user32.SendMessageTimeoutW(
+                hwnd, _WM_NULL, 0, 0, _SMTO_ABORTIFHUNG, timeout_ms, self._ctypes.byref(reply)
+            )
+        )
+
     def _class_name(self, hwnd: int) -> str:
         buffer = self._ctypes.create_unicode_buffer(256)
         self._user32.GetClassNameW(hwnd, buffer, len(buffer))
@@ -125,8 +147,9 @@ def _close_windows(
 
     Returns True once the process exited or its shutdown is under way (the save
     prompt answered, or no window of its own objecting for ``settle_s``), and
-    False when ZBrush cannot be closed: it has no window to ask, or a dialog
-    this stop does not own is open, before or after the close request. Only the standard Yes/No/Cancel box that
+    False when ZBrush cannot be closed: it has no window to ask, its window
+    does not answer, or a dialog this stop does not own is open, before or after
+    the close request. Only the standard Yes/No/Cancel box that
     ZBrush's main window owns is answered, by control ID, so the answer does
     not depend on the UI language.
     """
@@ -144,6 +167,10 @@ def _close_windows(
         main = next((hwnd for hwnd, owner, _cls in shown if not owner), None)
         if main is None:
             return api.exited(handle, 0)
+        # A window whose thread does not answer (a long script call, a hang)
+        # would only queue the close, so nothing is posted to it.
+        if not api.responsive(main, _RESPONSE_MS):
+            return False
         api.post(main, _WM_CLOSE)
         answered = 0
         settled_at = clock() + settle

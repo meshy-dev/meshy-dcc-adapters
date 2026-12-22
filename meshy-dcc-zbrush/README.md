@@ -82,7 +82,7 @@ cannot report unsaved changes, so `meshy-dcc stop-instance` is refused unless
 the user agreed to `--discard-unsaved`; save with `zbrush-file` first. An agreed
 stop closes ZBrush like a user would and never force-quits it: on Windows it
 answers the "save changes?" question with "No", and when another window is open
-or ZBrush cannot close it reports `close_blocked` and leaves ZBrush open.
+or ZBrush does not answer it reports `close_blocked` and leaves ZBrush open.
 
 ## Environment variables
 

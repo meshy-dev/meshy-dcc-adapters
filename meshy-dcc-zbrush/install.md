@@ -94,8 +94,9 @@ agreed stop closes the ZBrush that `start-instance` launched the way a user
 would, and discards what is not saved without writing any file. On Windows it
 answers ZBrush's "save changes?" question with "No" by control ID, so the UI
 language does not matter. On macOS it asks ZBrush to quit and waits ten
-seconds; a save sheet there has to be answered in ZBrush. ZBrush is never force-quit: when a window other than
-that question is open, or ZBrush cannot close, the stop fails with
+seconds; a save sheet there has to be answered in ZBrush. ZBrush is never
+force-quit: when a window other than that question is open, or ZBrush does not
+answer, the stop fails with
 `close_blocked` and ZBrush stays open. Deal with what it shows in ZBrush, then
 stop again. A force-quit leaves ZBrush's abnormal-exit notice, which blocks the
 next launch.

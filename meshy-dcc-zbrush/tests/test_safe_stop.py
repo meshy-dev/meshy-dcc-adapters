@@ -26,6 +26,7 @@ class FakeWin32:
         self.buttons = {}
         self.now = 0.0
         self.closed_handles = []
+        self.responds = True
 
     def open_process(self, pid):
         assert pid == _HOST
@@ -51,6 +52,10 @@ class FakeWin32:
 
     def post(self, hwnd, message, wparam=0):
         self.posted.append((hwnd, message, wparam))
+
+    def responsive(self, hwnd, timeout_ms):
+        assert hwnd == _MAIN
+        return self.responds
 
     def clock(self):
         return self.now
@@ -155,6 +160,18 @@ def test_a_dialog_that_is_already_open_is_left_to_the_user_before_any_close(owne
 
     # Closing the main window under an open dialog would tear ZBrush's windows
     # down around it, so nothing is posted.
+    assert api.posted == []
+    assert api.closed_handles == [0x777]
+
+
+def test_a_window_that_does_not_answer_is_not_sent_a_close():
+    api = FakeWin32()
+    api.responds = False
+
+    assert _run(api) is False
+
+    # A close queued behind a stalled call would be answered long after the
+    # report, with nobody left to deal with the save prompt.
     assert api.posted == []
     assert api.closed_handles == [0x777]
 
