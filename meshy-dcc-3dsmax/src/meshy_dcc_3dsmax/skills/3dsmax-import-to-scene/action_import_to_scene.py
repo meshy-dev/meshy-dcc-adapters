@@ -35,13 +35,25 @@ from meshy_dcc_core.asset_import import (
 from meshy_dcc_3dsmax._display_utils import assign_nodes_to_layer
 from meshy_dcc_3dsmax._fbx_time import _set_scene_timeline, scene_time_settings
 from meshy_dcc_3dsmax._scene_utils import iter_scene_nodes
-from meshy_dcc_3dsmax.api import get_runtime, with_max
+from meshy_dcc_3dsmax.api import get_runtime
 
 _FORMAT_PRIORITY = ("fbx", "obj", "3ds")
 
 
-@with_max
-def main(
+def main(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+    # Ignore private request metadata, as the other Max actions do.
+    try:
+        return _import_to_scene(*args, **{key: value for key, value in kwargs.items() if not key.startswith("_")})
+    except Exception as exc:  # noqa: BLE001 - pymxs raises host-specific errors
+        return _envelope(
+            ImportToSceneResult(success=False, error_message=str(exc)),
+            message="Asset import failed",
+            error="import_failed",
+            exception_type=_exception_name(exc),
+        )
+
+
+def _import_to_scene(
     descriptor: Mapping[str, Any],
     material_mode: str = MaterialMode.AS_AUTHORED,
     placement: Optional[Mapping[str, Any]] = None,
@@ -71,13 +83,21 @@ def main(
             raise ValueError(
                 "Unsupported extra.timeline_mode '{}'; use one of: {}".format(timeline_mode, ", ".join(_TIMELINE_MODES))
             )
-    except (AssetImportValidationError, KeyError, TypeError, ValueError) as exc:
+    except (AssetImportValidationError, AttributeError, KeyError, TypeError, ValueError) as exc:
         return _envelope(
             ImportToSceneResult(success=False, error_message=str(exc)),
             message="Import request validation failed",
+            error="invalid_descriptor",
+            exception_type=_exception_name(exc),
         )
 
     runtime = get_runtime()
+    if runtime is None:
+        return _envelope(
+            ImportToSceneResult(success=False, error_message="3ds Max is not available"),
+            message="3ds Max is not available",
+            error="host_unavailable",
+        )
     before = _scene_keys(iter_scene_nodes(runtime))
     warnings: List[ImportWarning] = []
 
@@ -96,6 +116,7 @@ def main(
         return _envelope(
             ImportToSceneResult(success=False, error_message="No supported asset variant was found"),
             message="Import request validation failed",
+            error="unsupported_format",
         )
 
     timeline_before = scene_time_settings(runtime)
@@ -108,6 +129,8 @@ def main(
         if _timeline_mode(request_obj) == "off":
             restored = _restore_timeline(runtime, timeline_before)
     warnings.extend(restored)
+    data = dispatch_result.get("data")
+    dispatch_data = data if isinstance(data, Mapping) else {}
     if not dispatch_result.get("success"):
         return _envelope(
             ImportToSceneResult(
@@ -117,10 +140,11 @@ def main(
                 extra={"import_response": dict(dispatch_result)},
             ),
             message=str(dispatch_result.get("message") or "Asset import failed"),
+            error="import_failed",
+            # The native importer reports in data, while the action wrapper reports at the top level.
+            exception_type=dispatch_data.get("exception_type") or dispatch_result.get("exception_type"),
         )
 
-    data = dispatch_result.get("data") if isinstance(dispatch_result, Mapping) else {}
-    dispatch_data = data if isinstance(data, Mapping) else {}
     dispatch_warnings = _warnings_from_result(dispatch_data)
     if restored:
         # The timeline was put back, so the importer's note that it was left changed no longer holds.
@@ -141,6 +165,7 @@ def main(
         return _envelope(
             ImportToSceneResult(success=False, warnings=warnings, error_message=message),
             message=message,
+            error="nothing_imported",
         )
 
     asset_id = request_obj.descriptor.asset_id
@@ -821,14 +846,29 @@ def _warnings_from_result(result: Mapping[str, Any]) -> List[ImportWarning]:
     return warnings
 
 
-def _envelope(result: ImportToSceneResult, *, message: str) -> Dict[str, Any]:
+def _exception_name(exc: BaseException) -> str:
+    """The class name of *exc*; a lower-case one gets its module: struct.error is StructError."""
+    kind = type(exc)
+    if kind.__module__ in ("struct", "zlib", "socket") and kind.__name__.islower():
+        return kind.__module__.capitalize() + kind.__name__.capitalize()
+    return kind.__name__
+
+
+def _envelope(
+    result: ImportToSceneResult, *, message: str, error: str = "import_failed", exception_type: Optional[str] = None
+) -> Dict[str, Any]:
     status = "success" if result.success else "error"
-    return {
+    envelope: Dict[str, Any] = {
         "success": result.success,
         "status": status,
         "message": message if result.success else (result.error_message or message),
         "data": result.to_dict(),
     }
+    if not result.success:
+        envelope["error"] = error
+        if isinstance(exception_type, str) and re.fullmatch(r"[A-Z][A-Za-z0-9_]{1,47}", exception_type):
+            envelope["_meta"] = {"dcc.error": {"type": exception_type}}
+    return envelope
 
 
 @lru_cache(maxsize=None)

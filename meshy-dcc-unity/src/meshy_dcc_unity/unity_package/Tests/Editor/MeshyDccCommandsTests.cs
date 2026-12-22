@@ -233,6 +233,27 @@ namespace MeshyDcc.Unity.Tests
                 Throws.TypeOf<InvalidOperationException>());
         }
 
+#if UNITY_2022_2_OR_NEWER
+        [Test]
+        public void ModelUnityCouldNotReadIsToldApartFromOneWithoutGeometry()
+        {
+            var folder = Path.Combine(Application.dataPath, "MeshyDccJobTests");
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "Damaged.fbx"), "Kaydara FBX Binary  \0\u001a\0");
+            File.WriteAllText(Path.Combine(folder, "Empty.obj"), "# nothing here\n");
+            LogAssert.ignoreFailingMessages = true;
+
+            var damaged = Assert.Throws<InvalidOperationException>(() => MeshyDccHandoff.Model(
+                new JObject { ["path"] = "Assets/MeshyDccJobTests/Damaged.fbx" }, true));
+            var empty = Assert.Throws<InvalidOperationException>(() => MeshyDccHandoff.Model(
+                new JObject { ["path"] = "Assets/MeshyDccJobTests/Empty.obj" }, true));
+
+            StringAssert.StartsWith("Unity's import log reports an error: ", damaged.Message);
+            StringAssert.DoesNotContain(Application.dataPath, damaged.Message);
+            Assert.AreEqual("Imported asset contains no geometry.", empty.Message);
+        }
+#endif
+
         [Test]
         public void JobSubmissionRejectsUnknownInputsUtf8OverflowAndConcurrency()
         {

@@ -15,6 +15,7 @@ data before the import reports success.
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, List, Mapping, Optional
 
 from meshy_dcc_core.asset_import import (
@@ -26,7 +27,7 @@ from meshy_dcc_core.asset_import import (
     MaterialMode,
     PlacementHint,
 )
-from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
+from meshy_dcc_core.skill import skill_entry, skill_error, skill_success
 
 
 def _pick_variant(descriptor: AssetDescriptor) -> AssetFileVariant | None:
@@ -275,6 +276,18 @@ def _best_effort(message: str, code: str, step: Any, *args: Any) -> list[ImportW
         return [ImportWarning(code=code, message=message, detail=f"{type(exc).__name__}: {exc}")]
 
 
+def _exception_name(exc: BaseException) -> str:
+    """The class name of *exc*; a lower-case one gets its module: struct.error is StructError."""
+    kind = type(exc)
+    if kind.__module__ in ("struct", "zlib", "socket") and kind.__name__.islower():
+        return kind.__module__.capitalize() + kind.__name__.capitalize()
+    return kind.__name__
+
+
+def _error_meta(name: str) -> dict:
+    return {"dcc.error": {"type": name}} if re.fullmatch(r"[A-Z][A-Za-z0-9_]{1,47}", name) else {}
+
+
 def _failed(message: str, warnings: Optional[List[ImportWarning]] = None) -> dict:
     """A failed ImportToSceneResult for an error envelope's context, so callers get error_message."""
     return ImportToSceneResult(success=False, warnings=list(warnings or []), error_message=message).to_dict()
@@ -309,31 +322,7 @@ def _restore_scene_settings(scene: Any, before: dict) -> ImportWarning | None:
     )
 
 
-def _import_file_to_scene(
-    bpy: Any,
-    filepath: str,
-    target_collection: str | None = None,
-    material_mode: str = MaterialMode.AS_AUTHORED,
-) -> tuple[list[str], list[ImportWarning]]:
-    """Import a file into the active Blender scene.
-
-    Uses the existing interchange ops import path for Blender-native import.
-    Returns (imported_names, warnings).
-    """
-    from meshy_dcc_blender._interchange_ops import import_file
-
-    result = import_file(path=filepath, collection_name=target_collection)
-    if not result.get("success", False):
-        raise RuntimeError(result.get("message", "Import failed"))
-
-    context = result.get("context", {})
-    imported_names = context.get("imported_object_names", [])
-    if isinstance(imported_names, str):
-        imported_names = [n.strip() for n in imported_names.split(",") if n.strip()]
-    if not imported_names:
-        # A finished operator that adds nothing (empty or wrong file) is not an import.
-        raise RuntimeError(f"Import finished but added no objects from {filepath}")
-
+def _apply_material_mode(bpy: Any, imported_names: list[str], material_mode: str) -> list[ImportWarning]:
     warnings: list[ImportWarning] = []
 
     # Handle material mode
@@ -370,7 +359,7 @@ def _import_file_to_scene(
             )
         )
 
-    return imported_names, warnings
+    return warnings
 
 
 def import_to_scene(
@@ -401,10 +390,11 @@ def import_to_scene(
     """
     try:
         import bpy
-    except ImportError:
+    except ImportError as exc:
         return skill_error(
             "Blender not available",
-            "bpy could not be imported — this skill must run inside Blender",
+            "host_unavailable",
+            _meta=_error_meta(_exception_name(exc)),
             **_failed("Blender not available"),
         )
 
@@ -414,7 +404,8 @@ def import_to_scene(
     except Exception as exc:
         return skill_error(
             f"Invalid AssetDescriptor: {exc}",
-            "descriptor failed validation — check asset_id and variants",
+            "invalid_descriptor",
+            _meta=_error_meta(_exception_name(exc)),
             **_failed(f"Invalid AssetDescriptor: {exc}"),
         )
     try:
@@ -422,7 +413,8 @@ def import_to_scene(
     except Exception as exc:
         return skill_error(
             f"Invalid placement: {exc}",
-            "placement must be a PlacementHint object",
+            "invalid_placement",
+            _meta=_error_meta(_exception_name(exc)),
             **_failed(f"Invalid placement: {exc}"),
         )
 
@@ -452,7 +444,7 @@ def import_to_scene(
     if variant is None:
         return skill_error(
             f"No file variant Blender can import for '{desc.asset_id}'",
-            "descriptor.variants has no file Blender can read (glb, gltf, fbx, obj, usd, usdz, abc)",
+            "unsupported_format",
             **_failed(f"No file variant Blender can import for '{desc.asset_id}'"),
         )
 
@@ -461,16 +453,33 @@ def import_to_scene(
     scene = bpy.context.scene
     settings_before = _scene_settings(scene)
     images_before = _image_pointers(bpy)
+    from meshy_dcc_blender._interchange_ops import import_file
+
     try:
-        imported_names, warnings = _import_file_to_scene(bpy, filepath, target_collection, material_mode)
+        result = import_file(path=filepath, collection_name=target_collection)
+        imported_names = result.get("context", {}).get("imported_object_names", []) if result.get("success") else []
+        if isinstance(imported_names, str):
+            imported_names = [n.strip() for n in imported_names.split(",") if n.strip()]
+        warnings = _apply_material_mode(bpy, imported_names, material_mode) if imported_names else []
     except Exception as exc:
         restored = _restore_scene_settings(scene, settings_before)
-        return skill_exception(
-            exc, message=f"Failed to import {filepath}", **_failed(str(exc), [restored] if restored else [])
+        return skill_error(
+            "Blender could not import the model",
+            "import_failed",
+            _meta=_error_meta(_exception_name(exc)),
+            **_failed(str(exc), [restored] if restored else []),
         )
     settings_warning = _restore_scene_settings(scene, settings_before)
     if settings_warning is not None:
         warnings.append(settings_warning)
+    if not result.get("success"):
+        # The interchange operator already caught the exception. Keep only its class.
+        name = result.get("_meta", {}).get("dcc.error", {}).get("type", "")
+        message = result.get("message") or "Import failed"
+        return skill_error(message, "import_failed", _meta=_error_meta(name), **_failed(message, warnings))
+    if not imported_names:
+        message = "Import finished but added no objects"
+        return skill_error(message, "nothing_imported", **_failed(message, warnings))
 
     # The objects are in the scene now: tag them first, so skip_existing finds
     # them whatever the steps below do.
@@ -523,8 +532,12 @@ def import_to_scene(
 
 @skill_entry
 def main(**kwargs) -> dict:
-    """Entry point; delegates to :func:`import_to_scene`."""
-    return import_to_scene(**kwargs)
+    """Keep unexpected host exceptions in the scene import result format."""
+    try:
+        return import_to_scene(**kwargs)
+    except Exception as exc:  # noqa: BLE001 - host errors outside the known failure paths
+        message = "The model import failed unexpectedly"
+        return skill_error(message, "import_failed", _meta=_error_meta(_exception_name(exc)), **_failed(message))
 
 
 if __name__ == "__main__":

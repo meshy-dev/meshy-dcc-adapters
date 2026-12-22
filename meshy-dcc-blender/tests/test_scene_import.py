@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -51,6 +52,32 @@ def _scene_with_import(tmp_path, suffix, operator_path, new_objects, on_import=N
     return bpy, source
 
 
+def test_invalid_operator_exception_name_is_omitted(tmp_path):
+    bpy, source = _scene_with_import(tmp_path, ".glb", ("import_scene", "gltf"), [])
+    invalid = type("Error at /Users/alice/private.glb", (Exception,), {})
+    bpy.ops.import_scene.gltf.side_effect = invalid()
+
+    result = load_and_call(SCRIPT, bpy, func_name="import_to_scene", **_standard_request(str(source), "glb"))
+
+    assert result["error"] == "import_failed"
+    assert "dcc.error" not in result.get("_meta", {})
+
+
+def test_a_lower_case_exception_class_is_named_after_its_module():
+    assert load_and_call(SCRIPT, func_name="_exception_name", exc=struct.error("cut short")) == "StructError"
+    assert load_and_call(SCRIPT, func_name="_exception_name", exc=ValueError("no")) == "ValueError"
+
+
+def test_import_error_reports_only_the_operator_exception_class(tmp_path):
+    bpy, source = _scene_with_import(tmp_path, ".glb", ("import_scene", "gltf"), [])
+    bpy.ops.import_scene.gltf.side_effect = ValueError("/Users/alice/private.glb")
+
+    result = load_and_call(SCRIPT, bpy, func_name="import_to_scene", **_standard_request(str(source), "glb"))
+
+    assert result["error"] == "import_failed"
+    assert result["_meta"] == {"dcc.error": {"type": "ValueError"}}
+
+
 def test_tool_schema_accepts_the_standard_request():
     tool = yaml.safe_load((SKILL_DIR / "tools.yaml").read_text(encoding="utf-8"))["tools"][0]
 
@@ -71,6 +98,7 @@ def test_an_import_that_adds_nothing_is_a_failure(tmp_path):
 
     result = load_and_call(SCRIPT, bpy, func_name="import_to_scene", **_standard_request(str(source), "glb"))
 
+    assert result["error"] == "nothing_imported"
     assert result["success"] is False
     # The context is a failed ImportToSceneResult, so callers can show error_message.
     assert result["context"]["success"] is False

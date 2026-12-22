@@ -61,7 +61,9 @@ metadata:
   With an engine map open, or `extra.place: false`, nothing is placed.
 - The result has `success`, `imported_nodes` (the actor labels, or the mesh
   asset names when nothing was placed) and `warnings`. A model without a mesh
-  is refused with `nothing_imported` and its folder removed. A step after the
+  is refused with `nothing_imported` and its folder removed; an FBX that gave
+  no mesh because its file is empty, cut short or not an FBX is refused with
+  `model_unreadable` instead. A step after the
   import that fails (material, placement) is a warning. The level is not
   saved, and project settings such as the frame rate are not changed.
 

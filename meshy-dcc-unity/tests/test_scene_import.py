@@ -469,12 +469,21 @@ def test_an_empty_result_is_a_failure(unity, project, download):
     assert result["error"] == "nothing_imported"
 
 
+def test_a_lower_case_exception_class_is_named_after_its_module():
+    result = model_import._failed("cut short", "import_failed", exc=struct.error("cut short"))
+
+    assert result["_meta"] == {"dcc.error": {"type": "StructError"}}
+
+
 def test_a_refused_import_leaves_no_copy(unity, project, download):
     fbx, _textures = _fbx_with_textures(download)
-    unity.fail = BridgeRpcError(-32000, "Unity could not load a model from Assets/x.fbx")
+    unity.fail = BridgeRpcError(
+        -32000, "Unity could not load a model from Assets/x.fbx /Users/alice/private.fbx"
+    )
 
     result = _tool(SCENE, "import_model")(**_request(fbx))
 
+    assert result["_meta"] == {"dcc.error": {"type": "BridgeRpcError"}}
     assert result["success"] is False
     assert result["error"] == "import_failed"
     assert "could not load" in result["context"]["error_message"]
@@ -908,6 +917,25 @@ def test_a_model_without_vertices_is_nothing_imported_and_leaves_no_copy(unity, 
 
     assert result["success"] is False
     assert result["error"] == "nothing_imported"
+    assert list((project / "Assets" / "Imports").iterdir()) == []
+
+
+def test_a_model_unity_logged_an_import_error_for_is_import_failed_and_leaves_no_copy(
+    unity, project, download
+):
+    handoff = (
+        Path(__file__).parents[1] / "src/meshy_dcc_unity/unity_package/Editor/MeshyDccHandoff.cs"
+    ).read_text(encoding="utf-8")
+    prefix = "Unity's import log reports an error: "
+    assert prefix in handoff
+    fbx, _textures = _fbx_with_textures(download)
+    unity.fail = BridgeRpcError(-32000, f"{prefix}Couldn't read file Assets/Imports/a/a.fbx.")
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["success"] is False
+    assert result["error"] == "import_failed"
+    assert "Couldn't read file" in result["message"]
     assert list((project / "Assets" / "Imports").iterdir()) == []
 
 

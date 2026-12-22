@@ -327,16 +327,23 @@ def test_an_editor_error_fails_the_import_and_removes_the_folder(downloads):
     editor = FakeEditor()
 
     def boom(*_args, **_kwargs):
-        raise RuntimeError("Interchange failed")
+        raise RuntimeError("Interchange failed /Users/alice/private.fbx")
 
     editor.import_file = boom
     model = _glb(downloads / "golem.glb")
 
     result = scene_import.import_to_scene(_request(model), editor)
 
+    assert result["_meta"] == {"dcc.error": {"type": "RuntimeError"}}
     assert result["error"] == "import_failed"
     assert "Interchange failed" in result["context"]["error_message"]
     assert editor.deleted == ["/Game/Imports/Stone_Golem"]
+
+
+def test_a_lower_case_exception_class_is_named_after_its_module():
+    result = scene_import.failed("cut short", "import_failed", exc=struct.error("cut short"))
+
+    assert result["_meta"] == {"dcc.error": {"type": "StructError"}}
 
 
 def test_an_animated_fbx_is_imported_as_a_skeletal_mesh(downloads):
@@ -2017,3 +2024,77 @@ def test_an_error_quoting_a_path_names_only_the_file(folder):
 
     assert "meshy-dcc-copy" not in said and said.count("base_color.png") == 2, said
     assert said.endswith(" are the same file"), said
+
+
+# ── an FBX Unreal could not read ──────────────────────────────────────────────
+
+_FBX_HEAD = b"Kaydara FBX Binary  \x00\x1a\x00"
+
+
+def _binary_fbx(*names: bytes, version: int = 7400) -> bytes:
+    """A binary FBX with one empty top-level node per name."""
+    record = struct.Struct("<QQQB" if version >= 7500 else "<IIIB")
+    data = _FBX_HEAD + struct.pack("<I", version)
+    for name in names:
+        data += record.pack(len(data) + record.size + len(name), 0, 0, len(name)) + name
+    return data + b"\0" * record.size
+
+
+@pytest.mark.parametrize("animation", [False, True])
+@pytest.mark.parametrize(
+    ("content", "said"),
+    [
+        (b"", "is empty"),
+        (_FBX_HEAD, "is cut short"),
+        (_FBX_HEAD + struct.pack("<I", 7400) + b"\xff" * 512, "is cut short"),
+        (_binary_fbx(b"Objects", b"Connections")[:60], "is cut short"),
+        (_binary_fbx(b"Objects", b"Connections", version=7700)[:70], "is cut short"),
+        # Between the last node and the end of the record that closes the list.
+        (_binary_fbx(b"Objects", b"Connections")[:-13], "is cut short"),
+        (_binary_fbx(b"Objects", b"Connections")[:-12], "is cut short"),
+        (_binary_fbx(b"Objects", b"Connections", version=7700)[:-1], "is cut short"),
+        # After an inner block.
+        (b"; FBX 7.4.0 project file\nObjects:  {\n  Vertices: *9 {\n  }\n  LayerElementUV: 0 {\n  }\n", "is cut short"),
+        (bytes(range(256)) * 64, "is not an FBX file"),
+        (b"; FBX 7.4.0 project file\nObjects:  {\n  Geometry: 1 {\n    Vertices: *9 {\n      a: 0,0", "is cut short"),
+    ],
+)
+def test_a_damaged_fbx_that_gave_no_mesh_is_a_failed_import(downloads, content, said, animation):
+    editor = FakeEditor(mesh_kind="Material")
+    editor.skeletal_meshes = False
+    model = downloads / "golem.fbx"
+    model.write_bytes(content)
+
+    result = scene_import.import_to_scene(_request(model, animation=animation), editor)
+
+    assert result["error"] == "model_unreadable"
+    assert said in result["message"]
+    assert result["_meta"] == {"dcc.error": {"type": "ModelFileError"}}
+    assert str(downloads) not in json.dumps(result)
+    assert editor.deleted[-1] == "/Game/Imports/Stone_Golem"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        _binary_fbx(b"Objects"),
+        _binary_fbx(b"Objects", version=7700),
+        b"; FBX 7.4.0 project file\nObjects:  {\n}\n",
+        b'; FBX 7.4.0 project file\nObjects:  {\n  Note: "{"\n}\nCreator: "x"\n; the { end\n',
+    ],
+)
+def test_a_whole_fbx_without_a_mesh_still_imports_nothing(downloads, content):
+    editor = FakeEditor(mesh_kind="Material")
+    model = downloads / "golem.fbx"
+    model.write_bytes(content)
+
+    result = scene_import.import_to_scene(_request(model), editor)
+
+    assert result["error"] == "nothing_imported"
+
+
+def test_an_fbx_unreal_took_a_mesh_from_is_imported_whatever_it_looks_like(downloads):
+    model = downloads / "golem.fbx"
+    model.write_bytes(_binary_fbx(b"Objects", b"Connections")[:60])
+
+    assert scene_import.import_to_scene(_request(model), FakeEditor())["success"] is True

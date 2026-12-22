@@ -36,7 +36,7 @@ from meshy_dcc_core.asset_import import (
     MaterialMode,
     PlacementHint,
 )
-from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
+from meshy_dcc_core.skill import skill_entry, skill_error, skill_success
 
 VALID_MATERIAL_MODES = (MaterialMode.AS_AUTHORED, MaterialMode.DEFAULT_GRAY, MaterialMode.SKIP)
 
@@ -172,7 +172,7 @@ def _import_file_to_houdini(
     # Counted through intrinsics: points() would build one hou.Point per point.
     if geometry is None or not any(geometry.intrinsicValue(name) for name in ("pointcount", "primitivecount")):
         container.destroy()
-        raise RuntimeError(f"Houdini read no geometry from {expanded}")
+        return [], warnings
     # Keep the cooked geometry in the scene: a hard-locked SOP saves it in the
     # .hip file and never reads the source file again, which the caller may
     # delete once this import returns.
@@ -185,6 +185,19 @@ def _import_file_to_houdini(
         imported_nodes.append(child.path())
 
     return imported_nodes, warnings
+
+
+def _exception_name(exc: BaseException) -> str:
+    """The class name of *exc*; a lower-case one gets its module: struct.error is StructError."""
+    kind = type(exc)
+    if kind.__module__ in ("struct", "zlib", "socket") and kind.__name__.islower():
+        return kind.__module__.capitalize() + kind.__name__.capitalize()
+    return kind.__name__
+
+
+def _error_meta(exc: BaseException) -> dict:
+    name = _exception_name(exc)
+    return {"dcc.error": {"type": name}} if re.fullmatch(r"[A-Z][A-Za-z0-9_]{1,47}", name) else {}
 
 
 def _failed(message: str) -> dict:
@@ -545,10 +558,11 @@ def import_to_scene(
     """
     try:
         import hou  # noqa: PLC0415
-    except ImportError:
+    except ImportError as exc:
         return skill_error(
             "Houdini not available",
-            "hou could not be imported — this skill must run inside Houdini",
+            "host_unavailable",
+            _meta=_error_meta(exc),
             **_failed("Houdini not available"),
         )
 
@@ -556,7 +570,7 @@ def import_to_scene(
     if mode not in VALID_MATERIAL_MODES:
         return skill_error(
             "Unsupported material_mode '{0}'".format(mode),
-            "material_mode must be one of: {0}".format(", ".join(VALID_MATERIAL_MODES)),
+            "invalid_material_mode",
             material_mode=material_mode,
             supported_modes=list(VALID_MATERIAL_MODES),
             **_failed("Unsupported material_mode '{0}'".format(mode)),
@@ -568,7 +582,8 @@ def import_to_scene(
     except Exception as exc:
         return skill_error(
             f"Invalid AssetDescriptor: {exc}",
-            "descriptor failed validation — check asset_id and variants",
+            "invalid_descriptor",
+            _meta=_error_meta(exc),
             **_failed(f"Invalid AssetDescriptor: {exc}"),
         )
     try:
@@ -576,7 +591,8 @@ def import_to_scene(
     except Exception as exc:
         return skill_error(
             f"Invalid placement: {exc}",
-            "placement must be a PlacementHint object",
+            "invalid_placement",
+            _meta=_error_meta(exc),
             **_failed(f"Invalid placement: {exc}"),
         )
 
@@ -603,7 +619,7 @@ def import_to_scene(
     if variant is None:
         return skill_error(
             f"No file variant available for '{desc.asset_id}'",
-            "descriptor.variants is empty",
+            "invalid_descriptor",
             **_failed(f"No file variant available for '{desc.asset_id}'"),
         )
 
@@ -615,7 +631,15 @@ def import_to_scene(
     try:
         imported_nodes, warnings = _import_file_to_houdini(hou, filepath, node_name, parent_path)
     except Exception as exc:
-        return skill_exception(exc, message=f"Failed to import {filepath}", **_failed(str(exc)))
+        return skill_error(
+            "Houdini could not import the model",
+            "import_failed",
+            _meta=_error_meta(exc.__cause__ or exc),
+            **_failed(str(exc)),
+        )
+    if not imported_nodes:
+        message = "Houdini read no geometry"
+        return skill_error(message, "nothing_imported", **_failed(message))
 
     # Apply unit conversion: Houdini uses 1 unit = 1 meter natively
     if desc.meters_per_unit != 1.0:
@@ -686,8 +710,12 @@ def import_to_scene(
 
 @skill_entry
 def main(**kwargs) -> dict:
-    """Entry point; delegates to :func:`import_to_scene`."""
-    return import_to_scene(**kwargs)
+    """Keep unexpected host exceptions in the scene import result format."""
+    try:
+        return import_to_scene(**kwargs)
+    except Exception as exc:  # noqa: BLE001 - host errors outside the known failure paths
+        message = "The model import failed unexpectedly"
+        return skill_error(message, "import_failed", _meta=_error_meta(exc), **_failed(message))
 
 
 if __name__ == "__main__":

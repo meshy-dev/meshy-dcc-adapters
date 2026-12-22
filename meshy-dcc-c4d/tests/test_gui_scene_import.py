@@ -1299,15 +1299,38 @@ def test_a_path_that_cannot_be_resolved_counts_as_outside(download, monkeypatch)
     assert scene_import._inside("wood.png", download, download) is None
 
 
-def test_an_unexpected_error_is_reported_without_a_traceback(download, tmp_path, monkeypatch):
+def test_transport_setup_failure_reports_only_the_exception_class(download, monkeypatch):
+    def disconnected():
+        raise TransportError("bad port for /Users/alice/private.glb", "invalid_config")
+
+    monkeypatch.setattr(tools, "transport_from_env", disconnected)
+
+    result = tools.import_model(**_request(download / "chair.glb"))
+
+    assert result["error"] == "invalid_config"
+    assert result["_meta"] == {"dcc.error": {"type": "TransportError"}}
+    assert result["context"]["success"] is False
+
+
+@pytest.mark.parametrize(
+    ("error", "name"),
+    [
+        (ValueError("boom at /Users/someone/private/path"), "ValueError"),
+        (struct.error("boom"), "StructError"),
+    ],
+)
+def test_an_unexpected_error_is_reported_without_a_traceback(
+    download, tmp_path, monkeypatch, error, name
+):
     def broken(*args, **kwargs):
-        raise ValueError("boom at /Users/someone/private/path")
+        raise error
 
     monkeypatch.setattr(scene_import, "persist_sources", broken)
     monkeypatch.setattr(tools, "transport_from_env", lambda: FakeTransport(folder=str(tmp_path)))
 
     result = tools.import_model(**_request(download / "chair.glb"))
 
+    assert result["_meta"] == {"dcc.error": {"type": name}}
     assert result["success"] is False
     assert result["error"] == "import_failed"
     text = json.dumps(result)
