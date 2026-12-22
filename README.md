@@ -10,12 +10,12 @@ inside one app. Install them with `meshy-dcc install --dcc-type <app>` or from
 | [`meshy-dcc-blender/`](meshy-dcc-blender/) | Blender | 4.5 – 5.2 |
 | [`meshy-dcc-unity/`](meshy-dcc-unity/) | Unity | 2018.4 – 6000.6 |
 | [`meshy-dcc-godot/`](meshy-dcc-godot/) | Godot | 4.4 – 4.7 |
-| [`meshy-dcc-unreal/`](meshy-dcc-unreal/) | Unreal Engine | 5.0 – 5.9 |
+| [`meshy-dcc-unreal/`](meshy-dcc-unreal/) | Unreal Engine | 5.0 – 5.9 (5.9 verified on Windows) |
 | [`meshy-dcc-maya/`](meshy-dcc-maya/) | Maya | 2023 – 2027 |
 | [`meshy-dcc-3dsmax/`](meshy-dcc-3dsmax/) | 3ds Max (Windows) | 2023 – 2027 |
 | [`meshy-dcc-houdini/`](meshy-dcc-houdini/) | Houdini | 20.5 – 22.0 |
-| [`meshy-dcc-substance3d-painter/`](meshy-dcc-substance3d-painter/) | Substance 3D Painter | 10.0 – 12.2 |
-| [`meshy-dcc-zbrush/`](meshy-dcc-zbrush/) | ZBrush | 2026.1 – 2027.1 |
+| [`meshy-dcc-substance3d-painter/`](meshy-dcc-substance3d-painter/) | Substance 3D Painter | 10.0 – 12.2 (12.2 verified on Windows) |
+| [`meshy-dcc-zbrush/`](meshy-dcc-zbrush/) | ZBrush | 2026.1 – 2027.1 (2027.1 verified on Windows) |
 | [`meshy-dcc-roblox/`](meshy-dcc-roblox/) | Roblox Studio | current release |
 | [`meshy-dcc-freecad/`](meshy-dcc-freecad/) | FreeCAD | 1.0 – 1.1 |
 | [`meshy-dcc-openscad/`](meshy-dcc-openscad/) | OpenSCAD | 2021.01; 2026.09 – 2026.10 snapshots |

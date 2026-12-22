@@ -7,7 +7,8 @@ ZBrush with the local `meshy-dcc` registry, and typed tools for subtools, OBJ
 import and export, saving and opening projects and tools, map baking,
 brushes and turntable captures.
 
-Supports ZBrush 2026.1 to 2027.1 on macOS (Apple Silicon) and Windows x64.
+Supports ZBrush 2026.1 to 2027.1 on macOS (Apple Silicon) and Windows x64; 2027.1
+is verified on Windows.
 
 ## Requirements
 

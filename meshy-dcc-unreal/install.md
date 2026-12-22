@@ -5,6 +5,7 @@
 - Unreal Engine 5.0 or newer with a project (`.uproject`). The plugin needs
   the engine's Python Editor Script Plugin and Editor Scripting Utilities; it
   enables both as dependencies. A project that switches either off is refused.
+  5.9 is verified on Windows.
 - A toolchain that builds the plugin's C++ editor module for this engine:
   Visual Studio with the engine's MSVC and Windows SDK on Windows; on macOS an
   Xcode inside the range in `Engine/Config/Apple/Apple_SDK.json` (Unreal 5.7:
