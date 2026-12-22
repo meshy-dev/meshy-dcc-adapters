@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, List, Optional, Union
 
 from meshy_dcc_core import AdapterReadinessBinder, DccServerOptions, HostExecutionBridge
 from meshy_dcc_core.host import QueueDispatcher, StandaloneHost
@@ -24,6 +24,10 @@ logger = logging.getLogger(__name__)
 # How long the sidecar outlives a Studio process that is gone while no plugin
 # session is bound (Studio may hand a place to an already-running process).
 STUDIO_GONE_GRACE_SECS = 30.0
+# Cover the plugin’s five-second scan, including time for its handshake.
+ATTACH_SECONDS = 6.5
+# Do not leave a listener behind if Studio opens without a working plugin.
+SESSION_START_SECONDS = 90.0
 _server: Optional["RobloxDccServer"] = None
 
 
@@ -35,7 +39,9 @@ class RobloxDccServer(DccServerBase):
         self.studio: Optional[subprocess.Popen] = None
         self.stop_requested = threading.Event()
         self._host_dispatcher = QueueDispatcher()
-        self._host_driver = StandaloneHost(self._host_dispatcher, thread_name="meshy-dcc-roblox-host")
+        self._host_driver = StandaloneHost(
+            self._host_dispatcher, thread_name="meshy-dcc-roblox-host"
+        )
         execution_bridge = HostExecutionBridge(
             dispatcher=RobloxBridgeDispatcher(),
             host_dispatcher=self._host_dispatcher,
@@ -52,11 +58,13 @@ class RobloxDccServer(DccServerBase):
             execution_bridge=execution_bridge,
         )
         super().__init__(options=options)
-        self._readiness_binder = AdapterReadinessBinder(self, dcc_ready_probe=self._bridge_connected)
+        self._readiness_binder = AdapterReadinessBinder(
+            self, dcc_ready_probe=self._bridge_connected
+        )
         self._publish_state()
 
-    def start(self, **kwargs: Any) -> Any:
-        start_bridge(self.expect, on_change=self._publish_state)
+    def start(self, *, single_session: bool = False, **kwargs: Any) -> Any:
+        start_bridge(self.expect, on_change=self._publish_state, single_session=single_session)
         try:
             self._host_driver.start()
             handle = super().start(**kwargs)
@@ -116,12 +124,12 @@ class RobloxDccServer(DccServerBase):
             logger.debug("Roblox context not published yet: %s", exc)
 
 
-def start_server(expect: Optional[dict] = None) -> RobloxDccServer:
+def start_server(expect: Optional[dict] = None, *, single_session: bool = False) -> RobloxDccServer:
     global _server
     if _server is None or not _server.is_running:
         _server = RobloxDccServer(expect=expect)
         _server.register_builtin_actions()
-        _server.start()
+        _server.start(single_session=single_session)
     return _server
 
 
@@ -132,30 +140,48 @@ def stop_server() -> None:
         _server = None
 
 
-def main(expect: Optional[dict] = None, studio_argv: Optional[list] = None) -> None:
-    """Serve until interrupted, or until the launched Studio is gone.
-
-    With ``studio_argv`` the sidecar starts Studio itself. It stays while the
-    bound plugin session lives, since Studio may hand the place to a process
-    that was already running, and exits once both the launched process and
-    the session are gone.
-    """
+def main(
+    expect: Optional[dict] = None,
+    studio_argv: Union[List[str], Callable[[], List[str]], None] = None,
+    *,
+    attach_existing_first: bool = False,
+) -> None:
+    """Serve a project, one on-demand Studio session, or a diagnostic listener."""
     stopped = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: stopped.set())
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, lambda *_: stopped.set())
-    server = start_server(expect)
+    attach = attach_existing_first and not expect
+    session_deadline = time.monotonic() + SESSION_START_SECONDS
+    server = start_server(expect, single_session=attach)
     try:
-        if studio_argv:
+        bridge = get_bridge() if attach else None
+        if bridge is not None:
+            deadline = time.monotonic() + ATTACH_SECONDS
+            while not bridge.session_started.is_set():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if stopped.wait(min(0.25, remaining)):
+                    return
+        if studio_argv and (bridge is None or not bridge.session_started.is_set()):
+            command = studio_argv() if callable(studio_argv) else studio_argv
             server.studio = subprocess.Popen(
-                studio_argv,
+                command,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            logger.info("Started Roblox Studio (pid %s): %s", server.studio.pid, studio_argv)
+            logger.info("Started Roblox Studio (pid %s): %s", server.studio.pid, command)
         gone_since: Optional[float] = None
         while not stopped.wait(1.0):
+            if bridge is not None:
+                if bridge.session_started.is_set():
+                    if not bridge.is_connected():
+                        break
+                elif time.monotonic() >= session_deadline:
+                    logger.warning("No Studio plugin connected before the launch timeout")
+                    break
             studio = server.studio
             if studio is None or studio.poll() is None:
                 gone_since = None
@@ -169,4 +195,3 @@ def main(expect: Optional[dict] = None, studio_argv: Optional[list] = None) -> N
                     break
     finally:
         stop_server()
-

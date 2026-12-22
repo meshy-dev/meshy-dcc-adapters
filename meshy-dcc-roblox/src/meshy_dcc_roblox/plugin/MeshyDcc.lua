@@ -1,10 +1,9 @@
--- Meshy DCC for Roblox Studio 0.1.6 (installed by meshy-dcc; edits are overwritten)
+-- Meshy DCC for Roblox Studio 0.1.7 (installed by meshy-dcc; edits are overwritten)
 --!nonstrict
 --[[
 Connects this Studio place to a Meshy DCC sidecar on this computer (loopback
-only) and runs the scene requests of the agent working through it. The
-sidecar was started for one place and refuses every other, so a request never
-reaches a different place. Running Luau sent by the agent stays off until the
+only) and runs its scene requests. A global launch serves the first connected
+place. A project launch requires the configured place. Running Luau sent by the agent stays off until the
 user turns on "Allow Luau" in the Meshy DCC toolbar.
 ]]
 
@@ -14,7 +13,7 @@ local EncodingService = game:GetService("EncodingService")
 local HttpService = game:GetService("HttpService")
 local RunService = game:GetService("RunService")
 
-local VERSION = "0.1.6"
+local VERSION = "0.1.7"
 -- Keep in step with PORTS in meshy_dcc_roblox/bridge.py.
 local PORTS = { 13890, 13891, 13892, 13893 }
 local SCAN_SECONDS = 5
@@ -637,7 +636,7 @@ local function onMessage(ws, port: number, text: string)
 		bound = true
 		warned = {}
 		refreshButtons()
-		print(`Meshy DCC: connected; the agent can now work in {game.Name}.`)
+		print(`Meshy DCC: connected to {game.Name}.`)
 	elseif message.type == "hello_reject" then
 		refusedUntil[port] = os.time() + REFUSED_SECONDS
 		closeClient(ws)
@@ -716,7 +715,7 @@ connectButton.Click:Connect(function()
 	if not enabled and client then
 		closeClient(client)
 	end
-	print(if enabled then "Meshy DCC: on; waiting for an agent session." else "Meshy DCC: off for every place until clicked again.")
+	print(if enabled then "Meshy DCC: on; waiting for a connection." else "Meshy DCC: off for every place until clicked again.")
 	refreshButtons()
 end)
 
