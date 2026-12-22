@@ -10,8 +10,8 @@ with ``meshy_dcc_core`` and this adapter installed into it::
     bin/meshy-dcc-zbrush             runs ``python -m meshy_dcc_zbrush``
                                      (``.cmd`` in the Windows package)
 
-``meshy-dcc install --dcc-type zbrush --project <folder>`` extracts the zip and
-runs ``setup-project`` from it.
+``meshy-dcc install --dcc-type zbrush`` extracts the zip and
+runs ``setup-global`` from it.
 
 Usage::
 

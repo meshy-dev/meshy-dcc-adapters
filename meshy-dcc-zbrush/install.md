@@ -14,35 +14,55 @@ Not verified on a real ZBrush yet; experimental.
 
 ## With Meshy DCC
 
+Install once for this user with a catalog that supports global setup.
+
 ```bash
-meshy-dcc install --dcc-type zbrush --project /path/to/folder --execute
+meshy-dcc install --dcc-type zbrush --execute
+```
+
+Choose **Send To ZBrush** and confirm the launch. Meshy DCC runs
+`ZBrush -script <package>/…/meshy_dcc_zbrush/plugin/mcp_socket_bridge.py`.
+Opening ZBrush yourself does not load the bridge.
+
+Launching ZBrush from Send To on the Meshy website needs Meshy DCC Core 0.4.2 or
+later. On Core 0.4.1 or earlier the package still installs and works when you
+start it yourself (see Existing projects below); then send the model.
+
+The package installer checks the Maxon signature and requires ZBrush 2026.1
+or newer. It writes `launch-plans/zbrush.json` under the Core registry.
+The following commands set up and remove the global plan respectively.
+Omit `--yes` to preview removal. Removal only applies to a plan matching
+this package and the selected ZBrush installation.
+
+The package is not on `PATH`. In these commands `<zbrush-cli>` is the launcher
+in the package folder (`bin\meshy-dcc-zbrush.cmd` on Windows,
+`bin/meshy-dcc-zbrush` on macOS) or, equivalently, the package's own Python
+(`python\python.exe -I -m meshy_dcc_zbrush` on Windows,
+`python/bin/python3 -I -m meshy_dcc_zbrush` on macOS).
+
+```bash
+<zbrush-cli> setup-global --dcc-path <ZBrush> --json
+<zbrush-cli> uninstall-global --dcc-path <ZBrush> --yes --json
+```
+
+### Existing projects
+
+Global setup leaves project plans in place. For a specific project,
+`start-instance` prefers its `.meshy-dcc/launch-plan.json` and falls back to
+the global plan when no project plan exists.
+
+```bash
 meshy-dcc start-instance --dcc-type zbrush --project /path/to/folder --wait-ready
 ```
 
-`install` downloads and checks the package, extracts it into the Meshy DCC
-adapters directory and runs, with the package's own Python:
+To create or remove an explicit project plan, use the same package for both.
 
 ```bash
-meshy-dcc-zbrush setup-project /path/to/folder --dcc-path <ZBrush> --json
+<zbrush-cli> setup-project /path/to/folder --dcc-path <ZBrush> --json
+<zbrush-cli> uninstall --project /path/to/folder --dcc-path <ZBrush> --yes --json
 ```
 
-`setup-project` accepts only a ZBrush 2026.1+ application signed by Maxon and
-writes one file, `<folder>/.meshy-dcc/launch-plan.json` (the `.meshy-dcc`
-folder ignores itself for version control). The plan starts
-`ZBrush -script <package>/…/meshy_dcc_zbrush/plugin/mcp_socket_bridge.py`.
-Running it again rewrites the plan.
-
-To remove the setup, use the same package that wrote the plan. The command
-looks up installed projects by their recorded ZBrush executable. Pass
-`--project /path/to/folder` when more than one project matches or when you
-ran `setup-project` directly without a Core receipt. If a shared installation
-receipt is also present in a configured ZBrush folder, choose the target
-explicitly with `--project` or `--asset-dir`. Only `--asset-dir` selects the
-shared installer for removal.
-
-```bash
-meshy-dcc-zbrush uninstall --dcc-path <ZBrush> --yes --json
-```
+## Bridge lifecycle
 
 When ZBrush runs the bridge, the bridge listens on a free loopback port and
 starts `python -m meshy_dcc_zbrush serve --watch-pid <ZBrush pid>
@@ -70,7 +90,16 @@ meshy-dcc stop-instance --operation-id <id> --discard-unsaved  # only after the 
 ```
 
 Save first with `zbrush_file__save_project` or `zbrush_file__save_tool`. An
-agreed stop ends the ZBrush process that `start-instance` launched.
+agreed stop closes the ZBrush that `start-instance` launched the way a user
+would, and discards what is not saved without writing any file. On Windows it
+answers ZBrush's "save changes?" question with "No" by control ID, so the UI
+language does not matter. On macOS it asks ZBrush to quit and waits ten
+seconds; a save sheet there has to be answered in ZBrush. ZBrush is never
+force-quit: when a window other than that question is open, or ZBrush does not
+answer, the stop fails with
+`close_blocked` and ZBrush stays open. Deal with what it shows in ZBrush, then
+stop again. A force-quit leaves ZBrush's abnormal-exit notice, which blocks the
+next launch.
 
 ## Troubleshooting
 

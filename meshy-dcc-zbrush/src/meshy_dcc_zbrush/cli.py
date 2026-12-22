@@ -104,10 +104,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     arguments = list(argv) if argv is not None else sys.argv[1:]
     if arguments and arguments[0] in LIFECYCLE_OPERATIONS:
         return _lifecycle_main(arguments)
-    if arguments[:1] == ["setup-project"]:
+    if arguments and arguments[0] in {"setup-project", "setup-global", "uninstall-global"}:
         from meshy_dcc_zbrush.project_setup import main as setup_main  # noqa: PLC0415
 
-        return setup_main(arguments[1:])
+        return setup_main(arguments[1:], operation=arguments[0])
     if arguments[:1] == ["serve"]:
         arguments = arguments[1:]
     parser = argparse.ArgumentParser(prog="meshy-dcc-zbrush serve", description="ZBrush MCP Server")

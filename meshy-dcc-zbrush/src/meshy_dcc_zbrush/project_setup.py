@@ -1,15 +1,7 @@
-"""Set up a project folder so ``meshy-dcc start-instance`` can launch ZBrush.
+"""Set up ZBrush launch plans for this user or for a specific project.
 
-ZBrush has no project directory of its own; the project is the folder that
-holds the work (models to import, saved ``.zpr`` and ``.ztl`` files). Setup
-writes one file, ``<project>/.meshy-dcc/launch-plan.json``: start ZBrush with
-``-script`` pointing at the bridge inside this package. Nothing is written into
-the ZBrush installation or the user's ZBrush settings, so a ZBrush the user
-opens by hand does not load the bridge.
-
-``meshy-dcc install --dcc-type zbrush --project <folder>`` runs
-``meshy-dcc-zbrush setup-project <folder> --dcc-path <ZBrush> --json`` from the
-package with the package's own Python.
+Meshy DCC starts ZBrush with the packaged bridge via -script. A manually
+opened ZBrush does not load it. No startup files or settings are changed.
 """
 
 from __future__ import annotations
@@ -18,6 +10,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -37,27 +30,30 @@ def bridge_script() -> Path:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    staging.write_text(text, encoding="utf-8")
-    os.replace(staging, path)
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
 
 
-def setup_project(project: Path, dcc_path: Path) -> dict[str, Any]:
-    """Validate ZBrush and write the project's launch plan; return the report."""
-    from meshy_dcc_zbrush.install_lifecycle import _probe_zbrush_host  # noqa: PLC0415
+def _setup(path: Path, dcc_path: Path, project: Optional[Path] = None) -> dict[str, Any]:
+    from meshy_dcc_zbrush.install_lifecycle import _probe_zbrush_host
 
-    if not project.is_absolute() or not project.is_dir():
-        raise ValueError(f"project must be an absolute path to an existing folder: {project}")
     bridge = bridge_script()
     if not bridge.is_file():
         raise ValueError(f"the ZBrush bridge is missing from this package: {bridge}")
     host = _probe_zbrush_host(dcc_path)
-    state = project / LAUNCH_PLAN_RELATIVE.parent
-    state.mkdir(exist_ok=True)
-    ignore = state / ".gitignore"
-    if not ignore.exists():
-        # The plan holds machine-local paths.
-        ignore.write_text(PROJECT_IGNORE, encoding="utf-8")
+    if project is None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _check_global_plan(path, Path(host["dcc_path"]), upgrading=True)
+    else:
+        path.parent.mkdir(exist_ok=True)
+        ignore = path.parent / ".gitignore"
+        if not ignore.exists():
+            ignore.write_text(PROJECT_IGNORE, encoding="utf-8")
     plan = {
         "schema_version": 1,
         "dcc_type": "zbrush",
@@ -65,16 +61,32 @@ def setup_project(project: Path, dcc_path: Path) -> dict[str, Any]:
         "argv": ["{executable}", "-script", str(bridge)],
         "version": host["zbrush_version"],
     }
-    _atomic_write(project / LAUNCH_PLAN_RELATIVE, json.dumps(plan, indent=2) + "\n")
+    _atomic_write(path, json.dumps(plan, indent=2) + "\n")
     return {
         "status": "installed",
         "adapter_version": __version__,
-        "project": str(project),
-        "launch_plan": str(project / LAUNCH_PLAN_RELATIVE),
+        **({"project": str(project)} if project is not None else {}),
+        "launch_plan": str(path),
         "executable": host["dcc_path"],
         "zbrush_version": host["zbrush_version"],
         "bridge": str(bridge),
     }
+
+
+def setup_project(project: Path, dcc_path: Path) -> dict[str, Any]:
+    if not project.is_absolute() or not project.is_dir():
+        raise ValueError(f"project must be an absolute path to an existing folder: {project}")
+    return _setup(project / LAUNCH_PLAN_RELATIVE, dcc_path, project)
+
+
+def _global_path() -> Path:
+    from meshy_dcc_core import default_registry_dir
+
+    return Path(default_registry_dir()) / "launch-plans" / "zbrush.json"
+
+
+def setup_global(dcc_path: Path) -> dict[str, Any]:
+    return _setup(_global_path(), dcc_path)
 
 
 def _linked(path: Path) -> bool:
@@ -101,7 +113,7 @@ def _same_location(first: Path, second: Path) -> bool:
         return False
 
 
-def _matches_plan(data: dict[str, Any], host: Optional[Path]) -> bool:
+def _matches_plan(data: dict[str, Any], host: Optional[Path], *, bridge: Optional[Path] = None) -> bool:
     if set(data) != {"schema_version", "dcc_type", "argv", "executable", "version"}:
         return False
     argv = data["argv"]
@@ -114,7 +126,7 @@ def _matches_plan(data: dict[str, Any], host: Optional[Path]) -> bool:
         or argv[:2] != ["{executable}", "-script"]
         or not isinstance(argv[2], str)
         or not Path(argv[2]).is_absolute()
-        or not _same_location(bridge_script(), Path(argv[2]))
+        or not _same_location(bridge or bridge_script(), Path(argv[2]))
         or not isinstance(exe, str)
         or not Path(exe).is_absolute()
     ):
@@ -125,6 +137,49 @@ def _matches_plan(data: dict[str, Any], host: Optional[Path]) -> bool:
         or _same_location(host, executable)
         or (host.suffix.lower() == ".app" and host in executable.parents)
     )
+
+
+def _previous_bridge() -> Optional[Path]:
+    """An upgrade moves the same script to a new versioned package directory."""
+    from meshy_dcc_core import get_data_dir
+
+    receipt = _read_object(Path(get_data_dir()) / "installs" / "zbrush.json")
+    package = receipt.get("package_dir")
+    if receipt.get("dcc_type") != "zbrush" or receipt.get("project") is not None:
+        return None
+    if not isinstance(package, str) or not Path(package).is_absolute():
+        return None
+    script = bridge_script()
+    python = next((parent for parent in script.parents if parent.name == "python"), None)
+    return Path(package) / "python" / script.relative_to(python) if python else None
+
+
+def _check_global_plan(path: Path, host: Optional[Path], *, upgrading: bool = False) -> bool:
+    if _linked(path.parent) or _linked(path):
+        raise ValueError(f"Refusing a redirected launch plan: {path}")
+    if not path.exists():
+        return False
+    data = _read_object(path)
+    if _matches_plan(data, host):
+        return True
+    if upgrading:
+        previous = _previous_bridge()
+        if previous and _matches_plan(data, host, bridge=previous):
+            return True
+    raise ValueError(f"Existing launch plan does not match this package and ZBrush: {path}")
+
+
+def uninstall_global(dcc_path: Optional[Path] = None, *, yes: bool = True) -> dict[str, Any]:
+    path = _global_path()
+    host = dcc_path.expanduser().resolve() if dcc_path else None
+    exists = _check_global_plan(path, host)
+    if yes and exists:
+        path.unlink()
+    return {
+        "status": "uninstalled" if yes else "planned",
+        "changed": yes and exists,
+        "launch_plan": str(path),
+    }
 
 
 def uninstall_project(request: LifecycleRequest) -> dict[str, Any]:
@@ -140,8 +195,8 @@ def uninstall_project(request: LifecycleRequest) -> dict[str, Any]:
         candidates[selected] = None
     receipts = Path(get_data_dir()) / "installs"
     if not _linked(receipts):
-        for receipt in receipts.glob("zbrush-*.json"):
-            record = _read_object(receipt)
+        for receipt_path in receipts.glob("zbrush-*.json"):
+            record = _read_object(receipt_path)
             raw = record.get("project")
             if record.get("dcc_type") != "zbrush" or not isinstance(raw, str) or not Path(raw).is_absolute():
                 continue
@@ -149,7 +204,7 @@ def uninstall_project(request: LifecycleRequest) -> dict[str, Any]:
             if _linked(project) or not project.is_dir():
                 continue
             if selected is None or _same_location(project, selected):
-                candidates[selected or project] = receipt
+                candidates[selected or project] = receipt_path
 
     matches = []
     for project, receipt in candidates.items():
@@ -214,9 +269,12 @@ def uninstall_project(request: LifecycleRequest) -> dict[str, Any]:
     )
 
 
-def main(argv: Optional[list[str]] = None) -> int:
-    parser = argparse.ArgumentParser(prog="meshy-dcc-zbrush setup-project", description=__doc__.splitlines()[0])
-    parser.add_argument("project", type=Path, help="Folder that holds the ZBrush work")
+def main(argv: Optional[list[str]] = None, *, operation: str = "setup-project") -> int:
+    parser = argparse.ArgumentParser(prog=f"meshy-dcc-zbrush {operation}", description=__doc__.splitlines()[0])
+    if operation == "setup-project":
+        parser.add_argument("project", type=Path, help="Folder that holds the ZBrush work")
+    else:
+        parser.add_argument("--yes", action="store_true", help="Confirm removal of the global launch plan")
     parser.add_argument(
         "--dcc-path",
         type=Path,
@@ -226,12 +284,19 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--json", action="store_true", dest="json_output")
     args = parser.parse_args(argv)
     try:
-        if args.dcc_path is None:
+        if operation == "uninstall-global":
+            report = uninstall_global(args.dcc_path, yes=args.yes)
+        elif args.dcc_path is None:
             raise ValueError(f"pass --dcc-path or set {EXECUTABLE_ENV}")
-        report = setup_project(args.project, Path(args.dcc_path))
+        elif operation == "setup-global":
+            report = setup_global(args.dcc_path)
+        else:
+            report = setup_project(args.project, args.dcc_path)
         code = 0
     except Exception as exc:  # noqa: BLE001 - one JSON failure report for the installer
-        report = {"status": "failed", "reason": str(getattr(exc, "reason", exc)), "project": str(args.project)}
+        report = {"status": "failed", "reason": str(getattr(exc, "reason", exc))}
+        if operation == "setup-project":
+            report["project"] = str(args.project)
         code = 10
     if args.json_output:
         print(json.dumps(report, sort_keys=True))
