@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.6 (Unreleased)
+
+- An FBX that is empty, cut short or not an FBX is reported as `model_unreadable` instead of `nothing_imported`.
+- A failed model import now returns a stable error code, with the exception name when Unreal raised one.
+- Bundle Meshy DCC Core 0.4.2: with the background service installed, a gateway started by this connector no longer stops when idle.
+
 ## 0.1.5 (2026-12-15)
 
 - Support Meshy DCC Core 0.4.x.

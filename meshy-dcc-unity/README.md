@@ -5,26 +5,22 @@ package `ai.meshy.dcc`, a Python sidecar that serves MCP and registers the
 Editor with the local `meshy-dcc` registry, a loopback WebSocket bridge
 between the two, and typed project, scene, build and diagnostic tools.
 
-Supports Unity 2018.4.25f1 to 6000.5 (the .NET 4.x Equivalent scripting
+Supports Unity 2018.4.25f1 to 6000.6 (the .NET 4.x Equivalent scripting
 runtime is required on 2018.4) on macOS (Apple Silicon) and Windows x64.
 
 ## Install
 
 ```bash
-pip install meshy-dcc-unity
-meshy-dcc-unity install --project /path/to/UnityProject --dry-run
-meshy-dcc-unity install --project /path/to/UnityProject --yes
+meshy-dcc install --dcc-type unity --project /path/to/UnityProject --execute
+meshy-dcc start-instance --dcc-type unity --project /path/to/UnityProject --wait-ready --yes
 ```
 
-Open or restart the Unity project so Package Manager compiles **Meshy DCC Unity**, then run:
-
-```bash
-meshy-dcc-unity
-```
+The first command downloads the release package, copies the Editor package into
+`Packages/ai.meshy.dcc` and records the package's sidecar for the project; the
+Editor starts it when it loads **Meshy DCC Unity**.
 
 See the [installation guide](https://github.com/meshy-dev/meshy-dcc-adapters/blob/main/meshy-dcc-unity/install.md) for
-JSON output, verification, upgrade, uninstall, rollback, and troubleshooting details. The legacy
-`meshy-dcc-unity-install` entry point remains available during migration.
+JSON output, verification, upgrade, uninstall, rollback, and troubleshooting details.
 
 The MCP endpoint uses a free loopback port and is registered for gateway discovery. Set
 `MESHY_DCC_UNITY_PORT=8765` before starting the server only when a fixed direct endpoint is needed.
@@ -58,16 +54,17 @@ displaced bytes in a unique `.meshydcc-*.backup` conflict backup, and does not w
 after detection. A failed conflict job does not prove the target stayed unchanged; inspect both the
 target and backup before submitting another write.
 
-## Standalone sidecar
+## Sidecar
 
-Hosts without an embedded Python runtime can use the PyOxidizer sidecar released with each version.
-The release asset contains the executable, its adjacent `lib/` runtime, and `SHA256SUMS`. Configure
-the Unity package to start it on editor load by setting `MESHY_DCC_UNITY_SIDECAR_PATH`; optionally set
-`MESHY_DCC_UNITY_SIDECAR_SHA256` to the published digest. The launcher is loopback-only, passes the
+The release package carries the sidecar as `bin/meshy-dcc-unity-sidecar`
+(`.cmd` on Windows) with its own Python. To have the Editor start another one, set
+`MESHY_DCC_UNITY_SIDECAR_PATH` before starting Unity; optionally set
+`MESHY_DCC_UNITY_SIDECAR_SHA256` to its digest. The launcher is loopback-only, passes the
 Unity process id to `--watch-pid`, and uses a per-project pid file to avoid duplicate sidecars after
 assembly reloads.
 
-For local development, run `meshy-dcc-unity-standalone --bridge-port 13852 --watch-pid <unity-pid>`.
+For local development, from an environment that has this package installed, run
+`meshy-dcc-unity-standalone --bridge-port 13852 --watch-pid <unity-pid>`.
 
 ## Agent workflow
 

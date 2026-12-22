@@ -6,6 +6,7 @@
 - Keep project plans usable without modifying ZBrush startup folders.
 - Stopping a `start-instance` launch with `--discard-unsaved` closes ZBrush normally and answers its "save changes?" question with "No" instead of ending the process after ten seconds, so the next launch no longer opens on the abnormal-exit notice. A ZBrush that cannot close stays open and the stop reports `close_blocked`.
 - A failed model import now returns a stable error code, tells apart ZBrush being unavailable, blocked or busy, and names the exception when one was raised.
+- Bundle Meshy DCC Core 0.4.2: with the background service installed, a gateway started by this connector no longer stops when idle.
 
 ## 0.1.5 (2026-12-15)
 

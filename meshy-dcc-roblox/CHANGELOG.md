@@ -7,6 +7,7 @@
 - Keep a launch plan you wrote yourself instead of replacing it, and remove only plans this connector wrote.
 - Connect to an open place even when the Studio program cannot be found; only starting Studio needs it.
 - A failed model import now returns a stable error code, with the exception name when Studio raised one.
+- Bundle Meshy DCC Core 0.4.2: with the background service installed, a gateway started by this connector no longer stops when idle.
 
 ## 0.1.6 (2026-12-17)
 

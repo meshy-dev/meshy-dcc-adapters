@@ -1,6 +1,8 @@
 # Install Meshy DCC for ZBrush
 
-Not verified on a real ZBrush yet; experimental.
+Verified on Windows x64 with ZBrush 2027.1 (install, launch, model import, stop
+and uninstall). On macOS only the setup and removal commands have been verified,
+with ZBrush 2026.2.
 
 ## Requirements
 
@@ -19,6 +21,9 @@ Install once for this user with a catalog that supports global setup.
 ```bash
 meshy-dcc install --dcc-type zbrush --execute
 ```
+
+Add `--dcc-path <ZBrush>` when ZBrush is not in its default location or several
+versions are installed.
 
 Choose **Send To ZBrush** and confirm the launch. Meshy DCC runs
 `ZBrush -script <package>/…/meshy_dcc_zbrush/plugin/mcp_socket_bridge.py`.
@@ -54,6 +59,8 @@ the global plan when no project plan exists.
 ```bash
 meshy-dcc start-instance --dcc-type zbrush --project /path/to/folder --wait-ready
 ```
+
+Add `--yes` in a non-interactive terminal, where it cannot ask before launching.
 
 To create or remove an explicit project plan, use the same package for both.
 

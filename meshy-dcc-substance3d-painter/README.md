@@ -5,7 +5,8 @@ runs on Painter's own embedded Python, serves the adapter's tools over MCP,
 and registers Painter with the local `meshy-dcc` registry; host calls run on
 Painter's Qt main thread.
 
-Supports Painter 10.0 to 12.1 on macOS (Apple Silicon) and Windows x64.
+Supports Painter 10.0 to 12.2 on macOS (Apple Silicon) and Windows x64; 12.2 is
+verified on Windows.
 Painter 8.1 to 9.x load the plugin, but the PBR layer tools need 10.0.
 
 ## With Meshy DCC

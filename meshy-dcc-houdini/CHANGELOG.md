@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.6 (Unreleased)
+
+- A failed model import now returns a stable error code, with the exception name when Houdini raised one.
+- Bundle Meshy DCC Core 0.4.2: with the background service installed, a gateway started by this connector no longer stops when idle.
+
 ## 0.1.5 (2026-12-15)
 
 - When Core cannot save job history, the connector keeps it in memory until you quit and warns if you set a storage path.

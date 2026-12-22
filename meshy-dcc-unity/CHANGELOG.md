@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.5 (Unreleased)
+
+- A damaged FBX or OBJ is reported as a failed import with Unity's own error when Unity logs one (Unity 2022.2 and newer).
+- A failed model import now returns a stable error code, with the exception name when Unity raised one.
+- Bundle Meshy DCC Core 0.4.2: with the background service installed, a gateway started by this connector no longer stops when idle.
+
 ## 0.1.4 (2026-12-15)
 
 - Support Meshy DCC Core 0.4.x.

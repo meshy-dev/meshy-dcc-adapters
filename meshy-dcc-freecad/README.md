@@ -137,11 +137,14 @@ not turn into a silent modelling bug.
 
 ## Standalone
 
-Without `meshy-dcc install`, install the wheel next to `meshy_dcc_core`, prove
-the FreeCAD runtime, then start the service:
+Without `meshy-dcc install`, install a `meshy_dcc_core` wheel from the
+[meshy-dcc-core releases](https://github.com/meshy-dev/meshy-dcc-core/releases)
+and this adapter from a checkout of this repository, prove the FreeCAD runtime,
+then start the service:
 
 ```text
-python -m pip install --upgrade meshy-dcc-freecad
+python -m pip install <meshy_dcc_core wheel>
+python -m pip install ./meshy-dcc-freecad
 meshy-dcc-freecad doctor --json
 meshy-dcc-freecad verify --json
 meshy-dcc-freecad serve --project /path/to/cad-project --freecad /path/to/FreeCADCmd

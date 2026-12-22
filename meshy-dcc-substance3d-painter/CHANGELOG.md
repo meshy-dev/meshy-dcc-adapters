@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.5 (Unreleased)
+
+- A damaged FBX, a model without a mesh and, on Painter 12.0.2 and newer, a model with a mesh that has no UV coordinates are refused with the reason before a project is created or closed.
+- When Painter logs that it could not load a mesh, the import fails within seconds and closes the project it created.
+- Closing the new project before an import finishes now fails the import, and a project opened since is left untouched.
+- An import waits up to 90 seconds for a mesh instead of 100, so the result arrives before the caller stops waiting.
+- A failed model import now returns a stable error code, with the exception name when Painter raised one.
+- Bundle Meshy DCC Core 0.4.2: with the background service installed, a gateway started by this connector no longer stops when idle.
+
 ## 0.1.4 (2026-12-15)
 
 - Support Meshy DCC Core 0.4.x.

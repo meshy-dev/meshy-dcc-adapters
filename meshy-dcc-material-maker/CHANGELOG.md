@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 (Unreleased)
+
+- Bundle Meshy DCC Core 0.4.2: with the background service installed, a gateway started by this connector no longer stops when idle.
+
 ## 0.1.4 (2026-12-15)
 
 - Support Meshy DCC Core 0.4.x.

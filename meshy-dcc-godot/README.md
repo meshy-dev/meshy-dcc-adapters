@@ -51,21 +51,12 @@ its `import_model` is kept for one release and runs the same tool.
 
 ## Install
 
-The lifecycle is documented in [`install.md`](install.md): plan-first JSON,
-staged project updates, receipts, repair, live verification, upgrade and
-receipt-owned uninstall.
-
-```bash
-pip install meshy-dcc-godot
-meshy-dcc-godot install /path/to/project --dcc-path /path/to/godot --dry-run --json
-meshy-dcc-godot install /path/to/project --dcc-path /path/to/godot --yes --json
-```
-
-Start the adapter, then open the project in Godot:
-
-```bash
-meshy-dcc-godot serve
-```
+The commands under [With Meshy DCC](#with-meshy-dcc) set up one project. The
+lifecycle is documented in [`install.md`](install.md): plan-first JSON, staged
+project updates, receipts, repair, live verification, upgrade and receipt-owned
+uninstall. The `meshy-dcc-godot` command used there comes with a Python
+environment that has this package installed; the release package does not put it
+on `PATH`.
 
 Each adapter instance uses an OS-assigned MCP port and registers it for
 `meshy-dcc` discovery through the gateway at `http://127.0.0.1:19765/mcp`; set
