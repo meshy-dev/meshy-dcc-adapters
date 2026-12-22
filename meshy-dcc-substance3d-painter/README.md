@@ -120,9 +120,8 @@ closes the project it created. When the mesh is still loading at the
 limit, the import fails and the new project stays open: close it in Painter
 before importing again. When the new project is closed before the import has
 finished, the import fails, and a project opened since is not read, changed or
-closed. Project creation and the refusals above were checked on Painter 12.2
-for Windows; ending early on a logged error, other Painter versions and macOS
-are unverified.
+closed. This was checked on Painter 12.2 for Windows, in English and Chinese;
+other Painter versions and macOS are unverified.
 
 ## Development
 
