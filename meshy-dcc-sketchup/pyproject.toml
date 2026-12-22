@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "meshy-dcc-sketchup"
-version = "0.1.1"
+version = "0.1.2"
 description = "SketchUp adapter for Meshy DCC: a Ruby extension inside SketchUp and a Python sidecar on an authenticated loopback bridge"
 readme = "README.md"
 requires-python = ">=3.9"

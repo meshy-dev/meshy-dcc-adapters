@@ -7,7 +7,8 @@ ZBrush with the local `meshy-dcc` registry, and typed tools for subtools, OBJ
 import and export, saving and opening projects and tools, map baking,
 brushes and turntable captures.
 
-Supports ZBrush 2026.1 to 2026.2 on macOS (Apple Silicon) and Windows x64.
+Supports ZBrush 2026.1 to 2027.1 on macOS (Apple Silicon) and Windows x64; 2027.1
+is verified on Windows.
 
 ## Requirements
 
@@ -24,12 +25,16 @@ Install once for this user with a catalog that supports global setup.
 meshy-dcc install --dcc-type zbrush --execute
 ```
 
+Add `--dcc-path <ZBrush>` when ZBrush is not in its default location or several
+versions are installed.
+
 The package runs its `setup-global` command, checks the ZBrush version
 and Maxon signature, and writes `launch-plans/zbrush.json` in the Core registry.
 Use Send To to launch ZBrush and import a model. Launching ZBrush from
 Send To on the Meshy website needs Meshy DCC Core 0.4.2 or later; on an earlier
 Core, start it with `meshy-dcc start-instance --dcc-type zbrush --project <folder>`
-and then send the model. Existing project plans still work with `start-instance --project`.
+(add `--yes` in a non-interactive terminal) and then send the model. Existing
+project plans still work with `start-instance --project`.
 
 Meshy DCC starts `ZBrush -script <bridge>`; the bridge listens on a free loopback port and
 starts the sidecar from the package's Python with that port and a per-launch

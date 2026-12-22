@@ -37,19 +37,25 @@ or updating the plugin. Allow local connections if Studio prompts you.
 Send To can now connect to an open place or start Studio.
 Connecting or starting Studio from Send To on the Meshy website needs Meshy DCC
 Core 0.4.2 or later. On an earlier Core, open a place in Studio, run
-`meshy-dcc-roblox launch` (or a project plan, below), then send the model.
-`meshy-dcc-roblox uninstall --global` removes the plan and shared plugin.
+`<roblox-cli> launch` (or a project plan, below), then send the model.
+`<roblox-cli> uninstall --global` removes the plan and shared plugin.
+
+The package is not on `PATH`. `<roblox-cli>` is the package's own Python with
+the adapter module (`python\python.exe -I -m meshy_dcc_roblox` on Windows,
+`python/bin/python3.11 -I -m meshy_dcc_roblox` on macOS), run from the package
+folder under `meshy-dcc/adapters/meshy-dcc-roblox/` in the Meshy DCC data
+directory (macOS: `~/Library/Application Support`, Windows: `%APPDATA%`).
 
 ### Target a specific place
 
 Existing project plans still work with
 `meshy-dcc start-instance --dcc-type roblox --project <dir>`. To create a
-binding, run `meshy-dcc-roblox install --project <dir>` with a directory
+binding, run `<roblox-cli> install --project <dir>` with a directory
 containing one local place file (`.rbxl` or `.rbxlx`), or add `--place-id`
 and `--universe-id` for a published place. This writes `.meshy-dcc/roblox.json`
 and `.meshy-dcc/launch-plan.json` there. The project launch opens the specified
 place and only accepts a matching file name or PlaceId.
-`meshy-dcc-roblox uninstall --project <dir>` leaves the shared plugin in place.
+`<roblox-cli> uninstall --project <dir>` leaves the shared plugin in place.
 
 ## Tools
 

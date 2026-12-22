@@ -11,7 +11,7 @@ metadata:
   meshy-dcc:
     dcc: sketchup
     layer: domain
-    version: "0.1.1"
+    version: "0.1.2"
     stage: scene
     search-hint: "SketchUp scenes pages saved views animation tags layers assign organize"
     tags: "sketchup,scenes,tags,organization"

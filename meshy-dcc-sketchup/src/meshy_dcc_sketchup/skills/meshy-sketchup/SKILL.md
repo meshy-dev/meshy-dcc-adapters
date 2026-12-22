@@ -14,7 +14,7 @@ metadata:
   meshy-dcc:
     dcc: sketchup
     layer: domain
-    version: "0.1.1"
+    version: "0.1.2"
     stage: import
     search-hint: >-
       Meshy import model glb usdz sketchup component material texture pbr

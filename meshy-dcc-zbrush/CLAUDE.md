@@ -18,9 +18,11 @@ and shares no names with one. Keep `LICENSE` and `NOTICE` intact.
   `pyproject.toml` and `install_lifecycle.MINIMUM_CORE`, and the Install SOP
   schema digest per Core release is in `install_contract.py`.
 - Host-specific behavior belongs here, not in meshy-dcc-core.
-- Not verified on a real ZBrush. Real-host checks use a test-owned project
-  folder and an isolated `MESHY_DCC_REGISTRY_DIR`, `MESHY_DCC_DATA_DIR` and
-  gateway port, and never touch a user's ZBrush files or settings.
+- Verified on Windows x64 with ZBrush 2027.1; on macOS only the setup and
+  removal commands, with ZBrush 2026.2. Real-host checks use a test-owned
+  project folder and an isolated `MESHY_DCC_REGISTRY_DIR`,
+  `MESHY_DCC_DATA_DIR` and gateway port, and never touch a user's ZBrush files
+  or settings.
 
 Tests: install the `meshy_dcc_core` wheel and this package (`pip install
 --no-deps -e .`) into a venv, then `PYTHONPATH=src:. python -m pytest tests`

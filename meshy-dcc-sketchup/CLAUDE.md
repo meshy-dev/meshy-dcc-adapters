@@ -93,7 +93,7 @@ shares no names with one. Keep `LICENSE` and `NOTICE` intact.
 - Runs on the `meshy_dcc_core` wheel from meshy-dcc-core; the core range is in
   `pyproject.toml`, `install.py` and `doctor.py` (`MIN_CORE_VERSION`). Keep
   them in step.
-- Version `0.1.1` lives in `pyproject.toml`, `__version__.py`,
+- Version `0.1.2` lives in `pyproject.toml`, `__version__.py`,
   `sketchup_plugin/registration.rb`, `sketchup_plugin/commands.rb`
   (`ADAPTER_VERSION`), every `skills/*/SKILL.md` and `CHANGELOG.md`;
   `tests/test_server.py` checks they agree.

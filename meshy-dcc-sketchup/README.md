@@ -229,7 +229,7 @@ with an explicit error code instead of being assumed compatible.
 `doctor` reports what it can actually observe, and says so when it cannot:
 
 ```bash
-meshy-dcc-sketchup doctor --json
+bin/meshy-dcc-sketchup-sidecar doctor --json
 ```
 
 | Report field | Meaning |
