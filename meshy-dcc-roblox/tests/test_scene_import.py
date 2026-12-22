@@ -269,6 +269,26 @@ def test_an_unreadable_glb_is_a_failure_with_an_error_message(tmp_path, studio):
     assert "meshy.import_finish" not in studio.methods()
 
 
+def test_a_glb_cut_short_reports_the_error_class_without_the_file(tmp_path, studio):
+    model = tmp_path / "golem.glb"
+    model.write_bytes(b"glTF\x02\x00\x00\x00")
+
+    result = _tool(SCENE)(**_request(model))
+
+    assert (result["success"], result["error"]) == (False, "import_failed")
+    # The class itself is struct.error, in lower case.
+    assert result["_meta"] == {"dcc.error": {"type": "StructError"}}
+    assert "meshy.import_finish" not in studio.methods()
+
+
+def test_a_lower_case_exception_class_of_another_module_is_left_out():
+    alice = type("alice", (Exception,), {})
+
+    result = model_import._failed("failed", "import_failed", exc=alice())
+
+    assert "dcc.error" not in (result.get("_meta") or {})
+
+
 def test_placement_translate_is_the_origin_in_studs(tmp_path, studio):
     model = make_glb(tmp_path / "golem.glb")
 

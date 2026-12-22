@@ -103,16 +103,25 @@ add a mesh to an open project, so with a standard scene import request:
 - Before Painter opens the model, the paths inside it are read: a model that
   names a file on another host (a network share or a URL), or a GLB buffer or
   image or an OBJ material library outside its folder, is refused with
-  `external_reference`, and one that cannot be read whole with
-  `model_unreadable`.
+  `external_reference`, and one that cannot be read whole (such as an FBX cut
+  short) with `model_unreadable`. A model without a mesh is refused with
+  `nothing_imported`. One with a mesh without UV coordinates is refused with
+  `import_failed` on Painter versions that unwrap a model only when asked to
+  (API 0.3.6, Painter 12.0.2 and newer): Painter loads none of the model then,
+  so unwrap every mesh first.
 
 While Painter shows a dialog (such as one at startup), the import creates
 nothing and asks for the dialog to be closed first. Painter's Home screen does
 not count: the project opens behind it. The import waits for
-Painter to load the new mesh for up to about 100 seconds; when it is still
-loading then, the import fails and the new project stays open: close it in
-Painter before importing again. Checked on Painter 12.2 for Windows; other
-Painter versions and macOS are unverified.
+Painter to load the new mesh for up to about 90 seconds. Painter's Python API
+does not report a mesh that could not be loaded; when Painter's own log says
+so, in any language of its interface, the import fails within seconds and
+closes the project it created. When the mesh is still loading at the
+limit, the import fails and the new project stays open: close it in Painter
+before importing again. When the new project is closed before the import has
+finished, the import fails, and a project opened since is not read, changed or
+closed. This was checked on Painter 12.2 for Windows, in English and Chinese;
+other Painter versions and macOS are unverified.
 
 ## Development
 

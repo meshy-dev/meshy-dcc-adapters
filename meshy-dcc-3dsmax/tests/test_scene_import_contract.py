@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import struct
 import subprocess
 import sys
 import types
@@ -11,6 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 import yaml
+from meshy_dcc_core.asset_import import AssetDescriptor
 
 from meshy_dcc_3dsmax import _executor
 
@@ -202,6 +204,15 @@ def test_fbx_import_keeps_the_scene_timeline(tmp_path, runtime_factory):
     assert (runtime.animationRange.start, runtime.animationRange.end) == (0, 100)
     assert any("frame rate" in w["message"] for w in result["data"]["warnings"])
     assert not any("left it there" in w["message"] for w in result["data"]["warnings"])
+
+
+def test_a_lower_case_exception_class_is_named_after_its_module(tmp_path, monkeypatch):
+    monkeypatch.setattr(AssetDescriptor, "from_dict", MagicMock(side_effect=struct.error("cut short")))
+
+    result = _executor.run_skill_script(SCRIPT, _standard_request(_model(tmp_path, ".fbx"), "fbx"))
+
+    assert result["error"] == "import_failed"
+    assert result["_meta"] == {"dcc.error": {"type": "StructError"}}
 
 
 def test_scene_timeline_is_restored_when_the_importer_raises(tmp_path, runtime_factory, monkeypatch):

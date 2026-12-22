@@ -276,6 +276,14 @@ def _best_effort(message: str, code: str, step: Any, *args: Any) -> list[ImportW
         return [ImportWarning(code=code, message=message, detail=f"{type(exc).__name__}: {exc}")]
 
 
+def _exception_name(exc: BaseException) -> str:
+    """The class name of *exc*; a lower-case one gets its module: struct.error is StructError."""
+    kind = type(exc)
+    if kind.__module__ in ("struct", "zlib", "socket") and kind.__name__.islower():
+        return kind.__module__.capitalize() + kind.__name__.capitalize()
+    return kind.__name__
+
+
 def _error_meta(name: str) -> dict:
     return {"dcc.error": {"type": name}} if re.fullmatch(r"[A-Z][A-Za-z0-9_]{1,47}", name) else {}
 
@@ -386,7 +394,7 @@ def import_to_scene(
         return skill_error(
             "Blender not available",
             "host_unavailable",
-            _meta=_error_meta(type(exc).__name__),
+            _meta=_error_meta(_exception_name(exc)),
             **_failed("Blender not available"),
         )
 
@@ -397,7 +405,7 @@ def import_to_scene(
         return skill_error(
             f"Invalid AssetDescriptor: {exc}",
             "invalid_descriptor",
-            _meta=_error_meta(type(exc).__name__),
+            _meta=_error_meta(_exception_name(exc)),
             **_failed(f"Invalid AssetDescriptor: {exc}"),
         )
     try:
@@ -406,7 +414,7 @@ def import_to_scene(
         return skill_error(
             f"Invalid placement: {exc}",
             "invalid_placement",
-            _meta=_error_meta(type(exc).__name__),
+            _meta=_error_meta(_exception_name(exc)),
             **_failed(f"Invalid placement: {exc}"),
         )
 
@@ -458,7 +466,7 @@ def import_to_scene(
         return skill_error(
             "Blender could not import the model",
             "import_failed",
-            _meta=_error_meta(type(exc).__name__),
+            _meta=_error_meta(_exception_name(exc)),
             **_failed(str(exc), [restored] if restored else []),
         )
     settings_warning = _restore_scene_settings(scene, settings_before)
@@ -529,7 +537,7 @@ def main(**kwargs) -> dict:
         return import_to_scene(**kwargs)
     except Exception as exc:  # noqa: BLE001 - host errors outside the known failure paths
         message = "The model import failed unexpectedly"
-        return skill_error(message, "import_failed", _meta=_error_meta(type(exc).__name__), **_failed(message))
+        return skill_error(message, "import_failed", _meta=_error_meta(_exception_name(exc)), **_failed(message))
 
 
 if __name__ == "__main__":

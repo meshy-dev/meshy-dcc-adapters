@@ -227,18 +227,30 @@ def test_reader_errors_reported_without_raising_fail_the_import(
     assert "Unable to read file" in result["context"]["error_message"]
 
 
+@pytest.mark.parametrize(
+    ("error", "name"),
+    [
+        (ValueError("Error while cooking. /Users/alice/private.fbx"), "ValueError"),
+        (struct.error("Error while cooking."), "StructError"),
+    ],
+)
 def test_a_cook_that_raises_fails_with_an_import_result(
-    script: ModuleType, hou: FakeHou, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    script: ModuleType,
+    hou: FakeHou,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    name: str,
 ):
     def _fail(self: FakeNode, force: bool = False) -> None:
-        raise ValueError("Error while cooking. /Users/alice/private.fbx")
+        raise error
 
     monkeypatch.setattr(FakeNode, "cook", _fail)
 
     result = script.import_to_scene(**_standard_request(str(_source_folder(tmp_path, "obj")), "obj"))
 
     assert result["error"] == "import_failed"
-    assert result["_meta"] == {"dcc.error": {"type": "ValueError"}}
+    assert result["_meta"] == {"dcc.error": {"type": name}}
     assert result["success"] is False
     assert "/obj/Stone_Golem" not in hou.registry
     assert result["context"]["imported_nodes"] == []

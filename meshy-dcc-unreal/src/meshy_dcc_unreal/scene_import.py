@@ -57,6 +57,7 @@ from meshy_dcc_unreal._model_files import (
     ModelFileError,
     check_fbx,
     fbx_companions,
+    fbx_damage,
     file_name,
     leads_out,
     listed_textures,
@@ -142,6 +143,14 @@ def readable_warnings(warnings: Sequence[ImportWarning]) -> List[ImportWarning]:
     return [dataclasses.replace(warning, message=readable(warning.message)) for warning in warnings]
 
 
+def _exception_name(exc: BaseException) -> str:
+    """The class name of *exc*; a lower-case one gets its module: struct.error is StructError."""
+    kind = type(exc)
+    if kind.__module__ in ("struct", "zlib", "socket") and kind.__name__.islower():
+        return kind.__module__.capitalize() + kind.__name__.capitalize()
+    return kind.__name__
+
+
 def failed(
     message: str,
     code: str,
@@ -152,7 +161,7 @@ def failed(
 ) -> Dict[str, Any]:
     message = readable(message)
     result = ImportToSceneResult(success=False, warnings=readable_warnings(warnings or []), error_message=message)
-    name = type(exc).__name__ if exc is not None else ""
+    name = _exception_name(exc) if exc is not None else ""
     meta = {"dcc.error": {"type": name}} if re.fullmatch(r"[A-Z][A-Za-z0-9_]{1,47}", name) else None
     return skill_error(message, code, _meta=meta, **context, **result.to_dict())
 
@@ -808,6 +817,15 @@ def _import(
     meshes = _meshes(assets)
     if not meshes:
         editor.delete_folder(folder)
+        # Unreal logs that it could not read a file, but its Python API does not tell the caller (an import
+        # task only lists what it imported). A file the format itself rules out is one it could not read.
+        try:
+            damage = fbx_damage(work_model) if fbx is not None else None
+        except OSError:
+            damage = None
+        if damage is not None:
+            problem = ModelFileError("model_unreadable", f"Unreal could not import {model.name}: the file {damage}")
+            return failed(str(problem), problem.code, warnings, exc=problem)
         return failed(f"{model.name} has no mesh Unreal can import; nothing was imported", "nothing_imported", warnings)
 
     material = _material(editor, folder, name, textures, material_mode, has_images, warnings)

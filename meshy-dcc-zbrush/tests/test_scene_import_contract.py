@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import struct
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -110,14 +111,18 @@ def test_bridge_text_is_never_used_as_an_import_code(tmp_path):
     assert result["error"] == "import_failed"
 
 
-def test_import_error_reports_only_the_exception_class(tmp_path):
+@pytest.mark.parametrize(
+    ("error", "name"),
+    [(ValueError("/Users/alice/private.obj"), "ValueError"), (struct.error("cut short"), "StructError")],
+)
+def test_import_error_reports_only_the_exception_class(tmp_path, error, name):
     zbc = _zbc()
-    zbc.press.side_effect = ValueError("/Users/alice/private.obj")
+    zbc.press.side_effect = error
 
     result = _run(zbc, **_standard_request(_obj(tmp_path)))
 
     assert result["error"] == "import_failed"
-    assert result["_meta"] == {"dcc.error": {"type": "ValueError"}}
+    assert result["_meta"] == {"dcc.error": {"type": name}}
 
 
 def test_tool_schema_accepts_the_standard_request():

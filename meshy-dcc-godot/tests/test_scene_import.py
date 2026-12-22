@@ -226,13 +226,20 @@ def _fbx(path: Path, names=(), embedded=()) -> Path:
 # ── declaration ──────────────────────────────────────────────────────────────
 
 
-def test_unexpected_editor_exception_keeps_only_its_class(godot, download):
-    godot.fail_import = ValueError("/Users/alice/private.glb")
+@pytest.mark.parametrize(
+    ("error", "name"),
+    [
+        (ValueError("/Users/alice/private.glb"), "ValueError"),
+        (struct.error("cut short"), "StructError"),
+    ],
+)
+def test_unexpected_editor_exception_keeps_only_its_class(godot, download, error, name):
+    godot.fail_import = error
 
     result = _tool(SCENE)(**_request(_glb(download)))
 
     assert result["error"] == "import_failed"
-    assert result["_meta"] == {"dcc.error": {"type": "ValueError"}}
+    assert result["_meta"] == {"dcc.error": {"type": name}}
 
 
 def test_declaration_names_the_godot_scene_import_tool():

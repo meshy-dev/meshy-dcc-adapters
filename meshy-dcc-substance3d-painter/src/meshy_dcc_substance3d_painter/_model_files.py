@@ -34,7 +34,7 @@ import stat
 import struct
 import sys
 from pathlib import Path, PurePosixPath
-from typing import Any, BinaryIO, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, BinaryIO, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 from urllib.parse import unquote
 
 # The images a material can name.
@@ -398,6 +398,9 @@ def check_model(model: Path) -> Optional[Dict[str, Any]]:
             return _check_glb(model)
         if suffix == ".fbx":
             _check_fbx(model)
+            damage = fbx_damage(model)
+            if damage is not None:
+                raise ModelFileError("model_unreadable", f"{model.name} {damage}")
         elif suffix == ".obj":
             _check_obj(model)
     except OSError as exc:
@@ -616,6 +619,258 @@ def _check_fbx(model: Path) -> None:
         if exc.code == "model_unreadable":
             raise ModelFileError("model_unreadable", f"{model.name}: {exc}") from None
         raise
+
+
+# How a binary FBX starts: this, 0x1A, the byte order (0 little-endian) and a 4-byte version.
+_FBX_BINARY = b"Kaydara FBX Binary  \x00"
+_FBX_HEAD_BYTES = 27
+# An FBX in text: a quoted string or a comment (what they hold does not count), or a brace.
+_FBX_BRACE = re.compile(rb'"[^"]*"|;[^\r\n]*|([{}])')
+
+
+def fbx_damage(model: Path) -> Optional[str]:
+    """Why *model* is no whole FBX, or None.
+
+    Only what the format rules out counts: a file that is empty or neither a binary nor a text FBX, a
+    binary FBX whose list of top-level nodes does not end inside the file, or a text FBX with a brace
+    left open. None is no proof that the model can be read.
+    """
+    size = model.stat().st_size
+    with model.open("rb") as stream:
+        head = stream.read(_MAX_PATH_BYTES)
+        if not head.strip():
+            return "is empty"
+        if head.startswith(_FBX_BINARY):
+            position = _FBX_HEAD_BYTES
+            if size <= position:
+                return "is cut short"
+            if head[22]:
+                return None
+            (version,) = struct.unpack("<I", head[23:27])
+            width = 8 if version >= 7500 else 4
+            while True:
+                # A node starts with where it ends, two more numbers and a length; one of zeros closes the list.
+                record = _read_at(stream, position, 3 * width + 1)
+                if len(record) <= 3 * width:
+                    return "is cut short"
+                end = int.from_bytes(record[:width], "little")
+                if end == 0:
+                    return None
+                if end <= position or end > size:
+                    return "is cut short or damaged"
+                position = end
+        if _CONTROL.search(head):
+            return "is not an FBX file"
+        # Counting every brace is quick; telling those in strings and comments apart is not.
+        stream.seek(0)
+        opened = closed = 0
+        for piece in iter(lambda: stream.read(_CHUNK), b""):
+            opened += piece.count(b"{")
+            closed += piece.count(b"}")
+        if opened and opened == closed:
+            return None
+        stream.seek(0)
+        braces = [match.group(1) for match in _FBX_BRACE.finditer(stream.read()) if match.group(1)]
+    if not braces:
+        return "is not an FBX file"
+    return "is cut short" if braces.count(b"{") > braces.count(b"}") else None
+
+
+def lacks(model: Path, document: Optional[Dict[str, Any]]) -> Optional[str]:
+    """What Painter would miss in *model*; *document* is a GLB's JSON.
+
+    ``mesh`` when no mesh has faces, ``uv`` when none of those has texture coordinates, ``some uv`` when one of
+    them has none, else None (also for an FBX that cannot be followed).
+    """
+    if document is not None:
+        meshes: Optional[List[bool]] = _glb_meshes(document)
+    else:
+        meshes = _obj_meshes(model) if model.suffix.lower() == ".obj" else _fbx_meshes(model)
+    if meshes is None:
+        return None
+    if not meshes:
+        return "mesh"
+    if all(meshes):
+        return None
+    return "some uv" if any(meshes) else "uv"
+
+
+def _glb_meshes(document: Dict[str, Any]) -> List[bool]:
+    """For each part of a GLB with faces, whether it has texture coordinates (the first set, the one Painter
+    reads). A mesh no node of the scene uses does not count."""
+
+    def items(key: str) -> List[Any]:
+        value = document.get(key)
+        return value if isinstance(value, list) else []
+
+    def item(key: str, index: Any) -> Dict[str, Any]:
+        found = items(key)[index] if isinstance(index, int) and 0 <= index < len(items(key)) else None
+        return found if isinstance(found, dict) else {}
+
+    scenes = items("scenes")
+    if scenes:
+        roots = item("scenes", document.get("scene", 0)).get("nodes")
+        waiting = list(roots) if isinstance(roots, list) else []
+    else:
+        waiting = list(range(len(items("nodes"))))
+    seen: Set[int] = set()
+    used: Set[int] = set()
+    while waiting:
+        index = waiting.pop()
+        if not isinstance(index, int) or index in seen:
+            continue
+        seen.add(index)
+        node = item("nodes", index)
+        if isinstance(node.get("mesh"), int):
+            used.add(node["mesh"])
+        if isinstance(node.get("children"), list):
+            waiting.extend(node["children"])
+    parts: List[bool] = []
+    # A selected scene with no meshes must stay empty, even when other scenes have geometry.
+    if not scenes and not used:
+        used.update(range(len(items("meshes"))))
+    for index in used:
+        primitives = item("meshes", index).get("primitives")
+        for primitive in primitives if isinstance(primitives, list) else []:
+            attributes = primitive.get("attributes") if isinstance(primitive, dict) else None
+            # Painter drops points and lines.
+            if not isinstance(attributes, dict) or primitive.get("mode", 4) not in (4, 5, 6):
+                continue
+            count = item("accessors", primitive.get("indices", attributes.get("POSITION"))).get("count")
+            if not isinstance(count, int) or count >= 3:
+                parts.append("TEXCOORD_0" in attributes)
+    return parts
+
+
+# The statements of an OBJ that matter here: what starts another mesh (an object, a group or a material), a face,
+# a face with texture coordinates (1/1), and such a coordinate. Each is looked for from the end of the line before,
+# in lines that all end in \n: finding one of two characters takes several times longer.
+_OBJ_PART = re.compile(rb"\n[ \t]*(o|g|usemtl)(?:[ \t]+([^\n]*))?(?=\n|\Z)")
+_OBJ_FACE = re.compile(rb"\n[ \t]*f(?:[ \t]+[^\s]+){3}")
+_OBJ_FACE_UV = re.compile(rb"\n[ \t]*f[ \t][^\n]*?\d/-?\d")
+_OBJ_UV = re.compile(rb"\n[ \t]*vt[ \t]")
+# An OBJ statement goes on in the next line after a backslash.
+_CONTINUED = re.compile(rb"\\(?:\r\n|\r|\n)")
+
+
+def _obj_meshes(model: Path) -> List[bool]:
+    """For each mesh of an OBJ with faces, whether one of them has texture coordinates (a reader fills in the
+    others of that mesh)."""
+    meshes: Dict[Tuple[bytes, bytes], bool] = {}
+    name = material = b""
+    declared = False
+    with model.open("rb") as stream:
+        for lines in _whole_lines(stream):
+            lines = b"\n" + (_CONTINUED.sub(b" ", lines) if b"\\" in lines else lines).replace(b"\r", b"\n")
+            declared = declared or _OBJ_UV.search(lines) is not None
+            begin = 0
+            for part in [*_OBJ_PART.finditer(lines), None]:
+                end = len(lines) if part is None else part.start()
+                mesh = (name, material)
+                if not meshes.get(mesh):
+                    if _OBJ_FACE_UV.search(lines, begin, end):
+                        meshes[mesh] = True
+                    elif mesh not in meshes and _OBJ_FACE.search(lines, begin, end):
+                        meshes[mesh] = False
+                if part is not None:
+                    begin = part.end()
+                    called = (part.group(2) or b"").strip()
+                    if part.group(1) == b"usemtl":
+                        material = called
+                    else:
+                        name = called
+    return [declared and uv for uv in meshes.values()]
+
+
+# In an FBX in text: an object that may be a mesh (Model in FBX 6), its faces (their number, or the first of
+# them in FBX 6) and its texture coordinates.
+_FBX_PART = re.compile(rb"\n[ \t]*(Geometry|Model|PolygonVertexIndex|LayerElementUV)[ \t]*:[ \t]*(\*?-?\d+)?")
+# The same two wherever they are: an FBX may have several of these on one line.
+_FBX_KEYS = (re.compile(rb"PolygonVertexIndex[ \t]*:"), re.compile(rb"LayerElementUV[ \t]*:"))
+
+
+def _fbx_meshes(model: Path) -> Optional[List[bool]]:
+    """For each mesh of an FBX with faces, whether it has texture coordinates; None when that cannot be told."""
+    with model.open("rb") as stream:
+        head = stream.read(_FBX_HEAD_BYTES)
+        if head.startswith(_FBX_BINARY):
+            if len(head) < _FBX_HEAD_BYTES or head[22]:
+                return None
+            (version,) = struct.unpack("<I", head[23:27])
+            try:
+                return _fbx_binary_meshes(stream, model.stat().st_size, 8 if version >= 7500 else 4)
+            except ValueError:
+                return None
+        stream.seek(0)
+        meshes: List[bool] = []
+        faces = uv = False
+        for lines in _whole_lines(stream):
+            found = [part.groups() for part in _FBX_PART.finditer(b"\n" + lines.replace(b"\r", b"\n"))]
+            keys = sum(key in (b"PolygonVertexIndex", b"LayerElementUV") for key, _ in found)
+            if keys != sum(len(key.findall(lines)) for key in _FBX_KEYS):
+                return None
+            for key, value in found:
+                if key == b"PolygonVertexIndex":
+                    if value is None:
+                        return None
+                    faces = value != b"*0"
+                elif key == b"LayerElementUV":
+                    uv = True
+                else:
+                    if faces:
+                        meshes.append(uv)
+                    faces = uv = False
+        return [*meshes, uv] if faces else meshes
+
+
+def _fbx_binary_meshes(stream: BinaryIO, size: int, width: int) -> List[bool]:
+    meshes = []
+    for name, _values, begin, end in _fbx_records(stream, _FBX_HEAD_BYTES, size, width):
+        if name != b"Objects":
+            continue
+        for kind, _values, first, last in _fbx_records(stream, begin, end, width):
+            if kind not in (b"Geometry", b"Model"):
+                continue
+            parts = {part: values for part, values, _, _ in _fbx_records(stream, first, last, width)}
+            faces = parts.get(b"PolygonVertexIndex", b"")
+            # An array starts with its type and length; FBX 6 has one value per corner instead.
+            if faces and not (faces[:1] in b"il" and faces[1:5] == b"\0\0\0\0"):
+                meshes.append(b"LayerElementUV" in parts)
+    return meshes
+
+
+def _fbx_records(stream: BinaryIO, at: int, end: int, width: int) -> Iterator[Tuple[bytes, bytes, int, int]]:
+    """The nodes of a binary FBX from *at* to *end*: the name, how the values start, and where the nodes inside it
+    start and end."""
+    size = 3 * width + 1
+    while at + size <= end:
+        head = _read_at(stream, at, size)
+        last, length = (int.from_bytes(head[n * width : (n + 1) * width], "little") for n in (0, 2))
+        if last == 0:
+            return
+        begin = at + size + head[-1] + length
+        if begin > last or last > end:
+            raise ValueError("a node of the FBX ends outside the one it is in")
+        yield stream.read(head[-1]), stream.read(min(length, 5)), begin, last
+        at = last
+
+
+def _whole_lines(stream: BinaryIO) -> Iterator[bytes]:
+    """The file in pieces that end where a line does, and not at a backslash that carries the line on."""
+    carry = b""
+    while True:
+        chunk = stream.read(_CHUNK)
+        lines = carry + chunk
+        if not chunk:
+            if lines:
+                yield lines
+            return
+        cut = max(lines.rfind(b"\n"), lines.rfind(b"\r")) + 1
+        if not cut or lines[max(0, cut - 3) : cut].rstrip(b"\r\n").endswith(b"\\"):
+            carry = lines
+            continue
+        yield lines[:cut]
+        carry = lines[cut:]
 
 
 def _obj_libraries(model: Path) -> List[str]:

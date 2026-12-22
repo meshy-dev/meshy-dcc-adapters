@@ -1331,6 +1331,14 @@ def _transport_warnings(items: Any) -> list[ImportWarning]:
     ]
 
 
+def _exception_name(exc: BaseException) -> str:
+    """The class name of *exc*; a lower-case one gets its module: struct.error is StructError."""
+    kind = type(exc)
+    if kind.__module__ in ("struct", "zlib", "socket") and kind.__name__.islower():
+        return kind.__module__.capitalize() + kind.__name__.capitalize()
+    return kind.__name__
+
+
 def import_failure(
     code: str,
     message: str,
@@ -1343,7 +1351,7 @@ def import_failure(
     result = ImportToSceneResult(
         success=False, warnings=list(warnings or []), error_message=message, extra=extra or {}
     )
-    name = type(exc).__name__ if exc is not None else ""
+    name = _exception_name(exc) if exc is not None else ""
     meta = {"dcc.error": {"type": name}} if re.fullmatch(r"[A-Z][A-Za-z0-9_]{1,47}", name) else None
     if not isinstance(code, str) or not re.fullmatch(r"[a-z][a-z0-9_]{1,47}", code):
         code = "import_failed"

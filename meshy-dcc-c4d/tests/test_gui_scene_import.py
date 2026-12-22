@@ -1312,16 +1312,25 @@ def test_transport_setup_failure_reports_only_the_exception_class(download, monk
     assert result["context"]["success"] is False
 
 
-def test_an_unexpected_error_is_reported_without_a_traceback(download, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("error", "name"),
+    [
+        (ValueError("boom at /Users/someone/private/path"), "ValueError"),
+        (struct.error("boom"), "StructError"),
+    ],
+)
+def test_an_unexpected_error_is_reported_without_a_traceback(
+    download, tmp_path, monkeypatch, error, name
+):
     def broken(*args, **kwargs):
-        raise ValueError("boom at /Users/someone/private/path")
+        raise error
 
     monkeypatch.setattr(scene_import, "persist_sources", broken)
     monkeypatch.setattr(tools, "transport_from_env", lambda: FakeTransport(folder=str(tmp_path)))
 
     result = tools.import_model(**_request(download / "chair.glb"))
 
-    assert result["_meta"] == {"dcc.error": {"type": "ValueError"}}
+    assert result["_meta"] == {"dcc.error": {"type": name}}
     assert result["success"] is False
     assert result["error"] == "import_failed"
     text = json.dumps(result)
