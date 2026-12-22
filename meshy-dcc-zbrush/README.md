@@ -24,7 +24,7 @@ Install once for this user with a catalog that supports global setup.
 meshy-dcc install --dcc-type zbrush --execute
 ```
 
-The package runs `meshy-dcc-zbrush setup-global`, checks the ZBrush version
+The package runs its `setup-global` command, checks the ZBrush version
 and Maxon signature, and writes `launch-plans/zbrush.json` in the Core registry.
 Use Send To to launch ZBrush and import a model. Launching ZBrush from
 Send To on the Meshy website needs Meshy DCC Core 0.4.2 or later; on an earlier
@@ -79,7 +79,10 @@ ZBrush imports OBJ without a dialog; FBX opens an interactive importer and is
 refused, and ZBrush has no GLB importer. An OBJ face with more than four
 vertices would open a blocking Note, so the import refuses it first. ZBrush
 cannot report unsaved changes, so `meshy-dcc stop-instance` is refused unless
-the user agreed to `--discard-unsaved`; save with `zbrush-file` first.
+the user agreed to `--discard-unsaved`; save with `zbrush-file` first. An agreed
+stop closes ZBrush like a user would and never force-quits it: on Windows it
+answers the "save changes?" question with "No", and when another window is open
+or ZBrush cannot close it reports `close_blocked` and leaves ZBrush open.
 
 ## Environment variables
 
