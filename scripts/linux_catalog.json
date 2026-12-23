@@ -82,13 +82,13 @@
               "~/.local/bin/godot4",
               "~/.local/bin/godot",
               "~/Applications/Godot_v4*_linux.x86_64",
-              "~/Applications/Godot_v4*/Godot_v4*_linux.x86_64",
+              "~/Applications/*/Godot_v4*_linux.x86_64",
               "~/Downloads/Godot_v4*_linux.x86_64",
-              "~/Downloads/Godot_v4*/Godot_v4*_linux.x86_64",
+              "~/Downloads/*/Godot_v4*_linux.x86_64",
               "~/.local/bin/Godot_v4*_linux.x86_64",
-              "~/.local/bin/Godot_v4*/Godot_v4*_linux.x86_64",
+              "~/.local/bin/*/Godot_v4*_linux.x86_64",
               "/opt/Godot_v4*_linux.x86_64",
-              "/opt/Godot_v4*/Godot_v4*_linux.x86_64",
+              "/opt/*/Godot_v4*_linux.x86_64",
               "~/.local/share/Steam/steamapps/common/Godot Engine/godot.x11.opt.tools.64"
             ]
           }

@@ -172,20 +172,19 @@ jobs:
           $root apt-get install -qy --no-install-recommends ca-certificates curl procps python3 xauth xvfb xz-utils \
             libegl1 libfuse2* libgl1 libgl1-mesa-dri libopengl0 libsm6 libxcursor1 libxfixes3 libxi6 libxinerama1 libxkbcommon0 libxrandr2 libxrender1 libxxf86vm1 unzip \
             ${{ matrix.packages }}
-          if [ -n "$EDITOR" ]; then
-            # 4 GB, read once: only the parts used are kept, and tee's copy is what is checked.
-            $root mkdir "/opt/$EDITOR"
-            mkfifo copy
-            md5sum <copy >md5 &
-            curl -fsSL --retry 3 "$URL" | tee copy |
-              $root tar -xJ -C "/opt/$EDITOR" --wildcards Editor/Unity 'Editor/Data/*DotNetSdk/*' \
-                'Editor/Data/*Managed/UnityEngine/*' 'Editor/Data/*UnityReferenceAssemblies/unity-4.8-api/*'
-            wait
-            [ "$(cut -d ' ' -f 1 md5)" = "$MD5" ]
-          elif [ -n "$URL" ]; then
+          if [ -n "$URL" ]; then
             curl -fsSL --retry 3 -O "$URL"
-            echo "$SHA256  ${URL##*/}" | sha256sum -c
+            if [ -n "$MD5" ]; then
+              sha256sum "${URL##*/}"
+              echo "$MD5  ${URL##*/}" | md5sum -c
+            else
+              echo "$SHA256  ${URL##*/}" | sha256sum -c
+            fi
             case "$URL" in
+              */Unity-*)  # only the parts that are used, of 9 GB
+                $root mkdir "/opt/$EDITOR"
+                $root tar -xf "${URL##*/}" -C "/opt/$EDITOR" --wildcards Editor/Unity 'Editor/Data/*DotNetSdk/*' \
+                  'Editor/Data/*Managed/UnityEngine/*' 'Editor/Data/*UnityReferenceAssemblies/unity-4.8-api/*' ;;
               *.tar.xz) $root tar -xf "${URL##*/}" -C /opt ;;
               *.zip) $root unzip -q "${URL##*/}" -d /opt ;;
             esac

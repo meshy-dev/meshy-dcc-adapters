@@ -743,7 +743,7 @@ def _discover_linux_godot() -> Path | None:
     found = [
         program
         for folder in LINUX_FOLDERS
-        for pattern in (name, f"Godot_v*/{name}")
+        for pattern in (name, f"*/{name}")
         for program in Path(folder).expanduser().glob(pattern)
         if program.is_file()
     ]

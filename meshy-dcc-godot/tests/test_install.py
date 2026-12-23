@@ -543,8 +543,7 @@ def test_linux_godot_is_found_where_downloads_and_steam_put_it(tmp_path, monkeyp
     steam = program(install_module.STEAM_GODOT[2:])
     assert install_module._discover_godot() == steam
     program("Applications/Godot_v4.4-stable_linux.x86_64")
-    mono = "Godot_v4.10-stable_mono_linux"
-    newest = program(f"Downloads/{mono}_x86_64/{mono}.x86_64")
+    newest = program("Downloads/godot/Godot_v4.10-stable_mono_linux.x86_64")
     program("Applications/Godot_v4.8-stable_linux.arm64")
     assert install_module._discover_godot() == newest
 
