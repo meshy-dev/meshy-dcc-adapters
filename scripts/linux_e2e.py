@@ -31,6 +31,7 @@ import zlib
 CATALOG = Path(__file__).with_name("linux_catalog.json")
 # The test model: a 1 x 2 x 3 box, 12 triangles, one 2 x 2 texture.
 SIZE = (1.0, 2.0, 3.0)
+LOGS = ".local/share/meshy-dcc/log/"
 
 
 def expect(what: str, actual, expected) -> None:
@@ -239,7 +240,8 @@ class Session:
         shutil.rmtree(self.package.parents[1])
         for record in (self.data / "installs").glob(f"{self.host}*.json"):
             record.unlink()
-        left = [str(path) for path in self.home.rglob("*") if self.host in path.name]
+        # Core keeps its own log folder, and makes an empty folder for the user's skills.
+        left = [name for name in files(self.home) if self.host in name and not name.startswith(LOGS)]
         expect("connector files left at home", left, [])
 
 
