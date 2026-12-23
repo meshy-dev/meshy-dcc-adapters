@@ -169,7 +169,7 @@ class Session:
         if fails is not None and (run.returncode != 0) != fails:
             raise SystemExit(f"meshy-dcc {' '.join(args)} exited with {run.returncode}\n{run.stdout}\n{run.stderr}")
         try:
-            return json.loads(run.stdout)
+            return json.loads(run.stdout or run.stderr)  # an error report goes to stderr
         except ValueError:
             raise SystemExit(f"meshy-dcc {' '.join(args)} printed no JSON\n{run.stdout}\n{run.stderr}") from None
 
@@ -177,7 +177,6 @@ class Session:
         report = self.cli(
             "install", "--dcc-type", self.host, "--catalog", str(self.catalog), "--execute", "--json", *args
         )
-        print(json.dumps(report)[:2000])
         expect("install", report["status"] in ("ok", "partial"), True)
 
     def check_extracted(self) -> None:
@@ -191,7 +190,6 @@ class Session:
             "start-instance", "--dcc-type", self.host, "--project", str(self.project),
             "--wait-ready", "--yes", "--output", "json", "--timeout-secs", "180",
         )  # fmt: skip
-        print(json.dumps(report)[:2000])
         self.instance = report["instance_id"]
         self.short = self.instance.replace("-", "")[:8]
         print(f"ok   started {self.host} instance {self.instance}")
@@ -228,7 +226,7 @@ class Session:
             time.sleep(0.5)
         print("ok   no connector process is left after the stop")
         report = self.cli("call", f"{self.host}.{self.short}.{tool}", "--output", "json", fails=True)
-        print(f"ok   calling the stopped connector fails: {json.dumps(report)[:1500]}")
+        expect("calling the stopped connector", report["error"]["details"]["reason"], "instance_offline")
 
     def processes(self) -> list[str]:
         """Command lines of what runs from this session's directory, Core itself aside."""

@@ -80,7 +80,7 @@ jobs:
       - name: Install, import, stop and remove through Meshy DCC Core
         run: |
           chmod +x core/meshy-dcc
-          python3 scripts/linux_e2e.py ${{ matrix.host }} \
+          python3 -u scripts/linux_e2e.py ${{ matrix.host }} \
             --package out/${{ matrix.host }}/meshy-dcc-${{ matrix.host }}-linux-x64.zip --core core/meshy-dcc
       # Rocky Linux 8 has the oldest glibc the packages support, 2.28.
       - name: Start on Rocky Linux 8
