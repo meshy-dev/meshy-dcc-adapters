@@ -178,8 +178,8 @@ jobs:
             mkfifo copy
             md5sum <copy >md5 &
             curl -fsSL --retry 3 "$URL" | tee copy |
-              $root tar -xJ -C "/opt/$EDITOR" Editor/Unity Editor/Data/DotNetSdkRoslyn Editor/Data/NetCoreRuntime \
-                Editor/Data/Managed/UnityEngine Editor/Data/UnityReferenceAssemblies
+              $root tar -xJ -C "/opt/$EDITOR" --wildcards Editor/Unity 'Editor/Data/*DotNetSdk/*' \
+                'Editor/Data/*Managed/UnityEngine/*' 'Editor/Data/*UnityReferenceAssemblies/unity-4.8-api/*'
             wait
             [ "$(cut -d ' ' -f 1 md5)" = "$MD5" ]
           elif [ -n "$URL" ]; then

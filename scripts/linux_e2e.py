@@ -595,24 +595,23 @@ def godot(session: Session) -> None:
            [[12, list(SIZE), [2, 2]]])  # fmt: skip
 
 
-def compile_editor_package(session: Session, editor: Path) -> None:
-    """Compile the installed editor package with the compiler and libraries of a real Unity Editor."""
-    data = editor.parent / "Data"
-    [compiler] = data.glob("DotNetSdkRoslyn/csc.dll")
-    [runtime] = data.glob("NetCoreRuntime/dotnet")
-    libraries = [*data.glob("Managed/UnityEngine/*.dll"), *data.glob("UnityReferenceAssemblies/unity-4.8-api/*.dll"),
-                 *data.glob("UnityReferenceAssemblies/unity-4.8-api/Facades/*.dll")]  # fmt: skip
-    major, minor = (int(part) for part in editor.parents[1].name.split(".")[:2])
+def compile_editor_package(package: Path, data: Path, version: str, work: Path) -> None:
+    """Compile the editor package with the compiler and libraries in the data folder of a Unity 6 Editor."""
+    [compiler] = data.rglob("DotNetSdk/sdk/*/Roslyn/bincore/csc.dll")
+    libraries = [*data.rglob("Managed/UnityEngine/*.dll"), *data.rglob("UnityReferenceAssemblies/unity-4.8-api/*.dll"),
+                 *data.rglob("UnityReferenceAssemblies/unity-4.8-api/Facades/*.dll")]  # fmt: skip
+    major, minor = (int(part) for part in version.split(".")[:2])
     versions = [f"{y}_{m}" for y, last in ((2018, 4), (2019, 4), (2020, 3), (2021, 3), (2022, 3), (2023, 3))
                 for m in range(1, last + 1)] + [f"6000_{m}" for m in range(minor + 1)]  # fmt: skip
     expect("the editor is a Unity 6", major, 6000)
     defines = ["UNITY_EDITOR", "UNITY_EDITOR_LINUX", "UNITY_6000", *(f"UNITY_{v}_OR_NEWER" for v in versions)]
-    sources = sorted((session.project / "Packages/ai.meshy.dcc/Editor").glob("*.cs"))
-    library = session.work / "MeshyDcc.Unity.Editor.dll"
-    answers = session.work / "compile.rsp"
+    sources = sorted((package / "Editor").glob("*.cs"))
+    library = work / "MeshyDcc.Unity.Editor.dll"
+    answers = work / "compile.rsp"
     lines = ["-target:library", "-nostdlib+", "-langversion:9.0", f'-out:"{library}"', f"-define:{';'.join(defines)}"]
     answers.write_text("\n".join([*lines, *(f'-r:"{x}"' for x in libraries), *(f'"{x}"' for x in sources)]))
-    run = subprocess.run([str(runtime), str(compiler), "-noconfig", f"@{answers}"], capture_output=True, text=True)
+    command = [str(compiler.parents[4] / "dotnet"), str(compiler), "-noconfig", f"@{answers}"]
+    run = subprocess.run(command, capture_output=True, text=True)
     errors = [line for line in run.stdout.splitlines() if ": error " in line or line.startswith("error ")]
     expect(f"{len(sources)} C# files compile", (run.returncode, errors[:20]), (0, []))
 
@@ -649,7 +648,8 @@ def unity(session: Session) -> None:
     (hub / "secondaryInstallPath.json").write_text(json.dumps(str(editor.parents[2])))
     session.install("--project", str(session.project))
     expect("the editor in the folder set in the Hub", recorded(), str(editor))
-    compile_editor_package(session, editor)
+    package = session.project / "Packages/ai.meshy.dcc"
+    compile_editor_package(package, editor.parent / "Data", version, session.work)
 
     # What the editor package runs when Unity opens the project; a sleeping process stands for Unity.
     host = subprocess.Popen(["sleep", "600"])
