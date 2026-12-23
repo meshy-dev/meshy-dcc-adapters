@@ -411,7 +411,8 @@ json.dump([len(model.data.loop_triangles), [round(v, 3) for v in model.dimension
         env=session.env, check=True,
     )  # fmt: skip
     (session.data / "installs/blender.json").unlink()
-    expect("Blender files left", [name for name in files(config) if "meshy" in name], [])
+    left = [name for name in files(session.home) if "meshy" in name and "blender" in name and not name.startswith(LOGS)]
+    expect("connector files left at home", left, [])
     expect("the user's script stays", mine.read_text(), "# the user's own script\n")
     expect("the project", sorted(files(session.project)), ["notes.txt", "scene.blend"])
 
