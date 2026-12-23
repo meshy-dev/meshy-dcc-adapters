@@ -336,9 +336,10 @@ class Session:
         if self.host in UNINSTALLERS:
             command = [str(self.package / f"bin/meshy-dcc-{self.host}-sidecar"), "uninstall", *UNINSTALLERS[self.host]]
             subprocess.run([*command, str(self.project), "--yes", "--json"], env=self.env, check=True)
-            expect("the uninstaller leaves no .meshy-dcc", (self.project / ".meshy-dcc").exists(), False)
-        else:
-            shutil.rmtree(self.project / ".meshy-dcc")
+            # Unity's keeps the folder and its .gitignore, which the guide says to delete.
+            left = sorted(files(self.project / ".meshy-dcc"))
+            expect("the uninstaller leaves in .meshy-dcc", left, [".gitignore"] if self.host == "unity" else [])
+        shutil.rmtree(self.project / ".meshy-dcc", ignore_errors=self.host == "godot")
         shutil.rmtree(self.package.parents[1])
         for record in (self.data / "installs").glob(f"{self.host}*.json"):
             record.unlink()
@@ -678,15 +679,14 @@ def unity(session: Session) -> None:
     try:
         session.wait_for_import()
         listed = session.cli("list", "--output", "json")
-        print(json.dumps(listed)[:3000])
         [row] = [row for row in listed["instances"] if row["dcc_type"] == "unity"]
         session.instance = row["instance_id"]
         session.short = session.instance.replace("-", "")[:8]
         began = time.monotonic()
         failed = session.cli("import", "--instance-id", session.instance, "--path", str(models / "broken.fbx"),
                              "--output", "json", fails=True)  # fmt: skip
-        print(json.dumps(failed))
-        expect("an import without Unity is refused at once", time.monotonic() - began < 30, True)
+        expect("an import without Unity", failed["error"]["code"], "UNAVAILABLE")
+        expect("an import without Unity is answered at once", time.monotonic() - began < 30, True)
     finally:
         host.kill()
         host.wait()

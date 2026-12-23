@@ -44,12 +44,13 @@ licence. That includes starting it with `start-instance`, importing a model and
 stopping it. The Flatpak of Unity Hub is not tested either; Editors it installed
 into its own data folder (`~/.var/app`) are not found, so pass `--dcc-path`.
 
-To remove the connector, close Unity, then run the uninstaller for each project
-and delete the package and its records:
+To remove the connector, close Unity, then run the uninstaller for each project,
+delete the project's `.meshy-dcc` folder, and delete the package and its records:
 
 ```bash
 cd ~/.local/share/meshy-dcc    # $XDG_DATA_HOME/meshy-dcc when that is set
 adapters/meshy-dcc-unity/<version>/meshy-dcc-unity-linux-x64/bin/meshy-dcc-unity-sidecar uninstall --project <project> --yes --json
+rm -r <project>/.meshy-dcc
 rm -r adapters/meshy-dcc-unity installs/unity*.json
 ```
 
