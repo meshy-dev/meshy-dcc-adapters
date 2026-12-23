@@ -34,14 +34,17 @@ This writes `launch-plans/roblox.json` under the Core registry and installs
 `MeshyDcc.lua` under `~/Documents/Roblox/Plugins` on macOS or
 `%LOCALAPPDATA%\Roblox\Plugins` on Windows. Restart Studio after installing
 or updating the plugin. Allow local connections if Studio prompts you.
-Send To can now connect to an open place or start Studio.
 Installing 0.1.7 or later from the Meshy DCC catalog needs Meshy DCC Core 0.4.2
-or later, as does connecting or starting Studio from Send To on the Meshy
-website. On Core 0.4.1 or earlier that install is refused with a prompt to
+or later. On Core 0.4.1 or earlier that install is refused with a prompt to
 upgrade Core first; it does not fall back to a per-project install. An earlier
 version you already installed keeps working there: start it with
-`meshy-dcc start-instance --dcc-type roblox --project <dir>`, then send the
-model.
+`meshy-dcc start-instance --dcc-type roblox --project <dir>`.
+
+Sending a model to Roblox from the Meshy website uploads it to your Roblox
+account by default, without this connector. For a model over 20 MB, the website
+can import it through Meshy DCC into the place open in Studio instead, which
+needs Meshy DCC Core 0.4.2 or later.
+
 `<roblox-cli> uninstall --global` removes the plan and shared plugin.
 
 The package is not on `PATH`. `<roblox-cli>` is the package's own Python with
