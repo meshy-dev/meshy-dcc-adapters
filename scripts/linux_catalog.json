@@ -2,6 +2,96 @@
   "version": "1",
   "entries": [
     {
+      "name": "meshy-dcc-blender",
+      "description": "Blender connector, Linux test entry",
+      "dcc": ["blender"],
+      "tags": ["adapter", "meshy", "blender"],
+      "maintainer": "Meshy",
+      "policy": {"installation": "available"},
+      "install": {
+        "type": "host-package",
+        "platforms": {
+          "linux-x86_64": {
+            "dcc_paths": [
+              "/usr/bin/blender",
+              "/usr/local/bin/blender",
+              "/snap/bin/blender",
+              "/opt/blender*/blender",
+              "~/blender*/blender",
+              "~/Applications/blender*/blender",
+              "~/.local/share/Steam/steamapps/common/Blender/blender"
+            ]
+          }
+        },
+        "host": {
+          "uninstall": [
+            ["{dcc_path}", "--command", "extension", "remove", "user_default.meshy_dcc_blender"]
+          ],
+          "steps": [
+            ["{dcc_path}", "--command", "extension", "install-file", "-r", "user_default", "-e", "{package}"]
+          ],
+          "launch": ["{executable}"]
+        }
+      }
+    },
+    {
+      "name": "meshy-dcc-freecad",
+      "description": "FreeCAD connector, Linux test entry",
+      "dcc": ["freecad"],
+      "tags": ["adapter", "meshy", "freecad"],
+      "maintainer": "Meshy",
+      "policy": {"installation": "available"},
+      "install": {
+        "type": "host-package",
+        "platforms": {
+          "linux-x86_64": {
+            "dcc_paths": [
+              "/usr/bin/freecadcmd",
+              "/usr/bin/FreeCADCmd",
+              "/usr/local/bin/freecadcmd",
+              "/usr/local/bin/FreeCADCmd",
+              "~/Applications/FreeCAD*.AppImage",
+              "/opt/FreeCAD*.AppImage"
+            ]
+          }
+        },
+        "host": {
+          "extract": true,
+          "project_steps": [
+            ["{package_dir}/bin/meshy-dcc-freecad", "install", "--project", "{project}", "--dcc-path", "{dcc_path}", "--yes", "--json"]
+          ]
+        }
+      }
+    },
+    {
+      "name": "meshy-dcc-openscad",
+      "description": "OpenSCAD connector, Linux test entry",
+      "dcc": ["openscad"],
+      "tags": ["adapter", "meshy", "openscad"],
+      "maintainer": "Meshy",
+      "policy": {"installation": "available"},
+      "install": {
+        "type": "host-package",
+        "platforms": {
+          "linux-x86_64": {
+            "dcc_paths": [
+              "/usr/bin/openscad",
+              "/usr/local/bin/openscad",
+              "/usr/bin/openscad-nightly",
+              "~/Applications/OpenSCAD*.AppImage",
+              "/opt/OpenSCAD*.AppImage"
+            ]
+          }
+        },
+        "host": {
+          "extract": true,
+          "project_steps": [
+            ["{package_dir}/bin/meshy-dcc-openscad-sidecar", "install-project", "{project}", "--openscad", "{dcc_path}", "--sidecar", "{package_dir}/bin/meshy-dcc-openscad-sidecar"]
+          ]
+        }
+      }
+    },
+    {
       "name": "meshy-dcc-openusd",
       "description": "OpenUSD connector, Linux test entry",
       "dcc": ["openusd"],

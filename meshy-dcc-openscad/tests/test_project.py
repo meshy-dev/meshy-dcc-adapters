@@ -53,6 +53,21 @@ def test_install_refuses_a_host_outside_the_matrix(tmp_path, capsys):
     assert not (proj / ".meshy-dcc" / "launch-plan.json").exists()
 
 
+def test_install_says_why_openscad_does_not_start(tmp_path, capsys, monkeypatch):
+    openscad = _fake_openscad(tmp_path, "2021.01")
+    openscad.write_text("#!/bin/sh\necho 'libfuse.so.2 is missing' >&2\nexit 127\n", encoding="utf-8")
+    sidecar = tmp_path / "sidecar"
+    sidecar.write_text("", encoding="utf-8")
+    argv = [str(tmp_path), "--openscad", str(openscad), "--sidecar", str(sidecar)]
+    assert project.install_project(argv) == 1
+    assert json.loads(capsys.readouterr().out)["error"].endswith(": libfuse.so.2 is missing")
+
+    monkeypatch.setattr(project, "SNAP", openscad.resolve())
+    assert project.install_project(argv) == 1
+    assert "Snap" in json.loads(capsys.readouterr().out)["error"]
+    assert not (tmp_path / project.LAUNCH_PLAN).exists()
+
+
 def test_serve_puts_the_project_first_among_the_roots(tmp_path):
     other = str(tmp_path / "meshy-downloads")
     roots = project._roots(tmp_path, os.pathsep.join([other, str(tmp_path)]))

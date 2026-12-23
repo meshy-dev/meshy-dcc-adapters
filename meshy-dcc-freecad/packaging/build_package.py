@@ -14,9 +14,9 @@ runs ``bin/meshy-dcc-freecad install`` for the project.
 Usage::
 
     python packaging/build_package.py --core-wheel <meshy_dcc_core wheel for the platform> \\
-        --platform {macos-arm64,windows-x64} --output-dir dist [--python-archive <tar.gz>]
+        --platform {macos-arm64,windows-x64,linux-x64} --output-dir dist [--python-archive <tar.gz>]
 
-Both platforms build on any machine: the CPython is a pinned archive, and the
+Every platform builds on any machine: the CPython is a pinned archive, and the
 wheels are installed for the target platform without running its interpreter.
 """
 
@@ -55,6 +55,15 @@ PLATFORMS = {
         "launcher": "bin/meshy-dcc-freecad.cmd",
         "script": '@echo off\r\n"%~dp0..\\python\\python.exe" -I -m meshy_dcc_freecad %*\r\n',
     },
+    "linux-x64": {
+        "archive": "cpython-3.11.15%2B20260504-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "sha256": "bf4e35eb4e54f09c2cfc8519641559a53ad7fc7390490f46cb14a7a086a7f9be",
+        "triple": "x86_64-manylinux_2_28",
+        "site": "lib/python3.11/site-packages",
+        "launcher": "bin/meshy-dcc-freecad",
+        "script": '#!/bin/sh\nhere=$(cd "$(dirname "$0")" && pwd)\n'
+        'exec "$here/../python/bin/python3.11" -I -m meshy_dcc_freecad "$@"\n',
+    },
 }
 # Not needed by the service: tests, GUI toolkits, headers, pip and build tools.
 EXCLUDED = shutil.ignore_patterns(
@@ -76,6 +85,7 @@ EXCLUDED = shutil.ignore_patterns(
     "pkgconfig",
     "libtcl*",
     "libtk*",
+    "libpython*.so*",
     "share",
     "Scripts",
     "libs",
@@ -111,7 +121,9 @@ def build(platform: str, core_wheel: Path, python_archive: Path | None, output_d
         if digest != spec["sha256"]:
             raise SystemExit(f"{python_archive}: sha256 {digest}, expected {spec['sha256']}")
         with tarfile.open(python_archive) as archive:
-            archive.extractall(work / "cpython", filter="data")
+            # Not the Linux build's terminfo: its names clash on a case-insensitive disk.
+            members = (member for member in archive if "/share/terminfo/" not in member.name)
+            archive.extractall(work / "cpython", members, filter="data")
 
         stage = work / "package"
         shutil.copytree(

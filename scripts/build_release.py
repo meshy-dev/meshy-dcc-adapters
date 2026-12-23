@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PLATFORMS = ("macos-arm64", "windows-x64", "linux-x64")
 ONLY = {"3dsmax": ("windows-x64",)}
 # Hosts with a Linux build. Add one after its package is tested on Linux.
-LINUX = {"openusd"}
+LINUX = {"blender", "freecad", "openscad", "openusd"}
 WHEEL_GLOB = {
     "macos-arm64": "meshy_dcc_core-*-macosx_*_arm64.whl",
     "windows-x64": "meshy_dcc_core-*-win_amd64.whl",

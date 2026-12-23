@@ -9,6 +9,9 @@ on:
     paths:
       - .github/workflows/linux.yml
       - scripts/**
+      - meshy-dcc-blender/**
+      - meshy-dcc-freecad/**
+      - meshy-dcc-openscad/**
       - meshy-dcc-openusd/**
   workflow_dispatch:
 
@@ -51,7 +54,7 @@ jobs:
 
       - name: Build
         run: |
-          for host in openusd; do
+          for host in blender freecad openscad openusd; do
             uv run --python 3.11 --no-project python scripts/build_release.py "$host" \
               --platform linux-x64 --core-wheel-dir core --out "out/$host"
           done
@@ -59,35 +62,122 @@ jobs:
         with:
           name: linux
           path: |
-            core/meshy-dcc
+            core/*
             out/*/*.zip
           if-no-files-found: error
 
+  # The connector's own tests, on Linux.
+  test:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [blender, freecad, openscad, openusd]
+    name: test (${{ matrix.host }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+      - run: |
+          uv venv --python 3.11 .venv
+          uv pip install --no-deps core/*.whl -e "./meshy-dcc-${{ matrix.host }}"
+          uv pip install pytest pytest-xdist pyyaml 'jsonschema>=4.18' packaging usd-core==26.8 opentimelineio
+      - working-directory: meshy-dcc-${{ matrix.host }}
+        env:
+          PYTHONPATH: "src:."
+        run: ../.venv/bin/python -m pytest -q -n auto tests
+
+  # The real application, installed the way its users install it.
   use:
     needs: package
     strategy:
       fail-fast: false
       matrix:
-        host: [openusd]
-    name: use (${{ matrix.host }})
+        include:
+          - {name: OpenUSD, host: openusd}
+          - name: Blender 4.5
+            host: blender
+            url: https://download.blender.org/release/Blender4.5/blender-4.5.18-linux-x64.tar.xz
+            sha256: 1109ac2261edee8d1074283ddefc6f150a7590e1d6c73ac00144ce64cc81ffad
+            app: /opt/blender-4.5.18-linux-x64/blender
+          - name: Blender 5.2
+            host: blender
+            url: https://download.blender.org/release/Blender5.2/blender-5.2.6-linux-x64.tar.xz
+            sha256: cb46b4a3f2cb033e4a1813d024ca5b184bd8738194e5aca8e6d313cd8a4cde4e
+            app: /opt/blender-5.2.6-linux-x64/blender
+          - name: FreeCAD 1.1 AppImage
+            host: freecad
+            url: https://github.com/FreeCAD/FreeCAD/releases/download/1.1.4/FreeCAD_1.1.4-Linux-x86_64-py311.AppImage
+            sha256: f6dc6ba676e5ac96a565ebc8d657232f94c6158e85b4352141bd1a46f6b43434
+            app: FreeCAD_1.1.4-Linux-x86_64-py311.AppImage
+          - name: FreeCAD 1.0 Debian
+            host: freecad
+            container: debian:13
+            packages: freecad
+            app: /usr/bin/freecadcmd
+          - name: OpenSCAD 2021.01 Ubuntu
+            host: openscad
+            packages: openscad
+            app: /usr/bin/openscad
+          - name: OpenSCAD 2026.10 AppImage
+            host: openscad
+            url: https://files.openscad.org/snapshots/OpenSCAD-2026.10.31-x86_64.AppImage
+            sha256: ce845e4311116ee906aa4ce271b73508a68630c81de4e2ef0685328aec015aab
+            app: OpenSCAD-2026.10.31-x86_64.AppImage
+    name: use (${{ matrix.name }})
     runs-on: ubuntu-22.04
+    container: ${{ matrix.container }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/download-artifact@v4
         with:
           name: linux
+      - name: Install the application
+        env:
+          URL: ${{ matrix.url }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          root=; [ "$(id -u)" = 0 ] || root=sudo
+          $root apt-get update -q
+          # A display with software OpenGL, what the archives need from the system, and FUSE for AppImages.
+          $root apt-get install -qy --no-install-recommends ca-certificates curl procps python3 xauth xvfb xz-utils \
+            libegl1 libfuse2* libgl1 libgl1-mesa-dri libsm6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1 \
+            ${{ matrix.packages }}
+          if [ -n "$URL" ]; then
+            curl -fsSL --retry 3 -O "$URL"
+            echo "$SHA256  ${URL##*/}" | sha256sum -c
+            case "$URL" in *.tar.xz) $root tar -xf "${URL##*/}" -C /opt ;; esac
+          fi
       - name: Install, import, stop and remove through Meshy DCC Core
         run: |
           chmod +x core/meshy-dcc
-          python3 -u scripts/linux_e2e.py ${{ matrix.host }} \
-            --package out/${{ matrix.host }}/meshy-dcc-${{ matrix.host }}-linux-x64.zip --core core/meshy-dcc
-      # Rocky Linux 8 has the oldest glibc the packages support, 2.28.
-      - name: Start on Rocky Linux 8
-        if: ${{ !cancelled() }}
-        run: |
-          unzip -q out/${{ matrix.host }}/*.zip -d package
-          docker run --rm -v "$PWD/package:/package:ro" rockylinux/rockylinux:8 sh -euc '
+          xvfb-run -a python3 -u scripts/linux_e2e.py ${{ matrix.host }} \
+            --package out/${{ matrix.host }}/meshy-dcc-${{ matrix.host }}-linux-x64.zip --core core/meshy-dcc \
+            ${{ matrix.app && format('--app {0}', matrix.app) }}
+
+  # Rocky Linux 8 has the oldest glibc the packages support, 2.28.
+  rocky:
+    needs: package
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+      - run: |
+          for zip in out/*/*.zip; do unzip -q "$zip" -d "packages/$(basename "$(dirname "$zip")")"; done
+          # Blender loads Core with its own Python; the OpenUSD package's stands in for it.
+          unzip -q packages/blender/wheels/*.whl -d packages/blender/core
+          docker run --rm -v "$PWD/packages:/p:ro" rockylinux/rockylinux:8 sh -euxc '
             getconf GNU_LIBC_VERSION
-            /package/python/bin/python3.11 -I -c "import meshy_dcc_core._core as core; print(core.__file__)"
-            /package/bin/meshy-dcc-openusd verify --json'
+            load="import meshy_dcc_core._core as core; print(core.__file__)"
+            for host in freecad openscad openusd; do /p/$host/python/bin/python3.11 -I -c "$load"; done
+            PYTHONPATH=/p/blender/core /p/openusd/python/bin/python3.11 -c "$load"
+            /p/openusd/bin/meshy-dcc-openusd verify --json
+            /p/openscad/bin/meshy-dcc-openscad-sidecar --help
+            /p/freecad/bin/meshy-dcc-freecad --help'

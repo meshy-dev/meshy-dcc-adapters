@@ -21,6 +21,8 @@ from .compat import SUPPORTED, unsupported_reason
 LAUNCH_PLAN = Path(".meshy-dcc") / "launch-plan.json"
 EXECUTABLE_ENV = "MESHY_DCC_OPENSCAD_EXECUTABLE"
 ROOTS_ENV = "MESHY_DCC_OPENSCAD_ALLOWED_ROOTS"
+#: What every program in /snap/bin links to.
+SNAP = Path("/usr/bin/snap")
 
 
 def install_project(argv: Sequence[str]) -> int:
@@ -37,6 +39,11 @@ def install_project(argv: Sequence[str]) -> int:
             raise ValueError("project is not a directory: %s" % project)
         if not sidecar.is_file():
             raise ValueError("sidecar not found: %s" % sidecar)
+        if args.openscad.resolve() == SNAP:
+            raise ValueError(
+                "the Snap build of OpenSCAD cannot read the connector's files; "
+                "use the AppImage or your distribution's package"
+            )
         cli = OpenscadCli(str(args.openscad.absolute()), allowed_roots=[project])
         if cli.executable is None:
             raise ValueError("OpenSCAD executable not found: %s" % args.openscad)
@@ -44,7 +51,11 @@ def install_project(argv: Sequence[str]) -> int:
         verdict = status["host_matrix"]
         report["openscad"] = {"path": cli.executable, "version": status.get("version")}
         if not status["ready"]:
-            raise ValueError("OpenSCAD did not answer --version: %s" % cli.executable)
+            # An AppImage that cannot start says why, for example that FUSE is missing.
+            raise ValueError(
+                "OpenSCAD did not answer --version: %s: %s"
+                % (cli.executable, status.get("version") or "no output")
+            )
         if verdict["status"] != SUPPORTED:
             raise ValueError(unsupported_reason(verdict))
         plan = {
