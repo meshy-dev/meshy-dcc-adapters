@@ -3,6 +3,10 @@
 ## 0.1.5 (Unreleased)
 
 - Bundle Meshy DCC Core 0.4.2: with the background service installed, a gateway started by this connector no longer stops when idle.
+- A GLB with flat parts imports. FreeCAD joins triangles that lie in one plane, and the import refused
+  those as "not a triangle"; flat parts can now have fewer triangles than the file, with the same surface.
+- A GLB with points, lines, triangle strips or fans, or with compressed geometry such as Draco, is refused
+  with the reason before FreeCAD starts. FreeCAD would leave those parts out.
 
 ## 0.1.4 (2026-12-15)
 

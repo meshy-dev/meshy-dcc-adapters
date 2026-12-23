@@ -3,15 +3,21 @@
 import json
 import os
 import struct
+import sys
+import types
 from pathlib import Path
 
 import pytest
 
+from meshy_dcc_freecad import freecad_driver
 from meshy_dcc_freecad.bridge import BridgeError, FreecadBridge
 
 
-def write_glb(path: Path) -> Path:
-    """A tetrahedron with 1 m edges along the axes, as a Meshy GLB stores it (metres)."""
+def write_glb(path: Path, edit=lambda document: None) -> Path:
+    """A tetrahedron with 1 m edges along the axes, as a Meshy GLB stores it (metres).
+
+    ``edit`` changes the glTF document before it is written.
+    """
     positions = b"".join(
         struct.pack("<3f", *p) for p in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
     )
@@ -40,6 +46,7 @@ def write_glb(path: Path) -> Path:
             {"bufferView": 1, "componentType": 5123, "count": 12, "type": "SCALAR"},
         ],
     }
+    edit(document)
     text = json.dumps(document).encode()
     text += b" " * (-len(text) % 4)
     body = struct.pack("<II", len(text), 0x4E4F534A) + text
@@ -62,6 +69,92 @@ def test_the_gate_takes_glb_and_refuses_gltf(tmp_path, monkeypatch):
         bridge.import_geometry(str(document), str(tmp_path / "model.gltf"), "Other")
 
 
+def _primitive(**values):
+    return lambda document: document["meshes"][0]["primitives"][0].update(values)
+
+
+def _positions(**values):
+    return lambda document: document["accessors"][0].update(values)
+
+
+@pytest.mark.parametrize(
+    ("edit", "reason"),
+    [
+        (_primitive(mode=0), "holds points"),
+        (_primitive(mode=1), "holds lines"),
+        (_primitive(mode=2), "holds a line loop"),
+        (_primitive(mode=3), "holds a line strip"),
+        (_primitive(mode=5), "holds a triangle strip"),
+        (_primitive(mode=6), "holds a triangle fan"),
+        (
+            lambda document: document["meshes"].append(
+                {"primitives": [{"attributes": {"POSITION": 0}, "mode": 1}]}
+            ),
+            "holds lines",
+        ),
+        (
+            lambda document: document.update(extensionsUsed=["KHR_draco_mesh_compression"]),
+            "KHR_draco_mesh_compression",
+        ),
+        (
+            lambda document: document.update(extensionsRequired=["EXT_meshopt_compression"]),
+            "EXT_meshopt_compression",
+        ),
+        (_positions(componentType=5122), "quantized or sparse"),
+        (_positions(sparse={"count": 1}), "quantized or sparse"),
+        (lambda document: document.pop("accessors"), "Cannot read"),
+    ],
+)
+def test_a_glb_freecad_would_import_only_in_part_is_refused(tmp_path, monkeypatch, edit, reason):
+    bridge = FreecadBridge(allowed_roots=[tmp_path])
+    monkeypatch.setattr(bridge, "_mutate_document", lambda *args: pytest.fail("FreeCAD was called"))
+    model = write_glb(tmp_path / "model.glb", edit)
+
+    with pytest.raises(BridgeError, match=reason):
+        bridge.import_geometry(str(tmp_path / "scene.FCStd"), str(model), "Model")
+
+
+@pytest.mark.parametrize("content", [b"not a model", b"glTF", b"glTF" + bytes(12) + b"JSON{"])
+def test_a_file_that_is_not_a_glb_is_refused(tmp_path, content):
+    (tmp_path / "model.glb").write_bytes(content)
+    with pytest.raises(BridgeError, match="Cannot read"):
+        FreecadBridge(allowed_roots=[tmp_path]).import_geometry(
+            str(tmp_path / "scene.FCStd"), str(tmp_path / "model.glb"), "Model"
+        )
+
+
+def test_a_glb_with_explicit_triangles_is_accepted(tmp_path, monkeypatch):
+    bridge = FreecadBridge(allowed_roots=[tmp_path])
+    monkeypatch.setattr(bridge, "_mutate_document", lambda *args: {"object": "Model"})
+    model = write_glb(tmp_path / "model.glb", _primitive(mode=4))
+    assert bridge.import_geometry(str(tmp_path / "scene.FCStd"), str(model), "Model")
+
+
+def test_a_face_joined_from_coplanar_triangles_is_triangulated_again(monkeypatch):
+    """FreeCAD hands two triangles of one plane over as a single four-cornered face."""
+    corners = [(0, 0, 0), (1000, 0, 0), (1000, 2000, 0), (0, 2000, 0)]
+    face = types.SimpleNamespace(Vertexes=corners, Area=2e6)
+    shape = types.SimpleNamespace(
+        Faces=[face], tessellate=lambda deflection: (corners, [(0, 1, 2), (0, 2, 3)])
+    )
+    node = types.SimpleNamespace(TypeId="Part::Feature", getParentGeoFeatureGroup=lambda: None)
+    scratch = types.SimpleNamespace(Name="Scratch", Objects=[node])
+    app = types.SimpleNamespace(
+        newDocument=lambda *args, **kwargs: scratch, closeDocument=lambda name: None
+    )
+    for name, attributes in {
+        "Import": {"insert": lambda path, document: None},
+        "Mesh": {"Mesh": lambda triangles: triangles},
+        "Part": {"getShape": lambda obj: shape, "makeCompound": lambda faces: shape},
+    }.items():
+        monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(**attributes))
+
+    mesh, area = freecad_driver._read_glb_mesh(app, "model.glb")
+
+    assert mesh == [[corners[0], corners[1], corners[2]], [corners[0], corners[2], corners[3]]]
+    assert area == 2e6
+
+
 @pytest.mark.freecad
 @pytest.mark.skipif(
     not os.environ.get("FREECAD_TEST_EXECUTABLE"), reason="FREECAD_TEST_EXECUTABLE is not set"
@@ -73,7 +166,7 @@ def test_real_glb_lands_as_a_mesh_in_millimetres(tmp_path):
 
     result = bridge.import_geometry(str(document), str(write_glb(tmp_path / "tetra.glb")), "Tetra")
 
-    assert "source.triangles" in result["verified"]
+    assert "source.area" in result["verified"]
     inspected = bridge.inspect_document(str(document))
     (tetra,) = [item for item in inspected["objects"] if item["name"] == "Tetra"]
     assert tetra["type_id"] == "Mesh::Feature"

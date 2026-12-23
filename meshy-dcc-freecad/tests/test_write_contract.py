@@ -1095,6 +1095,24 @@ def test_import_geometry_accepts_a_mesh_inside_the_source_envelope(host, tmp_pat
     assert "source.mesh_counts" in result["verified"]
 
 
+def test_import_geometry_refuses_when_a_glb_lost_surface(host, tmp_path, monkeypatch):
+    doc, path = _document(host, tmp_path)
+    source = tmp_path / "model.glb"
+    source.write_bytes(b"glTF")
+    landed = _Mesh()
+    landed.Facets = [types.SimpleNamespace(Area=0.5)] * 11
+    monkeypatch.setattr(freecad_driver, "_read_glb_mesh", lambda app, path: (_Mesh(), 6.0))
+    _new_objects_land_with(doc, Mesh=landed)
+
+    with pytest.raises(write_contract.WriteVerificationError) as excinfo:
+        freecad_driver.model_import_geometry(
+            {"document_path": path, "input_path": str(source), "object_name": "ImportedMesh"}
+        )
+
+    error = _mismatch(excinfo)
+    assert (error.check, error.expected, error.actual) == ("source.area", 6.0, 5.5)
+
+
 def test_import_geometry_refuses_when_the_mesh_lost_facets(host, tmp_path):
     """Containment is one-directional, so the counts are what catch this.
 

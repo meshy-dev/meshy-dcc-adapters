@@ -20,7 +20,7 @@ _SIBLING_MODULES = {}
 _IMPORT_MESH_SUFFIXES = ("stl", "obj")
 
 # GLB (binary glTF, what Meshy exports) is read through FreeCAD's Import module,
-# which converts metres to millimetres and builds one face per triangle, and
+# which converts metres to millimetres and joins triangles of one plane, and
 # lands as a Mesh::Feature: geometry only, materials and textures are dropped.
 # Only the self-contained binary form: a .gltf names side files by URI, which
 # could pull data from outside the allowed roots.
@@ -2026,7 +2026,12 @@ def model_boolean_operation(params):
 
 
 def _read_glb_mesh(app, path):
-    """Read a GLB's triangles into a mesh, returning it with the source triangle count."""
+    """Read a GLB's triangles into a mesh, returning it with the source surface area.
+
+    FreeCAD joins neighbouring triangles that lie in one plane into one face, so
+    flat parts are triangulated again here: the triangles can differ from the
+    file's, the surface cannot.
+    """
     import Import
     import Mesh
     import Part
@@ -2043,13 +2048,12 @@ def _read_glb_mesh(app, path):
         faces = [face for shape in shapes for face in shape.Faces]
         if not faces:
             raise ValueError("The GLB file holds no triangles")
-        if any(len(face.Vertexes) != 3 for face in faces):
-            raise ValueError("The GLB file holds a primitive that is not a triangle")
+        area = sum(face.Area for face in faces)
         points, triangles = Part.makeCompound(faces).tessellate(0.01)
     finally:
         _close_document(app, scratch)
     mesh = Mesh.Mesh([[points[a], points[b], points[c]] for a, b, c in triangles])
-    return mesh, len(faces)
+    return mesh, area
 
 
 def model_import_geometry(params):
@@ -2087,7 +2091,7 @@ def model_import_geometry(params):
             # Read and reject the source before creating an object for it, so a
             # failed import leaves no half-initialised object behind.
             if is_glb:
-                mesh, source_triangles = _read_glb_mesh(App, input_path)
+                mesh, source_area = _read_glb_mesh(App, input_path)
             else:
                 mesh = Mesh.Mesh(input_path)
             if not getattr(mesh, "CountPoints", 0):
@@ -2148,13 +2152,15 @@ def model_import_geometry(params):
                 "the source file, so part of the import was dropped.",
             )
             if is_glb:
-                read_back.check(
-                    facets == source_triangles,
-                    "source.triangles",
-                    source_triangles,
-                    facets,
-                    "The imported mesh holds a different triangle count than the "
+                read_back.numbers(
+                    "source.area",
+                    source_area,
+                    # Not mesh.Area: FreeCAD adds that up in single precision, which
+                    # is off by more than the tolerance on a dense mesh.
+                    math.fsum(facet.Area for facet in mesh.Facets),
+                    "The imported mesh covers a different surface area than the "
                     "GLB file, so part of the model was dropped.",
+                    rel_tolerance=1e-3,
                 )
             landed_box = getattr(mesh, "BoundBox", None)
             if source_box is not None:

@@ -53,6 +53,16 @@ _RENDER_SUFFIX = ".png"
 _EXCHANGE_SUFFIXES = {".brep", ".brp", ".iges", ".igs", ".obj", ".step", ".stl", ".stp"}
 _IMPORT_SUFFIXES = _EXCHANGE_SUFFIXES | {".glb"}
 _EXPORT_SUFFIXES = _EXCHANGE_SUFFIXES | {".3mf"}
+# glTF primitive modes, by number. FreeCAD's glTF reader takes triangles only.
+_GLB_MODES = (
+    "points",
+    "lines",
+    "a line loop",
+    "a line strip",
+    "triangles",
+    "a triangle strip",
+    "a triangle fan",
+)
 _OBJECT_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 # Document discovery bounds. A listing is a filesystem walk, so the only thing
@@ -141,6 +151,51 @@ class BridgeError(RuntimeError):
     def __init__(self, message: str, code: Optional[str] = None) -> None:
         super().__init__(message)
         self.code = code
+
+
+def _unreadable_in_glb(document: dict[str, Any]) -> Optional[str]:
+    """What in a glTF document FreeCAD cannot read, or ``None``."""
+    required = document.get("extensionsRequired", [])
+    for name, users in (
+        # Its data hides the plain copy a file may carry, so any use counts.
+        ("KHR_draco_mesh_compression", document.get("extensionsUsed", [])),
+        ("EXT_meshopt_compression", required),
+        ("KHR_meshopt_compression", required),
+        ("EXT_mesh_gpu_instancing", required),
+    ):
+        if name in users:
+            return name
+    for mesh in document.get("meshes", []):
+        for primitive in mesh["primitives"]:
+            mode = primitive.get("mode", 4)
+            if mode != 4:
+                return _GLB_MODES[mode]
+            positions = document["accessors"][primitive["attributes"]["POSITION"]]
+            if positions["componentType"] != 5126 or "sparse" in positions:
+                return "quantized or sparse vertex positions"
+    return None
+
+
+def _check_glb(path: Path) -> None:
+    """Refuse a GLB that FreeCAD would import only in part.
+
+    FreeCAD skips a primitive it cannot read with no more than a console
+    warning, so nothing after the import can tell that it is missing.
+    """
+    try:
+        with path.open("rb") as stream:
+            header = stream.read(20)
+            if header[:4] != b"glTF" or header[16:] != b"JSON":
+                raise ValueError("not a GLB 2.0 file")
+            size = int.from_bytes(header[12:16], "little")
+            unreadable = _unreadable_in_glb(json.loads(stream.read(size)))
+    except (AttributeError, LookupError, TypeError, ValueError) as exc:
+        raise BridgeError("Cannot read the GLB file %s: %r" % (path, exc)) from exc
+    if unreadable:
+        raise BridgeError(
+            "The GLB file holds %s, which FreeCAD cannot read; export the model again as "
+            "uncompressed triangles" % unreadable
+        )
 
 
 class BridgeTimeoutError(BridgeError):
@@ -2359,6 +2414,8 @@ class FreecadBridge:
         timeout_secs: float = 600,
     ) -> dict[str, Any]:
         source = self._input_path(input_path, _IMPORT_SUFFIXES)
+        if source.suffix.lower() == ".glb":
+            _check_glb(source)
         return self._mutate_document(
             "model.import_geometry",
             document_path,

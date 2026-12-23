@@ -43,9 +43,13 @@ coordinates with no `Placement` to invert.
 Geometry import supports STEP, IGES, BREP, STL, OBJ and GLB; export supports
 STEP, IGES, BREP, STL, OBJ and 3MF. A GLB (the format Meshy models download in)
 lands as a `Mesh::Feature` converted from metres to millimetres and from
-glTF's Y-up to FreeCAD's Z-up, with every triangle and without materials or
-textures; the source file must sit inside the allowed roots like any other
-input. Only the self-contained `.glb` form is accepted, not `.gltf`. Mesh export uses explicit bounded tessellation
+glTF's Y-up to FreeCAD's Z-up, without materials or textures. FreeCAD joins
+triangles that lie in one plane, so flat parts can end up with fewer triangles
+than the file; the surface stays the same, and the reported `facets` is the
+count after the import. A GLB with points, lines, triangle strips or fans, or
+with compressed geometry (Draco, meshopt, quantized positions), is refused
+because FreeCAD would leave those parts out. The source file must sit inside the
+allowed roots like any other input. Only the self-contained `.glb` form is accepted, not `.gltf`. Mesh export uses explicit bounded tessellation
 settings. No inline Python is accepted here — the typed tools accept arguments,
 never source text. The one escape hatch is `freecad-session`'s `run_script`,
 which takes a **path to a script file** and runs it in a disposable FreeCAD
