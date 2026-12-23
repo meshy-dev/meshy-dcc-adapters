@@ -35,9 +35,13 @@ This writes `launch-plans/roblox.json` under the Core registry and installs
 `%LOCALAPPDATA%\Roblox\Plugins` on Windows. Restart Studio after installing
 or updating the plugin. Allow local connections if Studio prompts you.
 Send To can now connect to an open place or start Studio.
-Connecting or starting Studio from Send To on the Meshy website needs Meshy DCC
-Core 0.4.2 or later. On an earlier Core, open a place in Studio, run
-`<roblox-cli> launch` (or a project plan, below), then send the model.
+Installing 0.1.7 or later from the Meshy DCC catalog needs Meshy DCC Core 0.4.2
+or later, as does connecting or starting Studio from Send To on the Meshy
+website. On Core 0.4.1 or earlier that install is refused with a prompt to
+upgrade Core first; it does not fall back to a per-project install. An earlier
+version you already installed keeps working there: start it with
+`meshy-dcc start-instance --dcc-type roblox --project <dir>`, then send the
+model.
 `<roblox-cli> uninstall --global` removes the plan and shared plugin.
 
 The package is not on `PATH`. `<roblox-cli>` is the package's own Python with
