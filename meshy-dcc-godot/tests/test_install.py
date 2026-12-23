@@ -1,5 +1,6 @@
 import importlib
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -537,6 +538,7 @@ def test_linux_godot_is_found_where_downloads_and_steam_put_it(tmp_path, monkeyp
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"")
+        path.chmod(0o755)
         return path
 
     assert install_module._discover_godot() is None
@@ -545,6 +547,8 @@ def test_linux_godot_is_found_where_downloads_and_steam_put_it(tmp_path, monkeyp
     program("Applications/Godot_v4.4-stable_linux.x86_64")
     newest = program("Downloads/godot/Godot_v4.10-stable_mono_linux.x86_64")
     program("Applications/Godot_v4.8-stable_linux.arm64")
+    if os.name != "nt":  # where every file counts as executable
+        program("Downloads/Godot_v4.11-stable_linux.x86_64").chmod(0o644)
     assert install_module._discover_godot() == newest
 
 

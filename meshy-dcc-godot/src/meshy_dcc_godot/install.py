@@ -745,7 +745,7 @@ def _discover_linux_godot() -> Path | None:
         for folder in LINUX_FOLDERS
         for pattern in (name, f"*/{name}")
         for program in Path(folder).expanduser().glob(pattern)
-        if program.is_file()
+        if program.is_file() and os.access(program, os.X_OK)
     ]
     if found:
         return max(found, key=lambda program: _version_tuple(program.name) or ())
