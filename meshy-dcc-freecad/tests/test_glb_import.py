@@ -73,7 +73,7 @@ def test_real_glb_lands_as_a_mesh_in_millimetres(tmp_path):
 
     result = bridge.import_geometry(str(document), str(write_glb(tmp_path / "tetra.glb")), "Tetra")
 
-    assert "source.triangles" in result["verified"]
+    assert "source.area" in result["verified"]
     inspected = bridge.inspect_document(str(document))
     (tetra,) = [item for item in inspected["objects"] if item["name"] == "Tetra"]
     assert tetra["type_id"] == "Mesh::Feature"

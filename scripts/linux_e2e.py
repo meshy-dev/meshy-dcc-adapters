@@ -19,9 +19,7 @@ import argparse
 import functools
 import hashlib
 import http.server
-import itertools
 import json
-import math
 import os
 from pathlib import Path
 import shutil
@@ -33,9 +31,8 @@ import time
 import zlib
 
 CATALOG = Path(__file__).with_name("linux_catalog.json")
-# The test model: a 1 x 2 x 3 octahedron, 8 triangles, one 2 x 2 texture. No two
-# neighbours lie in one plane: FreeCAD joins such triangles when it reads a GLB,
-# and its connector refuses the result.
+# The test model: a 1 x 2 x 3 box, 12 triangles, one 2 x 2 texture. Each side is
+# two triangles in one plane, which FreeCAD joins when it reads a GLB.
 SIZE = (1.0, 2.0, 3.0)
 LOGS = ".local/share/meshy-dcc/log/"
 
@@ -57,19 +54,25 @@ def png() -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
-def octahedron() -> tuple[list[tuple[float, ...]], list[tuple[float, float]]]:
-    """The model as 24 corners, three per triangle and outward facing, with their UVs."""
+def box() -> tuple[list[tuple[float, ...]], list[tuple[float, float]]]:
+    """The box as 36 corners, three per triangle and outward facing, with their UVs."""
     points, uvs = [], []
-    for signs in itertools.product((1, -1), repeat=3):
-        corners = [tuple(signs[a] * SIZE[a] / 2 if a == axis else 0.0 for a in range(3)) for axis in range(3)]
-        points += corners if math.prod(signs) > 0 else corners[::-1]
-        uvs += [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]
+    for axis in range(3):
+        for side in (0, 1):
+            quad = []
+            for u, v in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                corner = [0, 0, 0]
+                corner[axis], corner[(axis + 1) % 3], corner[(axis + 2) % 3] = side, u, v
+                quad.append((tuple(c * s for c, s in zip(corner, SIZE)), (float(u), float(v))))
+            for index in (0, 1, 2, 0, 2, 3) if side else (0, 2, 1, 0, 3, 2):
+                points.append(quad[index][0])
+                uvs.append(quad[index][1])
     return points, uvs
 
 
 def write_usda(folder: Path) -> Path:
     """The model as a USD layer beside its texture."""
-    points, uvs = octahedron()
+    points, uvs = box()
     (folder / "model.png").write_bytes(png())
     layer = folder / "model.usda"
     layer.write_text(
@@ -83,8 +86,8 @@ def Xform "Model"
 {{
     def Mesh "Mesh" (prepend apiSchemas = ["MaterialBindingAPI"])
     {{
-        int[] faceVertexCounts = {[3] * 8}
-        int[] faceVertexIndices = {list(range(24))}
+        int[] faceVertexCounts = {[3] * 12}
+        int[] faceVertexIndices = {list(range(36))}
         point3f[] points = {points}
         texCoord2f[] primvars:st = {uvs} (interpolation = "vertex")
         uniform token subdivisionScheme = "none"
@@ -121,11 +124,11 @@ def Xform "Model"
 
 def write_glb(folder: Path) -> Path:
     """The model as a GLB with its texture inside."""
-    points, uvs = octahedron()
+    points, uvs = box()
     parts = [
         b"".join(struct.pack("<3f", *point) for point in points),
         b"".join(struct.pack("<2f", *uv) for uv in uvs),
-        struct.pack("<24H", *range(24)),
+        struct.pack("<36H", *range(36)),
         png(),
     ]
     binary, views = b"", []
@@ -142,9 +145,9 @@ def write_glb(folder: Path) -> Path:
         "textures": [{"source": 0}],
         "images": [{"bufferView": 3, "mimeType": "image/png"}],
         "accessors": [
-            {"bufferView": 0, "componentType": 5126, "count": 24, "type": "VEC3", "min": [-v / 2 for v in SIZE], "max": [v / 2 for v in SIZE]},
-            {"bufferView": 1, "componentType": 5126, "count": 24, "type": "VEC2"},
-            {"bufferView": 2, "componentType": 5123, "count": 24, "type": "SCALAR"},
+            {"bufferView": 0, "componentType": 5126, "count": 36, "type": "VEC3", "min": [0, 0, 0], "max": SIZE},
+            {"bufferView": 1, "componentType": 5126, "count": 36, "type": "VEC2"},
+            {"bufferView": 2, "componentType": 5123, "count": 36, "type": "SCALAR"},
         ],
         "bufferViews": views,
         "buffers": [{"byteLength": len(binary)}],
@@ -159,8 +162,8 @@ def write_glb(folder: Path) -> Path:
 
 def write_stl(folder: Path) -> Path:
     """The model as a binary STL."""
-    points, _ = octahedron()
-    facets = [struct.pack("<12fH", 0, 0, 0, *sum(points[i : i + 3], ()), 0) for i in range(0, 24, 3)]
+    points, _ = box()
+    facets = [struct.pack("<12fH", 0, 0, 0, *sum(points[i : i + 3], ()), 0) for i in range(0, 36, 3)]
     model = folder / "model.stl"
     model.write_bytes(bytes(80) + struct.pack("<I", len(facets)) + b"".join(facets))
     return model
@@ -193,7 +196,7 @@ class Session:
         for folder in (self.home, self.project):
             folder.mkdir()
         (self.project / "notes.txt").write_text("the user's own file\n")
-        hidden = ("XDG_", "MESHY_DCC_")
+        hidden = ("XDG_", "MESHY_DCC_", "BLENDER_")
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(hidden)} | {"HOME": str(self.home)}
         self.catalog = work / "catalog.json"
         self.package = self.serve(package)
@@ -351,7 +354,7 @@ def openusd(session: Session) -> None:
     session.call("meshy_openusd__import_model", model_path=str(model))
     found = session.call("meshy_openusd__inspect_model")["context"]
     counts = [found[key] for key in ("mesh_count", "face_count", "point_count", "texture_count", "complete")]
-    expect("the connector reads back", counts, [1, 8, 24, 1, True])
+    expect("the connector reads back", counts, [1, 12, 36, 1, True])
     session.stop("meshy_openusd__inspect_model")
 
     reopened = session.python("""
@@ -404,13 +407,14 @@ json.dump([len(model.data.loop_triangles), [round(v, 3) for v in model.dimension
            [[*i.size, i.packed_file is not None] for i in images]], open(os.environ["RESULT"], "w"))
 """)  # fmt: skip
     # glTF is Y-up and Blender Z-up.
-    expect("Blender reopens the scene: triangles, size, textures", reopened, [8, [1, 3, 2], [[2, 2, True]]])
+    expect("Blender reopens the scene: triangles, size, textures", reopened, [12, [1, 3, 2], [[2, 2, True]]])
 
     subprocess.run(
         [str(session.app), "--command", "extension", "remove", "user_default.meshy_dcc_blender"],
         env=session.env, check=True,
     )  # fmt: skip
     (session.data / "installs/blender.json").unlink()
+    (session.home / ".meshy-dcc/registry/launch-plans/blender.json").unlink()
     left = [name for name in files(session.home) if "meshy" in name and "blender" in name and not name.startswith(LOGS)]
     expect("connector files left at home", left, [])
     expect("the user's script stays", mine.read_text(), "# the user's own script\n")
@@ -446,7 +450,7 @@ json.dump([[o.Name, o.Mesh.CountFacets, [round(v, 2) for v in (o.Mesh.BoundBox.X
 """)
     reopened = session.app_json(*(["freecadcmd"] if session.app.suffix == ".AppImage" else []), str(script))
     # FreeCAD is Z-up and works in millimetres; it keeps no materials of a mesh.
-    expect("FreeCAD reopens the document: triangles, size", reopened, [["Model", 8, [1000, 3000, 2000]]])
+    expect("FreeCAD reopens the document: triangles, size", reopened, [["Model", 12, [1000, 3000, 2000]]])
     session.remove()
     expect("the project keeps the user's files", files(session.project).items() >= before.items(), True)
     expect("and the document", sorted(files(session.project).keys() - before.keys()), ["scene.FCStd"])
@@ -478,7 +482,7 @@ def openscad(session: Session) -> None:
     session.stop("openscad_pipeline__get_status")
 
     # STL carries triangles only: no texture to look for.
-    expect("the exported STL: triangles, size", read_stl(stl), (8, list(SIZE)))
+    expect("the exported STL: triangles, size", read_stl(stl), (12, list(SIZE)))
     expect("the preview's size", struct.unpack_from(">II", preview.read_bytes(), 16), (200, 100))
     session.remove()
     expect("the project keeps the user's files", files(session.project).items() >= before.items(), True)

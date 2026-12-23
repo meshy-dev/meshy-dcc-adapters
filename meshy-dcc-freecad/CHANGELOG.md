@@ -4,6 +4,8 @@
 
 - Linux x86_64 package, tested with the FreeCAD 1.1.4 AppImage and Debian's FreeCAD 1.0.
 - A FreeCAD AppImage works as the FreeCAD to use, and stopping a call ends everything the AppImage started.
+- A GLB with flat parts imports. FreeCAD joins triangles that lie in one plane, and the import refused
+  those as "not a triangle".
 - A Snap FreeCAD is refused with the reason: it cannot read the connector's files.
 
 ## 0.1.5 (Unreleased)

@@ -62,6 +62,7 @@ To remove it, quit Blender and run:
 ```bash
 blender --command extension remove user_default.meshy_dcc_blender
 rm ~/.local/share/meshy-dcc/installs/blender.json
+rm ~/.meshy-dcc/registry/launch-plans/blender.json
 ```
 
 ## Host support boundary
