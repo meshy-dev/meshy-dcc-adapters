@@ -14,9 +14,9 @@ runs ``bin/meshy-dcc-openusd install-project``.
 Usage::
 
     python packaging/build_package.py --core-wheel <meshy_dcc_core wheel> \\
-        --platform {macos-arm64,windows-x64} --output-dir dist [--python-archive <tar.gz>]
+        --platform {macos-arm64,windows-x64,linux-x64} --output-dir dist [--python-archive <tar.gz>]
 
-Both platforms build on any machine: the CPython is a pinned archive and the
+Every platform builds on any machine: the CPython is a pinned archive and the
 wheels are installed for the target platform without running its interpreter.
 """
 
@@ -54,6 +54,15 @@ PLATFORMS = {
         "launcher": "bin/meshy-dcc-openusd.cmd",
         "script": '@echo off\r\n"%~dp0..\\python\\python.exe" -I -m meshy_dcc_openusd %*\r\n',
     },
+    "linux-x64": {
+        "archive": "cpython-3.11.15%2B20260504-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "sha256": "bf4e35eb4e54f09c2cfc8519641559a53ad7fc7390490f46cb14a7a086a7f9be",
+        "triple": "x86_64-manylinux_2_28",
+        "site": "lib/python3.11/site-packages",
+        "launcher": "bin/meshy-dcc-openusd",
+        "script": '#!/bin/sh\nhere=$(cd "$(dirname "$0")" && pwd)\n'
+        'exec "$here/../python/bin/python3.11" -I -m meshy_dcc_openusd "$@"\n',
+    },
 }
 # Pixar's OpenUSD Python bindings. 26.8 is the newest release the repository's
 # pinned PyPI date (scripts/build_release.py EXCLUDE_NEWER) resolves; it has no
@@ -78,6 +87,7 @@ EXCLUDED = shutil.ignore_patterns(
     "pkgconfig",
     "libtcl*",
     "libtk*",
+    "libpython*.so*",
     "setuptools*",
     "_distutils_hack",
     "distutils-precedence.pth",
@@ -98,6 +108,13 @@ EXCLUDED = shutil.ignore_patterns(
 )
 
 
+def without_terminfo(member: tarfile.TarInfo, path: str) -> "tarfile.TarInfo | None":
+    """Skip the Linux CPython's terminfo: its names clash on case-insensitive disks."""
+    if member.name.startswith("python/share/terminfo/"):
+        return None
+    return tarfile.data_filter(member, path)
+
+
 def python_archive(platform: str, given: "Path | None", work: Path) -> Path:
     spec = PLATFORMS[platform]
     archive = given or work / "python.tar.gz"
@@ -116,7 +133,7 @@ def build(core_wheel: Path, platform: str, output_dir: Path, archive: "Path | No
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
         with tarfile.open(python_archive(platform, archive, work)) as bundle:
-            bundle.extractall(work / "cpython", filter="data")
+            bundle.extractall(work / "cpython", filter=without_terminfo)
         stage = work / "package"
         shutil.copytree(work / "cpython" / "python", stage / "python", ignore=EXCLUDED)
         site = stage / "python" / spec["site"]

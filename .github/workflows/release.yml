@@ -3,7 +3,7 @@ name: release
 # Publishes one adapter: its builds go to the GitHub Release tagged
 # <host>-v<version> and to the Meshy CDN at
 # meshy-dcc-core/adapters/<host>/<version dir>/, under the same names
-# (meshy-dcc-<host>-<macos-arm64|windows-x64>.zip). Afterwards the core catalog
+# (meshy-dcc-<host>-<macos-arm64|windows-x64|linux-x64>.zip). Afterwards the core catalog
 # pins their URLs and SHA-256 digests (SHA256SUMS is on the Release).
 #
 # Run it by hand from the Actions tab on main with the adapter tag of a GitHub
@@ -29,8 +29,9 @@ permissions:
 
 jobs:
   build:
-    # Both platforms build here: the Windows packages take a pinned Windows
-    # CPython and win_amd64 wheels, no Windows machine needed.
+    # Every platform builds here: the Windows and Linux packages take a pinned
+    # CPython and wheels for their platform, no Windows or Linux machine needed.
+    # A Core release without a Linux wheel gives no Linux package, with a warning.
     runs-on: macos-15
     # The packaging downloads have no timeouts of their own; fail a stall, then rerun.
     timeout-minutes: 45

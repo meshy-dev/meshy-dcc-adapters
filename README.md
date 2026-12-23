@@ -37,12 +37,14 @@ diverged from it; their `LICENSE` and `NOTICE` carry the attribution.
 Each connector is released on its own, tagged `<app>-v<version>` (for example
 `blender-v0.1.0`). A release publishes the macOS and Windows builds to the
 GitHub Release and the Meshy CDN; the Meshy DCC Core install catalog then pins
-their URLs and SHA-256 digests.
+their URLs and SHA-256 digests. Connectors listed in `LINUX` in
+`scripts/build_release.py` get a Linux x86_64 build too, when the
+meshy-dcc-core release has a Linux wheel; it runs on glibc 2.28 and newer.
 
 To release: bump the connector's `pyproject.toml` version and `CHANGELOG.md`,
 push the tag `<app>-v<version>` and create its GitHub Release (a draft is
 fine), then run the `release` workflow from main with that tag and the
-meshy-dcc-core release whose wheels to bundle. Both platforms build on macOS
+meshy-dcc-core release whose wheels to bundle. Every platform builds on macOS
 with `scripts/build_release.py`, which runs the same way locally:
 
 ```sh
