@@ -502,12 +502,22 @@ def openscad(session: Session) -> None:
     expect("and what was made", made, ["on_base.png", "on_base.scad", "on_base.stl"])
 
 
-GODOT_PROJECT = """config_version=5
+# As Godot's project manager writes it.
+GODOT_PROJECT = """; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
+
+config_version=5
 
 [application]
 
 config/name="The user's game"
 run/main_scene="res://main.tscn"
+config/features=PackedStringArray("VERSION")
 
 [rendering]
 
@@ -551,7 +561,8 @@ def godot(session: Session) -> None:
     # A GLB on the outside: only Godot's own importer can tell that its mesh data is missing.
     (models / "damaged.glb").write_bytes(model.read_bytes().replace(b'"bufferView": 0', b'"bufferView": 9'))
     project_file = session.project / "project.godot"
-    project_file.write_text(GODOT_PROJECT)
+    version = subprocess.run([str(session.app), "--version"], check=True, capture_output=True, text=True).stdout
+    project_file.write_text(GODOT_PROJECT.replace("VERSION", ".".join(version.split(".")[:2])))
     (session.project / "main.tscn").write_text('[gd_scene format=3]\n\n[node name="Main" type="Node3D"]\n')
     (session.project / "mine.gd").write_text("extends Node\n")
     # The user has worked in this project before: Godot has written its own files.
@@ -599,7 +610,7 @@ def godot(session: Session) -> None:
     session.remove()
     changed = sorted(name for name, digest in before.items() if mine().get(name) != digest)
     print("".join(difflib.unified_diff(project_text.splitlines(True), project_file.read_text().splitlines(True))))
-    # The scene has the model in it now, and the editor writes project.godot in its own layout.
+    # The scene has the model in it now, and project.godot keeps an empty [autoload] section.
     expect("the user's files stay", set(changed) <= {"main.tscn", "project.godot"}, True)
     expect("so do the project's settings", godot_settings(project_file.read_text()), godot_settings(project_text))
     made = sorted(mine().keys() - before.keys())
