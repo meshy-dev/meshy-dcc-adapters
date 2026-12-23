@@ -124,7 +124,12 @@ def Xform "Box"
 def write_glb(folder: Path) -> Path:
     """The box as a GLB with its texture inside."""
     points, uvs = box()
-    parts = [b"".join(struct.pack("<3f", *p) for p in points), b"".join(struct.pack("<2f", *uv) for uv in uvs), png()]
+    parts = [
+        b"".join(struct.pack("<3f", *point) for point in points),
+        b"".join(struct.pack("<2f", *uv) for uv in uvs),
+        struct.pack("<36H", *range(36)),
+        png(),
+    ]
     binary, views = b"", []
     for part in parts:
         views.append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(part)})
@@ -134,13 +139,14 @@ def write_glb(folder: Path) -> Path:
         "scene": 0,
         "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0, "name": "Box"}],
-        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "material": 0}]}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "indices": 2, "material": 0}]}],
         "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
         "textures": [{"source": 0}],
-        "images": [{"bufferView": 2, "mimeType": "image/png"}],
+        "images": [{"bufferView": 3, "mimeType": "image/png"}],
         "accessors": [
             {"bufferView": 0, "componentType": 5126, "count": 36, "type": "VEC3", "min": [0, 0, 0], "max": SIZE},
             {"bufferView": 1, "componentType": 5126, "count": 36, "type": "VEC2"},
+            {"bufferView": 2, "componentType": 5123, "count": 36, "type": "SCALAR"},
         ],
         "bufferViews": views,
         "buffers": [{"byteLength": len(binary)}],
@@ -251,6 +257,15 @@ class Session:
         self.short = self.instance.replace("-", "")[:8]
         print(f"ok   started {self.host} instance {self.instance}")
 
+    def wait_for_import(self) -> None:
+        """Wait for the connector's next heartbeat, which declares that it can import."""
+        started = time.monotonic()
+        while '"scene_import"' not in json.dumps(self.cli("list", "--output", "json")):
+            if time.monotonic() - started > 60:
+                raise SystemExit("FAILED the connector never declared scene import")
+            time.sleep(1)
+        print(f"ok   import is offered {time.monotonic() - started:.0f} s after the start")
+
     def load(self, skill: str) -> None:
         self.cli("load-skill", skill, "--instance-id", self.instance, "--output", "json")
 
@@ -258,7 +273,9 @@ class Session:
         """Call a tool and return the result it reports."""
         slug = f"{self.host}.{self.short}.{tool}"
         report = self.cli("call", slug, "--wait", "--json", json.dumps(arguments), "--output", "json", fails=fails)
-        print(json.dumps(report)[:1500])
+        if "content" in report:  # a finished job
+            report = {"output": json.loads(report["content"][0]["text"])["result"]}
+        print(json.dumps(report)[:1000])
         return report.get("output") or report
 
     def refused(self, what: str, code: str, tool: str, **arguments) -> None:
@@ -359,6 +376,7 @@ def blender(session: Session) -> None:
 
     session.install()
     session.start()
+    session.wait_for_import()
     failed = session.cli(
         "import", "--instance-id", session.instance, "--path", str(models / "broken.glb"), "--output", "json", fails=None
     )  # fmt: skip
