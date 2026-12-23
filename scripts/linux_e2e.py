@@ -25,6 +25,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import time
 import zlib
 
 CATALOG = Path(__file__).with_name("linux_catalog.json")
@@ -160,11 +161,12 @@ class Session:
         self.catalog.write_text(json.dumps(catalog | {"entries": [entry]}))
         return self.data / "adapters" / entry["name"] / entry["version"] / package.stem
 
-    def cli(self, *args: str, fails: bool = False) -> dict:
+    def cli(self, *args: str, fails: bool | None = False) -> dict:
+        """Run meshy-dcc and return its JSON; ``fails`` is whether it must fail, None for either."""
         run = subprocess.run(
             [str(self.core), *args], env=self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600
         )
-        if (run.returncode != 0) != fails:
+        if fails is not None and (run.returncode != 0) != fails:
             raise SystemExit(f"meshy-dcc {' '.join(args)} exited with {run.returncode}\n{run.stdout}\n{run.stderr}")
         try:
             return json.loads(run.stdout)
@@ -197,38 +199,86 @@ class Session:
     def load(self, skill: str) -> None:
         self.cli("load-skill", skill, "--instance-id", self.instance, "--output", "json")
 
-    def call(self, tool: str, fails: bool = False, **arguments) -> dict:
+    def call(self, tool: str, fails: bool | None = False, **arguments) -> dict:
+        """Call a tool and return the result it reports."""
         slug = f"{self.host}.{self.short}.{tool}"
         report = self.cli("call", slug, "--wait", "--json", json.dumps(arguments), "--output", "json", fails=fails)
-        print(json.dumps(report)[:3000])
-        return report
+        print(json.dumps(report)[:1500])
+        return report.get("output") or report
 
-    def stop(self) -> None:
-        report = self.cli("stop-instance", "--dcc-type", self.host, "--instance-id", self.instance, "--output", "json")
-        print(json.dumps(report)[:1000])
+    def refused(self, what: str, code: str, tool: str, **arguments) -> None:
+        """The call fails with this stable error code and leaves the project as it was."""
+        before = files(self.project)
+        result = self.call(tool, fails=None, **arguments)
+        expect(what, (result["success"], result["error"]), (False, code))
+        expect(f"{what} changes nothing", files(self.project) == before, True)
+
+    def python(self, code: str) -> list:
+        """Run *code* in the package's own Python, outside the connector, and return the JSON it prints."""
+        command = [str(self.package / "python/bin/python3.11"), "-I", "-c", code, str(self.project)]
+        return json.loads(subprocess.run(command, env=self.env, check=True, capture_output=True, text=True).stdout)
+
+    def stop(self, tool: str) -> None:
+        """Stop the connector, then see what a call to it reports."""
+        self.cli("stop-instance", "--dcc-type", self.host, "--instance-id", self.instance, "--output", "json")
+        deadline = time.monotonic() + 30
+        while running := self.processes():
+            if time.monotonic() > deadline:
+                raise SystemExit(f"FAILED still running after the stop: {running}")
+            time.sleep(0.5)
+        print("ok   no connector process is left after the stop")
+        report = self.cli("call", f"{self.host}.{self.short}.{tool}", "--output", "json", fails=True)
+        print(f"ok   calling the stopped connector fails: {json.dumps(report)[:1500]}")
+
+    def processes(self) -> list[str]:
+        """Command lines of what runs from this session's directory, Core itself aside."""
+        listed = subprocess.run(["ps", "-eo", "args"], check=True, capture_output=True, text=True).stdout
+        return [line for line in listed.splitlines() if str(self.work) in line and str(self.core) not in line]
 
     def remove(self) -> None:
         """What the removal guide says for a per-project connector."""
         shutil.rmtree(self.project / ".meshy-dcc")
-        shutil.rmtree(self.package)
+        shutil.rmtree(self.package.parents[1])
         for record in (self.data / "installs").glob(f"{self.host}*.json"):
             record.unlink()
+        left = [str(path) for path in self.home.rglob("*") if self.host in path.name]
+        expect("connector files left at home", left, [])
 
 
 def openusd(session: Session) -> None:
     models = session.work / "models"
     models.mkdir()
     model = write_usda(models)
+    (models / "broken.usdz").write_bytes(b"not a model")
     before = files(session.project)
 
     session.install("--project", str(session.project))
     session.check_extracted()
     session.start()
     session.load("meshy-openusd")
-    print(session.call("meshy_openusd__import_model", model_path=str(model)))
-    session.stop()
+    session.refused(
+        "a broken file", "model_unreadable", "meshy_openusd__import_model", model_path=str(models / "broken.usdz")
+    )
+    session.call("meshy_openusd__import_model", model_path=str(model))
+    found = session.call("meshy_openusd__inspect_model")["context"]
+    counts = [found[key] for key in ("mesh_count", "face_count", "point_count", "texture_count", "complete")]
+    expect("the connector reads back", counts, [1, 12, 36, 1, True])
+    session.stop("meshy_openusd__inspect_model")
+
+    reopened = session.python("""
+import json, sys
+from pxr import Usd, UsdGeom, UsdShade
+stage = Usd.Stage.Open(sys.argv[1] + "/scene.usda")
+meshes = [prim for prim in stage.Traverse() if prim.IsA(UsdGeom.Mesh)]
+box = UsdGeom.BBoxCache(0, ["default"]).ComputeWorldBound(stage.GetPseudoRoot()).ComputeAlignedRange()
+textures = [UsdShade.Shader(prim).GetInput("file").Get() for prim in stage.Traverse()
+            if prim.IsA(UsdShade.Shader) and UsdShade.Shader(prim).GetInput("file")]
+print(json.dumps([len(meshes), list(box.GetSize()), [bool(texture.resolvedPath) for texture in textures]]))
+""")
+    expect("OpenUSD reopens the scene: meshes, size, textures found", reopened, [1, list(SIZE), [True]])
     session.remove()
-    expect("files left in the project", files(session.project), before)
+    expect("the project keeps the user's files", files(session.project).items() >= before.items(), True)
+    expect("and the imported model", sorted(files(session.project)), ["assets/box.usdz", "notes.txt", "scene.usda"])
 
 
 HOSTS = {"openusd": openusd}
