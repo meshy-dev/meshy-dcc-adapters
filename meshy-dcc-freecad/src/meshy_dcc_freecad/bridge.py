@@ -154,25 +154,37 @@ class BridgeError(RuntimeError):
 
 
 def _unreadable_in_glb(document: dict[str, Any]) -> Optional[str]:
-    """What in a glTF document FreeCAD cannot read, or ``None``."""
-    required = document.get("extensionsRequired", [])
-    for name, users in (
-        # Its data hides the plain copy a file may carry, so any use counts.
-        ("KHR_draco_mesh_compression", document.get("extensionsUsed", [])),
-        ("EXT_meshopt_compression", required),
-        ("KHR_meshopt_compression", required),
-        ("EXT_mesh_gpu_instancing", required),
-    ):
-        if name in users:
+    """What FreeCAD cannot read in the scene it imports, or ``None``."""
+    for name in document.get("extensionsRequired", []):
+        if name in ("EXT_meshopt_compression", "KHR_meshopt_compression"):
             return name
-    for mesh in document.get("meshes", []):
-        for primitive in mesh["primitives"]:
+    # Like FreeCAD: the default scene, or the first one when none is named.
+    waiting = list(document["scenes"][document.get("scene", 0)].get("nodes", []))
+    seen = set()
+    while waiting:
+        index = waiting.pop()
+        if index in seen:
+            continue
+        seen.add(index)
+        node = document["nodes"][index]
+        waiting.extend(node.get("children", []))
+        if "mesh" not in node:
+            continue
+        if "EXT_mesh_gpu_instancing" in node.get("extensions", {}):
+            return "EXT_mesh_gpu_instancing"
+        for primitive in document["meshes"][node["mesh"]]["primitives"]:
             mode = primitive.get("mode", 4)
             if mode != 4:
                 return _GLB_MODES[mode]
+            if "KHR_draco_mesh_compression" in primitive.get("extensions", {}):
+                return "KHR_draco_mesh_compression"
             positions = document["accessors"][primitive["attributes"]["POSITION"]]
-            if positions["componentType"] != 5126 or "sparse" in positions:
-                return "quantized or sparse vertex positions"
+            if positions["componentType"] != 5126:
+                return "quantized vertex positions"
+            if "sparse" in positions or (
+                "indices" in primitive and "sparse" in document["accessors"][primitive["indices"]]
+            ):
+                return "sparse vertex positions or triangles"
     return None
 
 
@@ -194,7 +206,7 @@ def _check_glb(path: Path) -> None:
     if unreadable:
         raise BridgeError(
             "The GLB file holds %s, which FreeCAD cannot read; export the model again as "
-            "uncompressed triangles" % unreadable
+            "plain, uncompressed triangles" % unreadable
         )
 
 

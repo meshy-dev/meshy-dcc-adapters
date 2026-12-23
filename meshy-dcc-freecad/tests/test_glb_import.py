@@ -73,8 +73,17 @@ def _primitive(**values):
     return lambda document: document["meshes"][0]["primitives"][0].update(values)
 
 
-def _positions(**values):
-    return lambda document: document["accessors"][0].update(values)
+def _accessor(index, **values):
+    return lambda document: document["accessors"][index].update(values)
+
+
+def _lines_in_a_second_mesh(document):
+    document["meshes"].append({"primitives": [{"attributes": {"POSITION": 0}, "mode": 1}]})
+
+
+def _lines_in_a_child_node(document):
+    _lines_in_a_second_mesh(document)
+    document["nodes"] = [{"mesh": 0, "children": [1]}, {"mesh": 1}]
 
 
 @pytest.mark.parametrize(
@@ -86,22 +95,24 @@ def _positions(**values):
         (_primitive(mode=3), "holds a line strip"),
         (_primitive(mode=5), "holds a triangle strip"),
         (_primitive(mode=6), "holds a triangle fan"),
+        (_lines_in_a_child_node, "holds lines"),
         (
-            lambda document: document["meshes"].append(
-                {"primitives": [{"attributes": {"POSITION": 0}, "mode": 1}]}
-            ),
-            "holds lines",
+            _primitive(extensions={"KHR_draco_mesh_compression": {}}),
+            "KHR_draco_mesh_compression",
         ),
         (
-            lambda document: document.update(extensionsUsed=["KHR_draco_mesh_compression"]),
-            "KHR_draco_mesh_compression",
+            lambda document: document["nodes"][0].update(
+                extensions={"EXT_mesh_gpu_instancing": {}}
+            ),
+            "EXT_mesh_gpu_instancing",
         ),
         (
             lambda document: document.update(extensionsRequired=["EXT_meshopt_compression"]),
             "EXT_meshopt_compression",
         ),
-        (_positions(componentType=5122), "quantized or sparse"),
-        (_positions(sparse={"count": 1}), "quantized or sparse"),
+        (_accessor(0, componentType=5122), "quantized"),
+        (_accessor(0, sparse={"count": 1}), "sparse"),
+        (_accessor(1, sparse={"count": 1}), "sparse"),
         (lambda document: document.pop("accessors"), "Cannot read"),
     ],
 )
@@ -123,10 +134,11 @@ def test_a_file_that_is_not_a_glb_is_refused(tmp_path, content):
         )
 
 
-def test_a_glb_with_explicit_triangles_is_accepted(tmp_path, monkeypatch):
+@pytest.mark.parametrize("edit", [_primitive(mode=4), _lines_in_a_second_mesh])
+def test_a_glb_whose_scene_holds_only_triangles_is_accepted(tmp_path, monkeypatch, edit):
     bridge = FreecadBridge(allowed_roots=[tmp_path])
     monkeypatch.setattr(bridge, "_mutate_document", lambda *args: {"object": "Model"})
-    model = write_glb(tmp_path / "model.glb", _primitive(mode=4))
+    model = write_glb(tmp_path / "model.glb", edit)
     assert bridge.import_geometry(str(tmp_path / "scene.FCStd"), str(model), "Model")
 
 
