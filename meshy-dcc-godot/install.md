@@ -36,7 +36,9 @@ Tested on Ubuntu 22.04 with the official 4.4 and 4.8 downloads, on a virtual
 display with the Compatibility renderer: install, start, importing a textured GLB
 and reading it back (triangles, size, texture), the errors for files that are not
 a usable model and for a stopped editor, saving, stop, removal, and reopening the
-scene without the connector. On Rocky Linux 8 only the package itself was started,
+scene without the connector. Godot 4.4 cannot tell the connector whether work is
+unsaved (4.7 is the first that can), so stopping it always takes
+`--discard-unsaved`. On Rocky Linux 8 only the package itself was started,
 without Godot. Steam's Godot, distribution packages, .NET builds, the Forward+ and
 Mobile renderers and a desktop session are not tested.
 

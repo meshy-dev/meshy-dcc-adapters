@@ -18,6 +18,7 @@ to be found, and its compiler builds the connector's editor package.
 from __future__ import annotations
 
 import argparse
+import difflib
 import functools
 import hashlib
 import http.server
@@ -529,6 +530,18 @@ func _initialize() -> void:
 """
 
 
+def godot_settings(text: str) -> dict[str, list[str]]:
+    """The settings of a project.godot by section, without comments and empty sections."""
+    sections: dict[str, list[str]] = {}
+    name = ""
+    for line in text.splitlines():
+        if line.startswith("["):
+            name = line
+        elif line and not line.startswith(";"):
+            sections.setdefault(name, []).append(line)
+    return sections
+
+
 def godot(session: Session) -> None:
     models = session.work / "models"
     models.mkdir()
@@ -536,7 +549,8 @@ def godot(session: Session) -> None:
     (models / "broken.glb").write_bytes(b"not a model")
     # A GLB on the outside: only Godot's own importer can tell that its mesh data is missing.
     (models / "damaged.glb").write_bytes(model.read_bytes().replace(b'"bufferView": 0', b'"bufferView": 9'))
-    (session.project / "project.godot").write_text(GODOT_PROJECT)
+    project_file = session.project / "project.godot"
+    project_file.write_text(GODOT_PROJECT)
     (session.project / "main.tscn").write_text('[gd_scene format=3]\n\n[node name="Main" type="Node3D"]\n')
     (session.project / "mine.gd").write_text("extends Node\n")
     # The user has worked in this project before: Godot has written its own files.
@@ -546,7 +560,7 @@ def godot(session: Session) -> None:
     def mine() -> dict[str, str]:
         return {name: digest for name, digest in files(session.project).items() if not name.startswith(".godot/")}
 
-    before = mine()
+    before, project_text = mine(), project_file.read_text()
     session.install("--project", str(session.project))
     session.check_extracted()
     session.start()
@@ -577,12 +591,16 @@ def godot(session: Session) -> None:
     refused = session.cli(*stop, fails=True)["error"]["details"]["reason"]
     expect("a stop with an unsaved scene", refused, "unsaved_changes")
     session.call("godot_scene__save_scene")
-    session.stop("godot_scene__inspect_scene")
+    dirty = session.call("meshy_godot__session")["context"]["dirty"]
+    expect("saved, or Godot is too old to say", dirty in (False, None), True)
+    session.stop("godot_scene__inspect_scene", asks="unsaved_changes" if dirty is None else "")
 
     session.remove()
-    expect("the user's files stay", {k: v for k, v in mine().items() if k in before}, before | {
-        "main.tscn": mine()["main.tscn"]  # the user's scene, now with the model
-    })  # fmt: skip
+    changed = sorted(name for name, digest in before.items() if mine().get(name) != digest)
+    print("".join(difflib.unified_diff(project_text.splitlines(True), project_file.read_text().splitlines(True))))
+    # The scene has the model in it now, and the editor writes project.godot in its own layout.
+    expect("the user's files stay", set(changed) <= {"main.tscn", "project.godot"}, True)
+    expect("so do the project's settings", godot_settings(project_file.read_text()), godot_settings(project_text))
     made = sorted(mine().keys() - before.keys())
     expect("and what was imported", all(name.startswith("assets/imports/model/") for name in made), True)
     print(made)
