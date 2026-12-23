@@ -87,7 +87,7 @@ jobs:
       - run: |
           uv venv --python 3.11 .venv
           uv pip install --no-deps core/*.whl -e "./meshy-dcc-${{ matrix.host }}"
-          uv pip install pytest pytest-xdist pyyaml 'jsonschema>=4.18' packaging usd-core==26.8 opentimelineio
+          uv pip install pytest pytest-xdist pyyaml 'jsonschema>=4.18' packaging 'websockets>=12,<18' usd-core==26.8 opentimelineio
       - working-directory: meshy-dcc-${{ matrix.host }}
         env:
           PYTHONPATH: "src:."
@@ -175,9 +175,12 @@ jobs:
           if [ -n "$EDITOR" ]; then
             # 4 GB, read once: only the parts used are kept, and tee's copy is what is checked.
             $root mkdir "/opt/$EDITOR"
-            curl -fsSL --retry 3 "$URL" | tee >(md5sum >md5) |
+            mkfifo copy
+            md5sum <copy >md5 &
+            curl -fsSL --retry 3 "$URL" | tee copy |
               $root tar -xJ -C "/opt/$EDITOR" Editor/Unity Editor/Data/DotNetSdkRoslyn Editor/Data/NetCoreRuntime \
                 Editor/Data/Managed/UnityEngine Editor/Data/UnityReferenceAssemblies
+            wait
             [ "$(cut -d ' ' -f 1 md5)" = "$MD5" ]
           elif [ -n "$URL" ]; then
             curl -fsSL --retry 3 -O "$URL"

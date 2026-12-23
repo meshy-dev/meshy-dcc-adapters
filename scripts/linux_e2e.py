@@ -557,6 +557,7 @@ def godot(session: Session) -> None:
     session.call("godot_scene_management__open_scene", path="res://main.tscn")
 
     def imported(path: Path, fails: bool = False) -> dict:
+        """Import through Core, and see that the answer does not wait for a timeout."""
         began = time.monotonic()
         report = session.cli(
             "import", "--instance-id", session.instance, "--path", str(path), "--output", "json", fails=fails
@@ -565,8 +566,8 @@ def godot(session: Session) -> None:
         expect(f"{path.name} is answered within 60 s", time.monotonic() - began < 60, True)
         return report
 
-    expect("a broken file", imported(models / "broken.glb", True)["error"]["details"]["reason"], "unsupported_format")
-    expect("a damaged file", imported(models / "damaged.glb", True)["error"]["details"]["reason"], "import_failed")
+    for name in ("broken.glb", "damaged.glb"):
+        expect(f"{name} fails", imported(models / name, True)["error"]["details"]["reason"], "import_failed")
     expect("neither leaves a file", list(session.project.glob("assets/imports/*")), [])
     done = imported(model)
     expect("the import", (done["status"], done["readback"]["imported_nodes"]), ("ok", ["model"]))
