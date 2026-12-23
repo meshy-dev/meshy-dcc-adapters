@@ -101,15 +101,16 @@ meshy-dcc stop-instance --operation-id <id> --discard-unsaved  # only after the 
 
 Save first with `zbrush_file__save_project` or `zbrush_file__save_tool`. An
 agreed stop closes the ZBrush that `start-instance` launched the way a user
-would, and discards what is not saved without writing any file. On Windows it
-answers ZBrush's "save changes?" question with "No" by control ID, so the UI
-language does not matter. On macOS it asks ZBrush to quit and waits ten
-seconds; a save sheet there has to be answered in ZBrush. ZBrush is never
-force-quit: when a window other than that question is open, or ZBrush does not
-answer, the stop fails with
-`close_blocked` and ZBrush stays open. Deal with what it shows in ZBrush, then
-stop again. A force-quit leaves ZBrush's abnormal-exit notice, which blocks the
-next launch.
+would, and discards what is not saved without writing any file. It succeeds only
+once ZBrush has exited. On Windows it waits up to 20 seconds and answers
+ZBrush's "save changes?" question with "No" whenever it appears in that time, by
+control ID, so the UI language does not matter. On macOS it asks ZBrush to quit
+and waits ten seconds; a save sheet there has to be answered in ZBrush. ZBrush
+is never force-quit: when a window other than that question is open, or ZBrush
+has not exited in time, the stop fails with `close_blocked` and ZBrush stays
+open. Deal with any other window in ZBrush, then stop again; on Windows the next
+stop answers a save question the last one left open. A force-quit leaves
+ZBrush's abnormal-exit notice, which blocks the next launch.
 
 ## Troubleshooting
 

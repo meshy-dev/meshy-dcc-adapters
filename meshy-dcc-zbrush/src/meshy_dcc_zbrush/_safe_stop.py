@@ -5,30 +5,41 @@ unsaved changes, so every stop counts as one that may lose work: it is refused
 unless the caller passes ``discard_unsaved``, which the CLI sends only after
 the user agreed to lose what is not saved. An agreed stop asks the ZBrush
 process the sidecar watches to close like the user would. ZBrush then asks
-whether to save the project, and the stop answers that one prompt with "No".
-A ZBrush that does not close (an unknown window, a hung session) stays open
+whether to save the project, at once or some seconds later, and the stop answers
+that prompt with "No". It reports success only when the process is gone. A
+ZBrush that does not close (an unknown window, a hung session) stays open
 and the stop reports it: the process is never killed, because that makes the
-next launch open on an abnormal-exit notice that blocks the bridge. ZBrush
-ends the sidecar that answers the stop about two seconds into its shutdown, so
-the answer is sent once the close is under way, not when the process is gone.
+next launch open on an abnormal-exit notice that blocks the bridge. The sidecar
+follows ZBrush out, so it waits for a running stop to send its answer first.
 Only a start-instance launch advertises ``safe_stop_url``; a ZBrush the user
 opened themselves is never stopped this way.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import sys
+import threading
 import time
 from typing import Any, Callable, Optional
 
 START_OPERATION_ENV = "MESHY_DCC_START_OPERATION_ID"
 _CLOSE_TIMEOUT_S = 10.0
+# A whole stop on Windows, the save prompt included. Core's stop-instance gives
+# up on the request after 30 s, so the answer has to be out well before that.
+_WINDOWS_CLOSE_TIMEOUT_S = 20.0
 _POLL_S = 0.2
-# How long a close may go on without ZBrush objecting before the stop is
-# reported. The sidecar is gone about 1.5 s after the close starts.
-_SETTLE_S = 0.8
+# A prompt still open this long after its answer is answered again.
+_ANSWER_RETRY_S = 1.0
+# Time for the HTTP server to write an answer the stop has just returned.
+_REPLY_GRACE_S = 0.5
+
+_stop_running = threading.Lock()
+_stop_served = threading.Event()
+# Processes an agreed stop already asked to close.
+_asked_to_close: set[int] = set()
 
 _RESPONSE_MS = 1000
 
@@ -141,50 +152,65 @@ def _close_windows(
     pid: int,
     api: Any = None,
     clock: Callable[[], float] = time.monotonic,
-    settle_s: Optional[float] = None,
+    timeout_s: float = _WINDOWS_CLOSE_TIMEOUT_S,
 ) -> bool:
     """Close the ZBrush window like the user, answering the save prompt with "No".
 
-    Returns True once the process exited or its shutdown is under way (the save
-    prompt answered, or no window of its own objecting for ``settle_s``), and
-    False when ZBrush cannot be closed: it has no window to ask, its window
-    does not answer, or a dialog this stop does not own is open, before or after
-    the close request. Only the standard Yes/No/Cancel box that
-    ZBrush's main window owns is answered, by control ID, so the answer does
-    not depend on the UI language.
+    Returns True once the process exited, and False when ZBrush is still open:
+    it has no window to ask, its window does not answer, a dialog this stop does
+    not own is open, or it did not exit within ``timeout_s``. Only the standard
+    Yes/No/Cancel box that ZBrush's main window owns, opened after a stop asked
+    ZBrush to close, is answered. The answer goes by control ID, so it does not
+    depend on the UI language.
     """
     api = api or _Win32()
-    settle = _SETTLE_S if settle_s is None else settle_s
+    deadline = clock() + timeout_s
     handle = api.open_process(pid)
     try:
         shown = api.windows(pid)
-        # A dialog that is already open (a notice, a file chooser, a script's
-        # question) is waiting for the user. Closing the main window under it
-        # tears ZBrush's windows down and can leave the process hanging
-        # without any window, so the user is asked to deal with it first.
-        if any(cls == _DIALOG_CLASS for _hwnd, _owner, cls in shown):
-            return False
-        main = next((hwnd for hwnd, owner, _cls in shown if not owner), None)
-        if main is None:
-            return api.exited(handle, 0)
+        main = next((hwnd for hwnd, owner, cls in shown if not owner and cls != _DIALOG_CLASS), None)
+        dialog_open = any(cls == _DIALOG_CLASS for _hwnd, _owner, cls in shown)
+        if dialog_open or main is None:
+            # A dialog that is already open (a notice, a file chooser, a script's
+            # question) is waiting for the user. Closing the main window under it
+            # tears ZBrush's windows down and can leave the process hanging
+            # without any window, so the user is asked to deal with it first.
+            # After an earlier stop it can be the save prompt of that close, and
+            # a missing main window can be its shutdown: the loop picks both up.
+            if pid not in _asked_to_close:
+                return not dialog_open and api.exited(handle, 0)
         # A window whose thread does not answer (a long script call, a hang)
         # would only queue the close, so nothing is posted to it.
-        if not api.responsive(main, _RESPONSE_MS):
+        elif not api.responsive(main, _RESPONSE_MS):
             return False
-        api.post(main, _WM_CLOSE)
-        answered = 0
-        settled_at = clock() + settle
+        else:
+            api.post(main, _WM_CLOSE)
+            _asked_to_close.add(pid)
+        answered_at: dict[int, float] = {}
+        unknown: set[int] = set()
         while not api.exited(handle, int(_POLL_S * 1000)):
-            for hwnd, owner, cls in api.windows(pid):
-                if cls != _DIALOG_CLASS or hwnd == answered:
+            if clock() >= deadline:
+                return False
+            dialogs = {hwnd: owner for hwnd, owner, cls in api.windows(pid) if cls == _DIALOG_CLASS}
+            seen_before = unknown
+            unknown = {
+                hwnd
+                for hwnd, owner in dialogs.items()
+                if owner != main or api.button_ids(hwnd) != {_IDYES, _IDNO, _IDCANCEL}
+            }
+            # A prompt that is just closing can lose its buttons before it is
+            # gone, so a dialog has to look unknown twice to block the stop.
+            if unknown & seen_before:
+                return False
+            if unknown:
+                continue
+            for hwnd in dialogs:
+                if hwnd in answered_at and clock() - answered_at[hwnd] < _ANSWER_RETRY_S:
                     continue
-                if answered or owner != main or api.button_ids(hwnd) != {_IDYES, _IDNO, _IDCANCEL}:
-                    return False
-                api.post(hwnd, _WM_COMMAND, _IDNO)
-                answered = hwnd
-                settled_at = clock() + settle
-            if clock() >= settled_at:
-                break
+                answered_at[hwnd] = clock()
+                # The prompt may have closed since it was listed.
+                with contextlib.suppress(OSError):
+                    api.post(hwnd, _WM_COMMAND, _IDNO)
         return True
     finally:
         api.close_handle(handle)
@@ -267,10 +293,19 @@ def handle_stop_request(
             "(zbrush-file save_project or save_tool), then stop with --discard-unsaved "
             "once the user agrees to lose the rest.",
         }
+    if not _stop_running.acquire(blocking=False):
+        return 409, {
+            "stopping": False,
+            "reason": "close_blocked",
+            "detail": "Another stop of this ZBrush is still running. Wait for its answer.",
+        }
+    _stop_served.set()
     try:
         closed = close(host_pid)
     except OSError as exc:
         return 409, {"stopping": False, "reason": "host_refused", "detail": str(exc)}
+    finally:
+        _stop_running.release()
     if not closed:
         return 409, {
             "stopping": False,
@@ -279,6 +314,18 @@ def handle_stop_request(
             "window, finish or dismiss what it is asking, then close ZBrush there.",
         }
     return 202, {"stopping": True}
+
+
+def wait_for_stop_answer() -> None:
+    """Let a running stop send its answer before the sidecar exits.
+
+    The sidecar's watch on the ZBrush PID can report it gone seconds before
+    Windows has finished ending the process, which is what the stop waits for.
+    """
+    if _stop_served.is_set():
+        with _stop_running:
+            pass
+        time.sleep(_REPLY_GRACE_S)
 
 
 def attach_safe_stop(server: Any) -> None:

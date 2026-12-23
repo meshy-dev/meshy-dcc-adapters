@@ -88,9 +88,10 @@ refused, and ZBrush has no GLB importer. An OBJ face with more than four
 vertices would open a blocking Note, so the import refuses it first. ZBrush
 cannot report unsaved changes, so `meshy-dcc stop-instance` is refused unless
 the user agreed to `--discard-unsaved`; save with `zbrush-file` first. An agreed
-stop closes ZBrush like a user would and never force-quits it: on Windows it
-answers the "save changes?" question with "No", and when another window is open
-or ZBrush does not answer it reports `close_blocked` and leaves ZBrush open.
+stop closes ZBrush like a user would, never force-quits it, and succeeds only
+once ZBrush has exited: on Windows it answers the "save changes?" question with
+"No", and when another window is open or ZBrush has not exited in time it reports
+`close_blocked` and leaves ZBrush open.
 
 ## Environment variables
 
