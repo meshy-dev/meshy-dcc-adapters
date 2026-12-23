@@ -12,8 +12,8 @@ meshy-dcc install --dcc-type openusd --project /path/to/scene --execute
 meshy-dcc start-instance --dcc-type openusd --project /path/to/scene --wait-ready --yes
 ```
 
-`install` downloads the package for macOS (Apple Silicon) or Windows x64, a
-relocatable CPython 3.11.15 with `meshy_dcc_core`, this adapter and
+`install` downloads the package for macOS (Apple Silicon), Windows x64 or Linux
+x86_64 (glibc 2.28 or newer), a relocatable CPython 3.11.15 with `meshy_dcc_core`, this adapter and
 `usd-core` 26.8, extracts it, and runs `bin/meshy-dcc-openusd install-project
 <project> --sidecar <launcher>` (`bin\meshy-dcc-openusd.cmd` on Windows). That
 checks that `pxr` imports and writes `<project>/.meshy-dcc/launch-plan.json`
@@ -46,6 +46,20 @@ Check the package itself with:
 
 `runtime.mode` is `pxr`, `runtime.distribution_version` is `26.8`, and the
 verification creates and reopens a temporary stage.
+
+## Linux
+
+Tested on Ubuntu 22.04 through Meshy DCC: install, start, importing a textured
+USD model and reading it back (triangles, size, texture), the error for a file
+that is not a model, stop and removal. On Rocky Linux 8, which has glibc 2.28,
+the package starts and passes `verify`; the import was not tested there. Other
+distributions are not tested.
+
+Meshy DCC has no uninstall command. To remove the connector, stop its
+instance, then delete `<project>/.meshy-dcc`, the package directory
+`~/.local/share/meshy-dcc/adapters/meshy-dcc-openusd` and its record
+`~/.local/share/meshy-dcc/installs/openusd*.json` (`$XDG_DATA_HOME/meshy-dcc`
+when that is set). Models and scenes in the project stay.
 
 ## Without Meshy DCC's installer
 

@@ -7,7 +7,8 @@ render and save tools that agents call through the `meshy-dcc` CLI.
 
 Verified on Blender 5.0.1, macOS arm64. The checks covered install through
 `meshy-dcc install`, start-instance, GLB import with readback, save, and
-consent-gated stop.
+consent-gated stop. On Linux x86_64 the same path was checked with Blender
+4.5.18 and 5.2.6; see [install.md](install.md#linux).
 
 ## Build
 

@@ -28,6 +28,7 @@ usual install locations:
 | --- | --- |
 | macOS | `/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD` (or `~/Applications/...`) |
 | Windows | `C:\Program Files\OpenSCAD\openscad.exe`; the adapter runs the sibling `openscad.com` console launcher |
+| Linux | `/usr/bin/openscad`, `/usr/local/bin/openscad`, `/usr/bin/openscad-nightly`, or `OpenSCAD*.AppImage` in `~/Applications` or `/opt` |
 
 `start-instance` runs `meshy-dcc-openscad-sidecar serve --project <project>
 --openscad <exe>`. The instance needs no OpenSCAD window. Stop it with
@@ -42,14 +43,37 @@ modelling call:
 
 | Range | Example | Verified |
 | --- | --- | --- |
-| `2021.01.x` | `2021.01` (last stable release; Intel-only on macOS) | upstream CI on Linux |
+| `2021.01.x` | `2021.01` (last stable release; Intel-only on macOS) | Ubuntu 22.04 package, end to end through Meshy DCC |
 | `2026.09.x` | `2026.09.29` snapshot | upstream CI on Linux; macOS Apple Silicon |
-| `2026.10.x` | `2026.10.15` snapshot | macOS Apple Silicon, end to end through Meshy DCC |
+| `2026.10.x` | `2026.10.15` snapshot | macOS Apple Silicon and the Linux AppImage (`2026.10.31`), end to end through Meshy DCC |
 
 A host outside the matrix is refused with an error code:
 `openscad_host_version_unsupported` (older), `openscad_host_version_unverified`
 (newer), `openscad_host_version_unlisted` (in between, for example `2024.x`) or
 `openscad_host_version_unparsable`.
+
+## Linux
+
+The package needs glibc 2.28 or newer. Tested on Ubuntu 22.04 with its own
+OpenSCAD 2021.01 package and with the 2026.10.31 snapshot AppImage: install,
+start, standing an STL on a base, exporting it and reading it back (triangles,
+size), a preview image, the error for a file that is not a model, stop and
+removal. On Rocky Linux 8 only the package itself was started, without
+OpenSCAD. Other distributions and `openscad-nightly` are not tested.
+
+- An AppImage must be executable and needs FUSE 2 (`libfuse2`; `libfuse2t64`
+  from Ubuntu 24.04). The snapshot AppImage also needs `libopengl0`.
+- `render_preview` was tested with a display (Xvfb with software OpenGL).
+  OpenSCAD 2021.01 cannot draw a preview without one: start the instance with
+  `DISPLAY` set, or under `xvfb-run`.
+- The Snap is refused: it cannot read the connector's files. The Flatpak is not
+  supported for the same reason. Use one of the packages above.
+
+Meshy DCC has no uninstall command. To remove the connector, stop its
+instance, then delete `<project>/.meshy-dcc`, the package directory
+`~/.local/share/meshy-dcc/adapters/meshy-dcc-openscad` and its record
+`~/.local/share/meshy-dcc/installs/openscad*.json` (`$XDG_DATA_HOME/meshy-dcc`
+when that is set). Models and scenes in the project stay.
 
 ## Without Meshy DCC's installer
 

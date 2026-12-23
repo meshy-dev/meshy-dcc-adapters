@@ -1,5 +1,11 @@
 # Changelog
 
+## Next (the release after 0.1.5)
+
+- Linux x86_64 package, tested with the FreeCAD 1.1.4 AppImage and Debian's FreeCAD 1.0.
+- A FreeCAD AppImage works as the FreeCAD to use, and stopping a call ends everything the AppImage started.
+- A Snap FreeCAD is refused with the reason: it cannot read the connector's files.
+
 ## 0.1.5 (Unreleased)
 
 - Bundle Meshy DCC Core 0.4.2: with the background service installed, a gateway started by this connector no longer stops when idle.

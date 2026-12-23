@@ -309,16 +309,19 @@ class Session:
         deadline = time.monotonic() + 30
         while running := self.processes():
             if time.monotonic() > deadline:
-                raise SystemExit(f"FAILED still running after the stop: {running}")
+                raise SystemExit("FAILED still running after the stop: " + "\n".join(running))
             time.sleep(0.5)
-        print("ok   no connector process is left after the stop")
+        print("ok   neither the connector nor the application is left after the stop")
         report = self.cli("call", f"{self.host}.{self.short}.{tool}", "--output", "json", fails=True)
         expect("calling the stopped connector", report["error"]["details"]["reason"], "instance_offline")
 
     def processes(self) -> list[str]:
-        """Command lines of what runs from this session's directory, Core itself aside."""
+        """Command lines of the application and of what runs from this session's directory, Core itself aside."""
         listed = subprocess.run(["ps", "-eo", "args"], check=True, capture_output=True, text=True).stdout
-        return [line for line in listed.splitlines() if str(self.work) in line and str(self.core) not in line]
+        return [
+            line for line in listed.splitlines()
+            if (str(self.work) in line and str(self.core) not in line) or (self.app and line.startswith(str(self.app)))
+        ]  # fmt: skip
 
     def remove(self) -> None:
         """What the removal guide says for a per-project connector."""
@@ -408,7 +411,6 @@ json.dump([len(model.data.loop_triangles), [round(v, 3) for v in model.dimension
         env=session.env, check=True,
     )  # fmt: skip
     (session.data / "installs/blender.json").unlink()
-    print("HOME", [name for name in files(session.home) if "meshy" in name])
     expect("Blender files left", [name for name in files(config) if "meshy" in name], [])
     expect("the user's script stays", mine.read_text(), "# the user's own script\n")
     expect("the project", sorted(files(session.project)), ["notes.txt", "scene.blend"])

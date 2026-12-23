@@ -1,5 +1,9 @@
 # Changelog
 
+## Next (the release after 0.1.6)
+
+- Linux x86_64 package, tested with the Blender 4.5.18 and 5.2.6 archives from blender.org.
+
 ## 0.1.6 (Unreleased)
 
 - A failed model import now returns a stable error code, with the exception name when Blender raised one.
