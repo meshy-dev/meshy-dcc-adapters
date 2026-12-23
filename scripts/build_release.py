@@ -70,13 +70,6 @@ def host_platforms(host: str) -> tuple[str, ...]:
     return tuple(p for p in ONLY.get(host, PLATFORMS) if p != "linux-x64" or host in LINUX)
 
 
-def without_terminfo(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
-    """Skip the Linux CPython's terminfo: its names clash on case-insensitive disks."""
-    if member.name.startswith("python/share/terminfo/"):
-        return None
-    return tarfile.data_filter(member, path)
-
-
 def pinned_python(platform: str, tmp: Path) -> Path:
     name, sha256 = PYTHONS[platform]
     # Kept between builds; a partial or stale file fails the digest and is fetched again.
@@ -90,7 +83,9 @@ def pinned_python(platform: str, tmp: Path) -> Path:
     if digest != sha256:
         sys.exit(f"{archive}: sha256 {digest}, expected {sha256}")
     with tarfile.open(archive) as bundle:
-        bundle.extractall(tmp, filter=without_terminfo)
+        # Not the Linux build's terminfo: its names clash on a case-insensitive disk.
+        members = (member for member in bundle if "/share/terminfo/" not in member.name)
+        bundle.extractall(tmp, members, filter="data")
     return tmp / "python"
 
 

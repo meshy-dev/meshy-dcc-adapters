@@ -108,13 +108,6 @@ EXCLUDED = shutil.ignore_patterns(
 )
 
 
-def without_terminfo(member: tarfile.TarInfo, path: str) -> "tarfile.TarInfo | None":
-    """Skip the Linux CPython's terminfo: its names clash on case-insensitive disks."""
-    if member.name.startswith("python/share/terminfo/"):
-        return None
-    return tarfile.data_filter(member, path)
-
-
 def python_archive(platform: str, given: "Path | None", work: Path) -> Path:
     spec = PLATFORMS[platform]
     archive = given or work / "python.tar.gz"
@@ -133,7 +126,9 @@ def build(core_wheel: Path, platform: str, output_dir: Path, archive: "Path | No
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
         with tarfile.open(python_archive(platform, archive, work)) as bundle:
-            bundle.extractall(work / "cpython", filter=without_terminfo)
+            # Not the Linux build's terminfo: its names clash on a case-insensitive disk.
+            members = (member for member in bundle if "/share/terminfo/" not in member.name)
+            bundle.extractall(work / "cpython", members, filter="data")
         stage = work / "package"
         shutil.copytree(work / "cpython" / "python", stage / "python", ignore=EXCLUDED)
         site = stage / "python" / spec["site"]
