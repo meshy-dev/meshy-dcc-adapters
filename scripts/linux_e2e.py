@@ -19,7 +19,9 @@ import argparse
 import functools
 import hashlib
 import http.server
+import itertools
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -31,7 +33,9 @@ import time
 import zlib
 
 CATALOG = Path(__file__).with_name("linux_catalog.json")
-# The test model: a 1 x 2 x 3 box, 12 triangles, one 2 x 2 texture.
+# The test model: a 1 x 2 x 3 octahedron, 8 triangles, one 2 x 2 texture. No two
+# neighbours lie in one plane: FreeCAD joins such triangles when it reads a GLB,
+# and its connector refuses the result.
 SIZE = (1.0, 2.0, 3.0)
 LOGS = ".local/share/meshy-dcc/log/"
 
@@ -53,59 +57,53 @@ def png() -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
-def box() -> tuple[list[tuple[float, ...]], list[tuple[float, float]]]:
-    """The box as 36 corners, three per triangle and outward facing, with their UVs."""
+def octahedron() -> tuple[list[tuple[float, ...]], list[tuple[float, float]]]:
+    """The model as 24 corners, three per triangle and outward facing, with their UVs."""
     points, uvs = [], []
-    for axis in range(3):
-        for side in (0, 1):
-            quad = []
-            for u, v in ((0, 0), (1, 0), (1, 1), (0, 1)):
-                corner = [0, 0, 0]
-                corner[axis], corner[(axis + 1) % 3], corner[(axis + 2) % 3] = side, u, v
-                quad.append((tuple(c * s for c, s in zip(corner, SIZE)), (float(u), float(v))))
-            for index in (0, 1, 2, 0, 2, 3) if side else (0, 2, 1, 0, 3, 2):
-                points.append(quad[index][0])
-                uvs.append(quad[index][1])
+    for signs in itertools.product((1, -1), repeat=3):
+        corners = [tuple(signs[a] * SIZE[a] / 2 if a == axis else 0.0 for a in range(3)) for axis in range(3)]
+        points += corners if math.prod(signs) > 0 else corners[::-1]
+        uvs += [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]
     return points, uvs
 
 
 def write_usda(folder: Path) -> Path:
-    """The box as a USD layer beside its texture."""
-    points, uvs = box()
-    (folder / "box.png").write_bytes(png())
-    layer = folder / "box.usda"
+    """The model as a USD layer beside its texture."""
+    points, uvs = octahedron()
+    (folder / "model.png").write_bytes(png())
+    layer = folder / "model.usda"
     layer.write_text(
         f"""#usda 1.0
 (
-    defaultPrim = "Box"
+    defaultPrim = "Model"
     metersPerUnit = 1
     upAxis = "Y"
 )
-def Xform "Box"
+def Xform "Model"
 {{
     def Mesh "Mesh" (prepend apiSchemas = ["MaterialBindingAPI"])
     {{
-        int[] faceVertexCounts = {[3] * 12}
-        int[] faceVertexIndices = {list(range(36))}
+        int[] faceVertexCounts = {[3] * 8}
+        int[] faceVertexIndices = {list(range(24))}
         point3f[] points = {points}
         texCoord2f[] primvars:st = {uvs} (interpolation = "vertex")
         uniform token subdivisionScheme = "none"
-        rel material:binding = </Box/Material>
+        rel material:binding = </Model/Material>
     }}
     def Material "Material"
     {{
-        token outputs:surface.connect = </Box/Material/Surface.outputs:surface>
+        token outputs:surface.connect = </Model/Material/Surface.outputs:surface>
         def Shader "Surface"
         {{
             uniform token info:id = "UsdPreviewSurface"
-            color3f inputs:diffuseColor.connect = </Box/Material/Texture.outputs:rgb>
+            color3f inputs:diffuseColor.connect = </Model/Material/Texture.outputs:rgb>
             token outputs:surface
         }}
         def Shader "Texture"
         {{
             uniform token info:id = "UsdUVTexture"
-            asset inputs:file = @./box.png@
-            float2 inputs:st.connect = </Box/Material/UV.outputs:result>
+            asset inputs:file = @./model.png@
+            float2 inputs:st.connect = </Model/Material/UV.outputs:result>
             float3 outputs:rgb
         }}
         def Shader "UV"
@@ -122,12 +120,12 @@ def Xform "Box"
 
 
 def write_glb(folder: Path) -> Path:
-    """The box as a GLB with its texture inside."""
-    points, uvs = box()
+    """The model as a GLB with its texture inside."""
+    points, uvs = octahedron()
     parts = [
         b"".join(struct.pack("<3f", *point) for point in points),
         b"".join(struct.pack("<2f", *uv) for uv in uvs),
-        struct.pack("<36H", *range(36)),
+        struct.pack("<24H", *range(24)),
         png(),
     ]
     binary, views = b"", []
@@ -138,15 +136,15 @@ def write_glb(folder: Path) -> Path:
         "asset": {"version": "2.0"},
         "scene": 0,
         "scenes": [{"nodes": [0]}],
-        "nodes": [{"mesh": 0, "name": "Box"}],
+        "nodes": [{"mesh": 0, "name": "Model"}],
         "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "indices": 2, "material": 0}]}],
         "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
         "textures": [{"source": 0}],
         "images": [{"bufferView": 3, "mimeType": "image/png"}],
         "accessors": [
-            {"bufferView": 0, "componentType": 5126, "count": 36, "type": "VEC3", "min": [0, 0, 0], "max": SIZE},
-            {"bufferView": 1, "componentType": 5126, "count": 36, "type": "VEC2"},
-            {"bufferView": 2, "componentType": 5123, "count": 36, "type": "SCALAR"},
+            {"bufferView": 0, "componentType": 5126, "count": 24, "type": "VEC3", "min": [-v / 2 for v in SIZE], "max": [v / 2 for v in SIZE]},
+            {"bufferView": 1, "componentType": 5126, "count": 24, "type": "VEC2"},
+            {"bufferView": 2, "componentType": 5123, "count": 24, "type": "SCALAR"},
         ],
         "bufferViews": views,
         "buffers": [{"byteLength": len(binary)}],
@@ -154,16 +152,16 @@ def write_glb(folder: Path) -> Path:
     text = json.dumps(scene).encode()
     text = text.ljust(-(-len(text) // 4) * 4)
     chunks = struct.pack("<I4s", len(text), b"JSON") + text + struct.pack("<I4s", len(binary), b"BIN\0") + binary
-    model = folder / "box.glb"
+    model = folder / "model.glb"
     model.write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + len(chunks)) + chunks)
     return model
 
 
 def write_stl(folder: Path) -> Path:
-    """The box as a binary STL."""
-    points, _ = box()
-    facets = [struct.pack("<12fH", 0, 0, 0, *sum(points[i : i + 3], ()), 0) for i in range(0, 36, 3)]
-    model = folder / "box.stl"
+    """The model as a binary STL."""
+    points, _ = octahedron()
+    facets = [struct.pack("<12fH", 0, 0, 0, *sum(points[i : i + 3], ()), 0) for i in range(0, 24, 3)]
+    model = folder / "model.stl"
     model.write_bytes(bytes(80) + struct.pack("<I", len(facets)) + b"".join(facets))
     return model
 
@@ -299,9 +297,15 @@ class Session:
         command = [str(self.package / "python/bin/python3.11"), "-I", "-c", code, str(self.project)]
         return json.loads(subprocess.run(command, env=self.env, check=True, capture_output=True, text=True).stdout)
 
-    def stop(self, tool: str) -> None:
-        """Stop the connector, then see what a call to it reports."""
-        self.cli("stop-instance", "--dcc-type", self.host, "--instance-id", self.instance, "--output", "json")
+    def stop(self, tool: str, asks: str = "") -> None:
+        """Stop the connector, then see what a call to it reports.
+
+        ``asks`` is why it wants --discard-unsaved, for one that cannot tell whether work is unsaved.
+        """
+        stop = ("stop-instance", "--dcc-type", self.host, "--instance-id", self.instance, "--output", "json")
+        if asks:
+            expect("a plain stop", self.cli(*stop, fails=True)["error"]["details"]["reason"], asks)
+        self.cli(*stop, *(["--discard-unsaved"] if asks else []))
         deadline = time.monotonic() + 30
         while running := self.processes():
             if time.monotonic() > deadline:
@@ -344,7 +348,7 @@ def openusd(session: Session) -> None:
     session.call("meshy_openusd__import_model", model_path=str(model))
     found = session.call("meshy_openusd__inspect_model")["context"]
     counts = [found[key] for key in ("mesh_count", "face_count", "point_count", "texture_count", "complete")]
-    expect("the connector reads back", counts, [1, 12, 36, 1, True])
+    expect("the connector reads back", counts, [1, 8, 24, 1, True])
     session.stop("meshy_openusd__inspect_model")
 
     reopened = session.python("""
@@ -360,7 +364,7 @@ print(json.dumps([len(meshes), list(box.GetSize()), [bool(texture.resolvedPath) 
     expect("OpenUSD reopens the scene: meshes, size, textures found", reopened, [1, list(SIZE), [True]])
     session.remove()
     expect("the project keeps the user's files", files(session.project).items() >= before.items(), True)
-    expect("and the imported model", sorted(files(session.project)), ["assets/box.usdz", "notes.txt", "scene.usda"])
+    expect("and the imported model", sorted(files(session.project)), ["assets/model.usdz", "notes.txt", "scene.usda"])
 
 
 def blender(session: Session) -> None:
@@ -378,26 +382,26 @@ def blender(session: Session) -> None:
     session.start()
     session.wait_for_import()
     failed = session.cli(
-        "import", "--instance-id", session.instance, "--path", str(models / "broken.glb"), "--output", "json", fails=None
+        "import", "--instance-id", session.instance, "--path", str(models / "broken.glb"), "--output", "json", fails=True
     )  # fmt: skip
-    print("BROKEN", json.dumps(failed)[:3000])
+    expect("a broken file", failed["error"]["details"]["reason"], "import_failed")
     done = session.cli("import", "--instance-id", session.instance, "--path", str(model), "--output", "json")
-    print("DONE", json.dumps(done)[:3000])
+    expect("the import", (done["status"], done["readback"]["imported_nodes"]), ("ok", ["Model"]))
     session.load("blender-scene")
     scene = session.project / "scene.blend"
     session.call("blender_scene__save_scene", filepath=str(scene))
-    session.stop("blender_scene__get_scene_info")
+    session.stop("blender_scene__get_scene_info", asks="unsaved_state_unknown")
 
     reopened = session.app_json("--background", "--factory-startup", str(scene), "--python-expr", """
 import bpy, json, os
-box = next(o for o in bpy.data.objects if o.type == "MESH" and o.name.startswith("Box"))
-box.data.calc_loop_triangles()
-images = [n.image for n in box.active_material.node_tree.nodes if n.type == "TEX_IMAGE"]
-json.dump([len(box.data.loop_triangles), [round(v, 3) for v in box.dimensions],
+model = next(o for o in bpy.data.objects if o.name.startswith("Model"))
+model.data.calc_loop_triangles()
+images = [n.image for n in model.active_material.node_tree.nodes if n.type == "TEX_IMAGE"]
+json.dump([len(model.data.loop_triangles), [round(v, 3) for v in model.dimensions],
            [[*i.size, i.packed_file is not None] for i in images]], open(os.environ["RESULT"], "w"))
 """)  # fmt: skip
     # glTF is Y-up and Blender Z-up.
-    expect("Blender reopens the scene: triangles, size, textures", reopened, [12, [1, 3, 2], [[2, 2, True]]])
+    expect("Blender reopens the scene: triangles, size, textures", reopened, [8, [1, 3, 2], [[2, 2, True]]])
 
     subprocess.run(
         [str(session.app), "--command", "extension", "remove", "user_default.meshy_dcc_blender"],
@@ -423,11 +427,11 @@ def freecad(session: Session) -> None:
     session.load("freecad-session")
     session.load("freecad-modeling")
     session.call("freecad_session__create_document", path=document)
-    failed = session.call(
-        "freecad_modeling__import_geometry", None, document_path=document, input_path=str(broken), object_name="Broken"
-    )
-    print("BROKEN", json.dumps(failed)[:3000])
-    session.call("freecad_modeling__import_geometry", document_path=document, input_path=str(model), object_name="Box")
+    session.refused(
+        "a broken file", "BridgeError", "freecad_modeling__import_geometry",
+        document_path=document, input_path=str(broken), object_name="Broken",
+    )  # fmt: skip
+    session.call("freecad_modeling__import_geometry", document_path=document, input_path=str(model), object_name="Model")
     session.stop("freecad_session__get_status")
 
     script = session.work / "read.py"
@@ -439,7 +443,7 @@ json.dump([[o.Name, o.Mesh.CountFacets, [round(v, 2) for v in (o.Mesh.BoundBox.X
 """)
     reopened = session.app_json(*(["freecadcmd"] if session.app.suffix == ".AppImage" else []), str(script))
     # FreeCAD is Z-up and works in millimetres; it keeps no materials of a mesh.
-    expect("FreeCAD reopens the document: triangles, size", reopened, [["Box", 12, [1000, 3000, 2000]]])
+    expect("FreeCAD reopens the document: triangles, size", reopened, [["Model", 8, [1000, 3000, 2000]]])
     session.remove()
     expect("the project keeps the user's files", files(session.project).items() >= before.items(), True)
     expect("and the document", sorted(files(session.project).keys() - before.keys()), ["scene.FCStd"])
@@ -457,10 +461,10 @@ def openscad(session: Session) -> None:
     session.load("meshy-openscad")
     session.load("openscad-pipeline")
     source, stl, preview = (session.project / f"on_base.{kind}" for kind in ("scad", "stl", "png"))
-    failed = session.call(
-        "meshy_openscad__write_print_base", None, output_path=str(source), mesh_path=str(broken), base_shape="none"
-    )
-    print("BROKEN", json.dumps(failed)[:3000])
+    session.refused(
+        "a broken file", "ValueError", "meshy_openscad__write_print_base",
+        output_path=str(source), mesh_path=str(broken), base_shape="none",
+    )  # fmt: skip
     session.call(
         "meshy_openscad__write_print_base", output_path=str(source), mesh_path=str(model), base_shape="none"
     )  # fmt: skip
@@ -471,7 +475,7 @@ def openscad(session: Session) -> None:
     session.stop("openscad_pipeline__get_status")
 
     # STL carries triangles only: no texture to look for.
-    expect("the exported STL: triangles, size", read_stl(stl), (12, list(SIZE)))
+    expect("the exported STL: triangles, size", read_stl(stl), (8, list(SIZE)))
     expect("the preview's size", struct.unpack_from(">II", preview.read_bytes(), 16), (200, 100))
     session.remove()
     expect("the project keeps the user's files", files(session.project).items() >= before.items(), True)
