@@ -148,7 +148,7 @@ jobs:
             host: unity
             editor: 6000.6.12f1
             url: https://download.unity3d.com/download_unity/ab2f669eaf9f/LinuxEditorInstaller/Unity-6000.6.12f1.tar.xz
-            md5: b02eb0b7cfa82954d7fdfe5cd3a40366
+            sha256: 9b4c87a426ca022304a9397e520c7bbaffb794c82e4aab38014ff0bba8b44aad
             app: /opt/6000.6.12f1/Editor/Unity
     name: use (${{ matrix.name }})
     runs-on: ubuntu-22.04
@@ -164,7 +164,6 @@ jobs:
           URL: ${{ matrix.url }}
           SHA256: ${{ matrix.sha256 }}
           EDITOR: ${{ matrix.editor }}
-          MD5: ${{ matrix.md5 }}
         run: |
           root=; [ "$(id -u)" = 0 ] || root=sudo
           $root apt-get update -q
@@ -174,12 +173,7 @@ jobs:
             ${{ matrix.packages }}
           if [ -n "$URL" ]; then
             curl -fsSL --retry 3 -O "$URL"
-            if [ -n "$MD5" ]; then
-              sha256sum "${URL##*/}"
-              echo "$MD5  ${URL##*/}" | md5sum -c
-            else
-              echo "$SHA256  ${URL##*/}" | sha256sum -c
-            fi
+            echo "$SHA256  ${URL##*/}" | sha256sum -c
             case "$URL" in
               */Unity-*)  # only the parts that are used, of 9 GB
                 $root mkdir "/opt/$EDITOR"
