@@ -1,5 +1,13 @@
 # Changelog
 
+## Next (the release after 0.1.5)
+
+- Linux x86_64 package. Installing, removing and the sidecar are tested, and the editor package compiles with
+  Unity 6000.6.12f1; it is not tested in a running Editor on Linux.
+- On Linux, the installer finds Editors in Unity Hub's default folder, in the folder set in the Hub, and those added
+  to the Hub by hand.
+- `--dcc-path` also takes the folder of one Editor version, as Unity Hub lays it out on Linux.
+
 ## 0.1.5 (Unreleased)
 
 - A damaged FBX or OBJ is reported as a failed import with Unity's own error when Unity logs one (Unity 2022.2 and newer).

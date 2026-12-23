@@ -11,8 +11,10 @@ on:
       - scripts/**
       - meshy-dcc-blender/**
       - meshy-dcc-freecad/**
+      - meshy-dcc-godot/**
       - meshy-dcc-openscad/**
       - meshy-dcc-openusd/**
+      - meshy-dcc-unity/**
   workflow_dispatch:
 
 permissions:
@@ -36,7 +38,7 @@ jobs:
       - name: Meshy DCC Core for Linux
         env:
           GH_TOKEN: ${{ github.token }}
-          CORE_RUN: "51217150863"
+          CORE_RUN: "51237000860"
         run: |
           mkdir -p core
           if gh release download --repo meshy-dev/meshy-dcc-core --dir core \
@@ -48,13 +50,13 @@ jobs:
           gh run download "$CORE_RUN" --repo meshy-dev/meshy-dcc-core --name linux-x86_64 --dir artifact
           mv artifact/out/* core/
           shasum -a 256 -c <<'SUMS'
-          8e5f75641d8b2df82b8234dd6ab0d966409cc7a1c17a57e115fcc81ea1ec4fde  core/meshy-dcc
-          e1d87df2537699bdab38ec85470231fed5b22a44125802ea7306e8dcb0645cc6  core/meshy_dcc_core-0.4.1-cp38-abi3-manylinux_2_28_x86_64.whl
+          5d35e2e2232ce428d7b54b158f873d75ebcbe1a4cc0daad73942c47cb33e49d9  core/meshy-dcc
+          c058efdc74c40e153a9fa481338703ef1f316a6260f4246025ce1ac66417366e  core/meshy_dcc_core-0.4.1-cp38-abi3-manylinux_2_28_x86_64.whl
           SUMS
 
       - name: Build
         run: |
-          for host in blender freecad openscad openusd; do
+          for host in blender freecad godot openscad openusd unity; do
             uv run --python 3.11 --no-project python scripts/build_release.py "$host" \
               --platform linux-x64 --core-wheel-dir core --out "out/$host"
           done
@@ -72,7 +74,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [blender, freecad, openscad, openusd]
+        host: [blender, freecad, godot, openscad, openusd, unity]
     name: test (${{ matrix.host }})
     runs-on: ubuntu-22.04
     timeout-minutes: 15
@@ -131,6 +133,23 @@ jobs:
             url: https://files.openscad.org/snapshots/OpenSCAD-2026.10.31-x86_64.AppImage
             sha256: ce845e4311116ee906aa4ce271b73508a68630c81de4e2ef0685328aec015aab
             app: OpenSCAD-2026.10.31-x86_64.AppImage
+          - name: Godot 4.4
+            host: godot
+            url: https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_linux.x86_64.zip
+            sha256: 05d2c4d6f9b52a620df4b8b9bdd5113a1a53ea83f6edd16042d609fd24ec75a4
+            app: /opt/Godot_v4.4-stable_linux.x86_64
+          - name: Godot 4.8
+            host: godot
+            url: https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip
+            sha256: df6cc1aa1dab73ae61bfe9607a4cbcd8e9d8312f1c2792bc7234c2c3bb3b8893
+            app: /opt/Godot_v4.8-stable_linux.x86_64
+          # Not started, which takes a licence: found, and its compiler and libraries used.
+          - name: Unity 6000.6
+            host: unity
+            editor: 6000.6.12f1
+            url: https://download.unity3d.com/download_unity/ab2f669eaf9f/LinuxEditorInstaller/Unity-6000.6.12f1.tar.xz
+            md5: b02eb0b7cfa82954d7fdfe5cd3a40366
+            app: /opt/6000.6.12f1/Editor/Unity
     name: use (${{ matrix.name }})
     runs-on: ubuntu-22.04
     container: ${{ matrix.container }}
@@ -144,17 +163,29 @@ jobs:
         env:
           URL: ${{ matrix.url }}
           SHA256: ${{ matrix.sha256 }}
+          EDITOR: ${{ matrix.editor }}
+          MD5: ${{ matrix.md5 }}
         run: |
           root=; [ "$(id -u)" = 0 ] || root=sudo
           $root apt-get update -q
           # A display with software OpenGL, what the archives need from the system, and FUSE for AppImages.
           $root apt-get install -qy --no-install-recommends ca-certificates curl procps python3 xauth xvfb xz-utils \
-            libegl1 libfuse2* libgl1 libgl1-mesa-dri libopengl0 libsm6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1 \
+            libegl1 libfuse2* libgl1 libgl1-mesa-dri libopengl0 libsm6 libxcursor1 libxfixes3 libxi6 libxinerama1 libxkbcommon0 libxrandr2 libxrender1 libxxf86vm1 unzip \
             ${{ matrix.packages }}
-          if [ -n "$URL" ]; then
+          if [ -n "$EDITOR" ]; then
+            # 4 GB, read once: only the parts used are kept, and tee's copy is what is checked.
+            $root mkdir "/opt/$EDITOR"
+            curl -fsSL --retry 3 "$URL" | tee >(md5sum >md5) |
+              $root tar -xJ -C "/opt/$EDITOR" Editor/Unity Editor/Data/DotNetSdkRoslyn Editor/Data/NetCoreRuntime \
+                Editor/Data/Managed/UnityEngine Editor/Data/UnityReferenceAssemblies
+            [ "$(cut -d ' ' -f 1 md5)" = "$MD5" ]
+          elif [ -n "$URL" ]; then
             curl -fsSL --retry 3 -O "$URL"
             echo "$SHA256  ${URL##*/}" | sha256sum -c
-            case "$URL" in *.tar.xz) $root tar -xf "${URL##*/}" -C /opt ;; esac
+            case "$URL" in
+              *.tar.xz) $root tar -xf "${URL##*/}" -C /opt ;;
+              *.zip) $root unzip -q "${URL##*/}" -d /opt ;;
+            esac
           fi
       - name: Install, import, stop and remove through Meshy DCC Core
         run: |
@@ -180,8 +211,10 @@ jobs:
           docker run --rm -v "$PWD/packages:/p:ro" rockylinux/rockylinux:8 sh -euxc '
             getconf GNU_LIBC_VERSION
             load="import meshy_dcc_core._core as core; print(core.__file__)"
-            for host in freecad openscad openusd; do /p/$host/python/bin/python3.11 -I -c "$load"; done
+            for host in freecad godot openscad openusd unity; do /p/$host/python/bin/python3.11 -I -c "$load"; done
             PYTHONPATH=/p/blender/core /p/openusd/python/bin/python3.11 -c "$load"
             /p/openusd/bin/meshy-dcc-openusd verify --json
             /p/openscad/bin/meshy-dcc-openscad-sidecar --help
-            /p/freecad/bin/meshy-dcc-freecad --help'
+            /p/freecad/bin/meshy-dcc-freecad --help
+            /p/godot/bin/meshy-dcc-godot-sidecar --help
+            /p/unity/bin/meshy-dcc-unity-sidecar --version'
