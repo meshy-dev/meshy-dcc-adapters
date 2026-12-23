@@ -2155,7 +2155,9 @@ def model_import_geometry(params):
                 read_back.numbers(
                     "source.area",
                     source_area,
-                    mesh.Area,
+                    # Not mesh.Area: FreeCAD adds that up in single precision, which
+                    # is off by more than the tolerance on a dense mesh.
+                    math.fsum(facet.Area for facet in mesh.Facets),
                     "The imported mesh covers a different surface area than the "
                     "GLB file, so part of the model was dropped.",
                     rel_tolerance=1e-3,
