@@ -157,6 +157,7 @@ def test_user_setup_reports_unimportable_adapter(monkeypatch, tmp_path) -> None:
     _exec_user_setup(monkeypatch, cmds_module)
 
     monkeypatch.setitem(sys.modules, "meshy_dcc_maya", None)
+    monkeypatch.setitem(sys.modules, "meshy_dcc_maya.install", None)
     callback, _ = scheduled[0]
     callback()
 

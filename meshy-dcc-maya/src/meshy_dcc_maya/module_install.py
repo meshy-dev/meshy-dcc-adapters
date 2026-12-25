@@ -27,13 +27,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
 
 MOD_NAME = "meshy_dcc_maya"
 MOD_FILE = MOD_NAME + ".mod"
-MODULE_VERSION = "0.1.6"
+MODULE_VERSION = "0.1.7"
+MIN_CORE_VERSION = "0.4.3"  # as in pyproject.toml
 MODULE_DIR = Path(os.path.abspath(__file__)).parents[2]  # abspath folds the launcher's "bin/.."
 REQUIRED = (
     "plug-ins/meshy_dcc_maya_plugin.py",
@@ -94,10 +96,33 @@ def is_ours(path: Path) -> bool:
     return first.startswith("+ {} ".format(MOD_NAME))
 
 
+def require_core(version: str, where: str) -> None:
+    """Raise when *version* of meshy-dcc-core, which is at *where*, is older than this adapter needs."""
+
+    def release(text: str) -> tuple:
+        match = re.match(r"(\d+)\.(\d+)\.(\d+)", text)
+        if match is None:
+            raise RuntimeError("{!r} is not a version of meshy-dcc-core ({})".format(text, where))
+        return tuple(int(part) for part in match.groups())
+
+    if release(version) < release(MIN_CORE_VERSION):
+        raise RuntimeError(
+            "meshy-dcc-maya {} needs meshy-dcc-core {} or newer, but the one in {} is {}. "
+            "Install Meshy DCC for Maya again from a newer package.".format(
+                MODULE_VERSION, MIN_CORE_VERSION, where, version
+            )
+        )
+
+
 def install(target_dir: Path, module_dir: Path = MODULE_DIR) -> dict:
     missing = [item for item in REQUIRED if not (module_dir / item).is_file()]
+    cores = list((module_dir / "python").glob("meshy_dcc_core-*.dist-info"))
+    if not cores:
+        missing.append("python/meshy_dcc_core-*.dist-info")
     if missing:
         raise RuntimeError("the module folder {} is incomplete: missing {}".format(module_dir, ", ".join(missing)))
+    for core in cores:
+        require_core(core.name[len("meshy_dcc_core-") : -len(".dist-info")], str(core.parent))
     path = target_dir / MOD_FILE
     if path.exists() and not is_ours(path):
         raise RuntimeError("{} exists and was not written by Meshy DCC; move it away first".format(path))

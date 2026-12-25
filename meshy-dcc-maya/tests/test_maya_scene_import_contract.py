@@ -15,6 +15,7 @@ import yaml
 
 # Import local modules
 from conftest import load_and_call_with_mel
+from fake_maya_scene import write_fbx
 
 SKILL_DIR = Path(__file__).parent.parent / "src" / "meshy_dcc_maya" / "skills" / "maya-import-to-scene"
 SCRIPT = "maya-import-to-scene/scripts/import_to_scene.py"
@@ -171,7 +172,7 @@ def _standard_request(local_path: str, fmt: str) -> dict:
             "extra": {"display_name": "Stone Golem"},
         },
         "material_mode": "as_authored",
-        "extra": {"animation": True},
+        "extra": {"animation": False},
     }
 
 
@@ -196,8 +197,8 @@ def test_import_to_scene_runs_synchronously():
     tool = yaml.safe_load((SKILL_DIR / "tools.yaml").read_text(encoding="utf-8"))["tools"][0]
 
     assert tool["execution"] == "sync"
-    # A large FBX takes longer than the main-thread dispatcher's 30 s default.
-    assert tool["timeout_hint_secs"] == 120
+    # A file with many animations is read once for each of them.
+    assert tool["timeout_hint_secs"] == 600
 
 
 def test_the_affinity_annotator_keeps_the_import_timeout():
@@ -207,10 +208,10 @@ def test_the_affinity_annotator_keeps_the_import_timeout():
     spec = importlib.util.spec_from_file_location("annotate_skill_affinity_under_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    tool = {"name": "import_to_scene", "execution": "sync", "affinity": "main", "timeout_hint_secs": 120}
+    tool = {"name": "import_to_scene", "execution": "sync", "affinity": "main", "timeout_hint_secs": 600}
 
     assert module.annotate_tool(tool, "maya-import-to-scene") is False
-    assert tool["timeout_hint_secs"] == 120
+    assert tool["timeout_hint_secs"] == 600
 
 
 @pytest.mark.parametrize("fmt", ["fbx", "obj"])
@@ -361,7 +362,7 @@ def test_obj_up_axis_counts_only_when_the_descriptor_states_it(tmp_path, up_axis
 @pytest.mark.parametrize("stage, code", [("file", "import_failed"), ("plugin", "plugin_unavailable")])
 def test_import_keeps_the_host_explanation_local(tmp_path, shape, stage, code):
     cmds = FakeCmds(adds=[])
-    path = _model(tmp_path)
+    path = write_fbx(tmp_path / "golem.fbx", [])
     request = _standard_request(path, "fbx") if shape == "descriptor" else {"asset": {"path": path, "format": "fbx"}}
     reason = "Unsupported version in /Users/alice/private.fbx"
     if stage == "plugin":
@@ -561,6 +562,22 @@ def test_a_packed_metallic_roughness_texture_is_split_by_channel(tmp_path):
     assert cmds.feeding("Stone_Golem_material.metalness") == "Stone_Golem_metallic_roughness.outColorB"
 
 
+def test_material_nodes_of_an_asset_id_that_starts_with_a_digit_have_valid_names(tmp_path):
+    folder = _download(tmp_path)
+    cmds = FakeCmds(adds=["|Golem", "|Golem|GolemShape"], project=tmp_path / "project")
+    request = _standard_request(str(folder / "golem.fbx"), "fbx")
+    request["descriptor"]["asset_id"] = "0195b3c4-1234-7000-8000-000000000001"
+    channels = ("base_color", "metallic", "roughness", "normal", "emission", "height")
+    request["descriptor"]["extra"]["textures"] = _textures(folder, *channels)
+
+    result = _call(cmds, **request)
+
+    assert result["success"] is True, result
+    made = [name for name in cmds.types if "0195b3c4" in name]
+    assert len(made) > len(channels)
+    assert all(name.startswith("Meshy_0195b3c4_1234_7000_8000_000000000001_") for name in made)
+
+
 def test_channel_textures_are_not_used_for_default_gray(tmp_path):
     folder = _download(tmp_path)
     cmds = FakeCmds(adds=["|Golem", "|Golem|GolemShape"], project=tmp_path / "project")
@@ -628,6 +645,7 @@ def test_scene_import_declaration():
         "tool": "maya_import_to_scene__import_to_scene",
         "formats": ["fbx", "obj"],
         "accepts_animation": True,
+        "accepts_multiple_animations": True,
         "max_file_size_mb": 1024,
         "supports_project_open_options": False,
     }

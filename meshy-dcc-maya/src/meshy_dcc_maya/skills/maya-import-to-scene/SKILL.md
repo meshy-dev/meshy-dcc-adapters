@@ -61,6 +61,9 @@ writes geometry into the current scene, returning an
   `unit_scale`, `merge_namespaces`, `source_unit`, `source_up_axis`,
   `require_semantics`. For OBJ, the descriptor's `unit_hint` and `up_axis`
   fill `source_unit` / `source_up_axis` when `extra` does not.
+- For an FBX, `extra` also takes what the caller knows about the file:
+  `animation` (`true` or `false`), `skeletal` and `animation_names`. See
+  "Rigs and animations".
 - The result's `imported_nodes` lists the new world-root transforms. An
   import that adds no node is a failure, never an empty success.
 - The scene's frame rate and playback range are never changed: FBX imports
@@ -83,6 +86,25 @@ writes geometry into the current scene, returning an
   roots are tagged with `meshy_dcc_asset_id` first, and an error in the
   texture steps is reported as a warning, not a failed import.
 - Runs synchronously, so the call returns the result itself.
+
+### Rigs and animations
+
+With `extra.animation: true`, `extra.skeletal: true` or a list of names in
+`extra.animation_names`, an FBX is read into a
+namespace of its own and then gets the file's bone names back, so a rig in the
+scene with the same names is not touched. When the scene's top level already
+has one of the names, the import goes under a `Meshy_<asset_id>` transform.
+
+- Several animations: one skeleton, and a Time Editor track and clip for each
+  animation, named as in the file. The first track plays and the others are
+  muted; mute and unmute tracks to switch. They go into the active
+  composition, or into a new `Meshy_<asset_id>` one when there is none.
+- One animation: ordinary curves on the skeleton, no Time Editor clip.
+- `animation: false`: no curves, also when the file has a placeholder take.
+- The result's `extra` lists `imported_animations`; an animation that did not
+  arrive is reported as `missing_animations`.
+
+Without these hints an FBX is imported as is, with the last take it has.
 
 ## Older `asset` payload
 
