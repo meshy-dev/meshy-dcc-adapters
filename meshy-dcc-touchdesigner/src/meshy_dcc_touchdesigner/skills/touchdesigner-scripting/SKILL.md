@@ -70,9 +70,10 @@ the copy in the adapter's own `imports` folder instead. The component goes in
 number added when the name is taken. The request takes `.glb`, `.gltf`,
 `.fbx` and `.usdz` variants; a loose `.usd`/`.usda`/`.usdc` layer is refused
 there (also behind a link with another name), since its sublayers and
-textures would not come with the copy. With `extra.animation: true` only a
-GLB or glTF is taken: the FBX COMP gives every animation in a file the same
-length. Pick one with the component's Animation parameter. The result's
+textures would not come with the copy. With `extra.animation: true`, or
+names in `extra.animation_names`, only a GLB or glTF is taken: the FBX COMP
+gives every animation in a file the same length, and nothing checks those of
+a USDZ. Pick one with the component's Animation parameter. The result's
 `extra` lists the names in `imported_animations`, and those of
 `extra.animation_names` (the names in the file) that did not arrive are
 reported as `missing_animations`. The result has `success`,

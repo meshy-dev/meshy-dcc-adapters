@@ -144,6 +144,12 @@ def _importable(variant: AssetFileVariant) -> bool:
     return suffix in _STANDARD_SUFFIXES and variant.format.lower() in ("unknown", IMPORTERS[suffix][0])
 
 
+def _animated(extra: Dict[str, Any]) -> bool:
+    """Whether the request says that the model has animations."""
+    said = extra.get("animation")
+    return said is True or (said is not False and bool(extra.get("animation_names")))
+
+
 def _pick_variant(variants: List[AssetFileVariant], animated: bool) -> Optional[AssetFileVariant]:
     """The preferred importable variant, else the first importable one; a GLB or glTF when *animated*."""
     if animated:
@@ -580,14 +586,15 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     extra = {} if arguments.get("extra") is None else arguments["extra"]
     if not isinstance(extra, dict):
         return _failed("extra must be an object", "invalid_arguments")
-    variant = _pick_variant(list(desc.variants), extra.get("animation") is True)
-    if variant is None and _pick_variant(list(desc.variants), False) is not None:
-        return _failed(
-            "An animated model must be a GLB; TouchDesigner gives all animations in an FBX the same length",
-            "unsupported_format",
-        )
+    names = extra.get("animation_names")
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        extra = {key: value for key, value in extra.items() if key != "animation_names"}
+    animated = _animated(extra)
+    variant = _pick_variant(list(desc.variants), animated)
     if variant is None:
         formats = sorted({variant.format for variant in desc.variants})
+        if animated and _pick_variant(list(desc.variants), False) is not None:
+            return _failed(f"An animated model must be a GLB or glTF, not {', '.join(formats)}", "unsupported_format")
         supported = ", ".join(sorted(IMPORTERS[suffix][0] for suffix in _STANDARD_SUFFIXES))
         return _failed(f"TouchDesigner imports {supported}, not {', '.join(formats)}", "unsupported_format")
 
@@ -600,6 +607,9 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
                 "unsupported_format", f"{Path(variant.local_path).name} leads to {model.name}, a loose USD layer"
             )
         model_format, op_type = IMPORTERS[model.suffix.lower()]
+        if animated and op_type != "gltfinCOMP":
+            # A link named .glb can lead to another format.
+            raise MeshyModelError("unsupported_format", f"An animated model must be a GLB or glTF, not {model_format}")
         _check_model(model)
         file_animations = _gltf_document(model).get("animations") or [] if op_type == "gltfinCOMP" else []
         if extra.get("animation") is False and (file_animations or op_type != "gltfinCOMP"):
@@ -652,7 +662,8 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         file_parameter.val = str(copy)
         pulse = _pulse_import(comp)
         readback = _inspect(comp)
-        imported_animations = _imported_animations(comp, [str(item.get("name") or "") for item in file_animations])
+        file_names = [str(item["name"]) for item in file_animations if item.get("name")]
+        imported_animations = _imported_animations(comp, file_names)
     except Exception as exc:
         warnings.extend(_restore_timeline(owners, before))
         if comp is not None:

@@ -7,6 +7,7 @@ import os
 import shutil
 import struct
 import sys
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -409,6 +410,65 @@ def test_an_animated_fbx_is_refused_unless_there_is_a_glb(fake_td, project, down
 
     assert result["success"] is True
     assert fake_td.op("/project1/Stone_Golem").OPType == "gltfinCOMP"
+
+
+@pytest.mark.parametrize("suffix", [".fbx", ".usdz"])
+def test_a_link_named_glb_is_judged_by_the_file_it_leads_to(fake_td, project, download, suffix):
+    target = download / f"real{suffix}"
+    target.write_bytes(b"data")
+    if suffix == ".usdz":
+        with zipfile.ZipFile(target, "w") as bundle:
+            bundle.writestr("model.usda", "#usda 1.0")
+    link = download / "Stone_Golem.glb"
+    link.symlink_to(target)
+
+    result = _tool(SCRIPTING)(**_request(link, extra={"animation": True}))
+
+    assert (result["success"], result["error"]) == (False, "unsupported_format")
+    assert result["context"]["error_message"].endswith(f"not {suffix[1:]}")
+    assert not (project / "imports").exists()
+
+
+@pytest.mark.parametrize(
+    "extra, animated",
+    [
+        ({"animation_names": ["Walk"]}, True),
+        ({"animation": True, "animation_names": []}, True),
+        ({"animation": False, "animation_names": ["Walk"]}, False),
+        ({"animation_names": []}, False),
+        ({"animation_names": "Walk"}, False),
+        ({"animation_names": ["Walk", 1]}, False),
+        ({"animation_names": [["Walk"]]}, False),
+    ],
+)
+def test_names_alone_say_that_the_model_is_animated(fake_td, project, download, extra, animated):
+    fbx = download / "Stone_Golem.fbx"
+    fbx.write_bytes(b"fbx")
+
+    result = _tool(SCRIPTING)(**_request(fbx, "fbx", extra=extra))
+
+    assert result["success"] is not animated
+    assert (project / "imports").exists() is not animated
+
+
+@pytest.mark.parametrize("names", [["Walk", 1], [["Walk"]], "Walk"])
+def test_names_that_are_not_a_list_of_text_count_as_not_given(fake_td, download, names):
+    fake_td.animations = ["Walk"]
+    model = _glb_model(download, animations=["Walk"])
+
+    result = _tool(SCRIPTING)(**_request(model, extra={"animation": True, "animation_names": names}))
+
+    assert result["context"]["warnings"] == []
+    assert _animation_fields(result) == {"imported_animations": ["Walk"], "imported_animation_count": 1}
+
+
+def test_an_animation_without_a_name_is_not_reported_as_an_empty_one(fake_td, download):
+    fake_td.animations = ["", "Walk"]
+    model = _glb_model(download, animations=[None, "Walk"])
+
+    result = _tool(SCRIPTING)(**_request(model, extra={"animation": True}))
+
+    assert _animation_fields(result)["imported_animations"] == ["Walk"]
 
 
 def test_a_format_touchdesigner_cannot_import_fails_with_an_error_message(fake_td, download):
