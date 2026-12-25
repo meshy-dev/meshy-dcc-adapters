@@ -1,0 +1,93 @@
+name: linux
+
+# Builds the Linux packages on macOS, where releases are built, and uses them on
+# Linux through Meshy DCC Core. Runs for changes to the packaging and to the
+# connectors that have a Linux package.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/linux.yml
+      - scripts/**
+      - meshy-dcc-openusd/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - run: uv run --python 3.11 --no-project python -m unittest discover -s scripts -v
+
+      # The latest Core release once it has Linux files; until then the ones
+      # Core's own CI built, named here by run and digest.
+      - name: Meshy DCC Core for Linux
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORE_RUN: "51217150863"
+        run: |
+          mkdir -p core
+          if gh release download --repo meshy-dev/meshy-dcc-core --dir core \
+              --pattern 'meshy_dcc_core-*-manylinux_2_28_x86_64.whl' &&
+             gh release download --repo meshy-dev/meshy-dcc-core --pattern meshy-dcc-linux-x86_64 --output core/meshy-dcc; then
+            exit 0
+          fi
+          rm -rf core/*
+          gh run download "$CORE_RUN" --repo meshy-dev/meshy-dcc-core --name linux-x86_64 --dir artifact
+          mv artifact/out/* core/
+          shasum -a 256 -c <<'SUMS'
+          8e5f75641d8b2df82b8234dd6ab0d966409cc7a1c17a57e115fcc81ea1ec4fde  core/meshy-dcc
+          e1d87df2537699bdab38ec85470231fed5b22a44125802ea7306e8dcb0645cc6  core/meshy_dcc_core-0.4.1-cp38-abi3-manylinux_2_28_x86_64.whl
+          SUMS
+
+      - name: Build
+        run: |
+          for host in openusd; do
+            uv run --python 3.11 --no-project python scripts/build_release.py "$host" \
+              --platform linux-x64 --core-wheel-dir core --out "out/$host"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux
+          path: |
+            core/meshy-dcc
+            out/*/*.zip
+          if-no-files-found: error
+
+  use:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [openusd]
+    name: use (${{ matrix.host }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+      - name: Install, import, stop and remove through Meshy DCC Core
+        run: |
+          chmod +x core/meshy-dcc
+          python3 -u scripts/linux_e2e.py ${{ matrix.host }} \
+            --package out/${{ matrix.host }}/meshy-dcc-${{ matrix.host }}-linux-x64.zip --core core/meshy-dcc
+      # Rocky Linux 8 has the oldest glibc the packages support, 2.28.
+      - name: Start on Rocky Linux 8
+        if: ${{ !cancelled() }}
+        run: |
+          unzip -q out/${{ matrix.host }}/*.zip -d package
+          docker run --rm -v "$PWD/package:/package:ro" rockylinux/rockylinux:8 sh -euc '
+            getconf GNU_LIBC_VERSION
+            /package/python/bin/python3.11 -I -c "import meshy_dcc_core._core as core; print(core.__file__)"
+            /package/bin/meshy-dcc-openusd verify --json'

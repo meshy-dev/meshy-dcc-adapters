@@ -3,15 +3,18 @@
 
   build_release.py <host> --core-wheel-dir <dir> --out <dir>
 
-<dir> holds the meshy-dcc-core release wheels (macOS arm64 and win_amd64; only
-the one --platform needs when it is given).
-Writes meshy-dcc-<host>-macos-arm64.zip and meshy-dcc-<host>-windows-x64.zip
-(only the platforms the host runs on) and SHA256SUMS to --out. The same
-names go to the GitHub Release and the CDN.
+<dir> holds the meshy-dcc-core release wheels (macOS arm64, win_amd64 and
+manylinux_2_28 x86_64; only the one --platform needs when it is given).
+Writes meshy-dcc-<host>-<macos-arm64|windows-x64|linux-x64>.zip (only the
+platforms the host runs on) and SHA256SUMS to --out. The same names go to the
+GitHub Release and the CDN.
+
+A Core release without a Linux wheel still builds the other platforms: the
+Linux package is skipped with a warning, unless --platform linux-x64 asks for it.
 
 An adapter's packaging/build_package.py takes --core-wheel, --platform
-{macos-arm64,windows-x64} and --output-dir and writes one zip; the four
-adapters that predate that interface are mapped below.
+{macos-arm64,windows-x64,linux-x64} and --output-dir and writes one zip; the
+four adapters that predate that interface are mapped below.
 """
 
 from __future__ import annotations
@@ -27,13 +30,21 @@ import tarfile
 import tempfile
 import urllib.request
 
-ROOT = Path(__file__).resolve().parent.parent
-PLATFORMS = ("macos-arm64", "windows-x64")
-ONLY = {"3dsmax": ("windows-x64",)}
-WHEEL_GLOB = {"macos-arm64": "meshy_dcc_core-*-macosx_*_arm64.whl", "windows-x64": "meshy_dcc_core-*-win_amd64.whl"}
+import check_linux_package
 
-# Unity on both platforms, and Godot and Unreal on macOS, default to uv's
-# CPython, which varies with the uv version; hand them the build the other
+ROOT = Path(__file__).resolve().parent.parent
+PLATFORMS = ("macos-arm64", "windows-x64", "linux-x64")
+ONLY = {"3dsmax": ("windows-x64",)}
+# Hosts with a Linux build. Add one after its package is tested on Linux.
+LINUX = {"openusd"}
+WHEEL_GLOB = {
+    "macos-arm64": "meshy_dcc_core-*-macosx_*_arm64.whl",
+    "windows-x64": "meshy_dcc_core-*-win_amd64.whl",
+    "linux-x64": "meshy_dcc_core-*-manylinux_2_28_x86_64.whl",
+}
+
+# Unity on every platform, and Godot and Unreal except on Windows, default to
+# uv's CPython, which varies with the uv version; hand them the build the other
 # packages pin.
 PYTHON_URL = "https://github.com/astral-sh/python-build-standalone/releases/download/20260504/"
 PYTHONS = {
@@ -45,10 +56,18 @@ PYTHONS = {
         "cpython-3.11.15%2B20260504-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
         "3faa1bec91efb6c3d98dd9a1dfae6ec4a40a855a8bb793ac2a2f2b1689816cfe",
     ),
+    "linux-x64": (
+        "cpython-3.11.15%2B20260504-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "bf4e35eb4e54f09c2cfc8519641559a53ad7fc7390490f46cb14a7a086a7f9be",
+    ),
 }
 # Packages resolved from PyPI (build backends, websockets) as of this date, so
 # a tag rebuilds byte for byte; move it forward to take newer releases.
 EXCLUDE_NEWER = "2026-10-17T00:00:00Z"
+
+
+def host_platforms(host: str) -> tuple[str, ...]:
+    return tuple(p for p in ONLY.get(host, PLATFORMS) if p != "linux-x64" or host in LINUX)
 
 
 def pinned_python(platform: str, tmp: Path) -> Path:
@@ -64,7 +83,9 @@ def pinned_python(platform: str, tmp: Path) -> Path:
     if digest != sha256:
         sys.exit(f"{archive}: sha256 {digest}, expected {sha256}")
     with tarfile.open(archive) as bundle:
-        bundle.extractall(tmp, filter="data")
+        # Not the Linux build's terminfo: its names clash on a case-insensitive disk.
+        members = (member for member in bundle if "/share/terminfo/" not in member.name)
+        bundle.extractall(tmp, members, filter="data")
     return tmp / "python"
 
 
@@ -72,7 +93,11 @@ def build_args(host: str, platform: str, wheel: Path, out: Path, tmp: Path) -> l
     windows = platform == "windows-x64"
     common = ["--core-wheel", str(wheel), "--output-dir", str(out)]
     if host == "blender":
-        return ["packaging/assemble_zip.py", "--platform", "win64" if windows else "macos", *common]
+        name = {"macos-arm64": "macos", "windows-x64": "win64", "linux-x64": "linux"}[platform]
+        return ["packaging/assemble_zip.py", "--platform", name, *common]
+    if host in ("unity", "godot", "unreal") and platform == "linux-x64":
+        python = ["--python-home", str(pinned_python(platform, tmp))]
+        return ["packaging/build_package.py", *common, "--platform", platform, *python]
     if host == "unity":
         return ["packaging/build_package.py", *common, "--python-home", str(pinned_python(platform, tmp))]
     if host == "godot":
@@ -98,13 +123,16 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
 
     sums = []
-    platforms = ONLY.get(args.host, PLATFORMS)
+    platforms = host_platforms(args.host)
     if args.platform:
         if args.platform not in platforms:
             sys.exit(f"{args.host} has no {args.platform} build")
         platforms = (args.platform,)
     for platform in platforms:
         wheels = sorted(args.core_wheel_dir.glob(WHEEL_GLOB[platform]))
+        if not wheels and platform == "linux-x64" and not args.platform:
+            print(f"::warning::No Linux package for {args.host}: this Core release has no {WHEEL_GLOB[platform]}")
+            continue
         if len(wheels) != 1:
             sys.exit(f"expected one {WHEEL_GLOB[platform]} in {args.core_wheel_dir}, found {len(wheels)}")
         with tempfile.TemporaryDirectory() as tmp_name:
@@ -123,6 +151,8 @@ def main() -> None:
                 sys.exit(f"{args.host} {platform}: expected one zip, got {[p.name for p in built]}")
             target = args.out / f"meshy-dcc-{args.host}-{platform}.zip"
             shutil.move(built[0], target)
+        if platform == "linux-x64":
+            check_linux_package.check(target)
         digest = hashlib.sha256(target.read_bytes()).hexdigest()
         sums.append(f"{digest}  {target.name}\n")
         print(f"{target}\nsha256 {digest}")
