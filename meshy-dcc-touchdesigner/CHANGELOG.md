@@ -3,7 +3,7 @@
 ## 0.1.3 (Unreleased)
 
 - An animated model is taken as GLB only. The FBX importer in TouchDesigner gives every animation in a file the same length.
-- The connector declares only GLB, so `meshy-dcc import` no longer sends an FBX to TouchDesigner. The import tool still takes an FBX without animation when it is called directly.
+- The connector declares only GLB, so the asset library and `meshy-dcc import` no longer send an FBX to TouchDesigner. The import tool still takes an FBX without animation when it is called directly.
 - Importing a model with several animations reports which ones arrived, and warns when some are missing.
 - Requires Meshy DCC Core 0.4.3.
 
