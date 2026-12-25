@@ -39,6 +39,7 @@ class FakeUnity:
         self.fail = None
         self.result_name = None
         self.delivery = None
+        self.animations = ["Take 001"]
         # How many more readiness checks find the main thread not dispatching yet.
         self.blocked_checks = 0
 
@@ -95,7 +96,7 @@ class FakeUnity:
             "meshes": 1,
             "vertices": 507,
             "materials": ["Material"],
-            "animations": ["Take 001"],
+            "animations": self.animations if params.get("import_animation", True) else [],
             "dependencies": [params["path"]],
             "instance_id": "12345",
             "name": candidate,
@@ -239,6 +240,7 @@ def test_declaration_names_the_unity_scene_import_tool():
         "tool": "unity_scene__import_model",
         "formats": ["fbx", "obj"],
         "accepts_animation": True,
+        "accepts_multiple_animations": True,
         "max_file_size_mb": 256,
         "supports_project_open_options": False,
     }
@@ -585,10 +587,50 @@ def test_unused_request_options_come_back_as_warnings(unity, project, download):
     result = _tool(SCENE, "import_model")(**request)
 
     warnings = result["context"]["warnings"]
-    assert [warning["code"] for warning in warnings] == ["unsupported_feature"] * 4
+    assert [warning["code"] for warning in warnings] == ["unsupported_feature"] * 3
     assert warnings[0]["message"].startswith("material_mode skip was ignored")
-    assert warnings[-1]["message"].startswith("extra.animation false was ignored")
     assert "material_textures" not in unity.calls[-1][1]
+
+
+def _import_animated(unity, download, clips, **extra):
+    unity.animations = clips
+    fbx, _textures = _fbx_with_textures(download)
+    result = _tool(SCENE, "import_model")(**_request(fbx, extra=extra))
+    assert result["success"] is True, result
+    context = result["context"]
+    fields = {key: value for key, value in context["extra"].items() if "imported_anim" in key}
+    return fields, context["warnings"]
+
+
+def test_the_clips_that_arrived_are_reported(unity, download):
+    names = ["Walking", "Running"]
+
+    fields, warnings = _import_animated(
+        unity, download, names, animation=True, animation_names=names
+    )
+
+    assert fields == {"imported_animations": names, "imported_animation_count": 2}
+    assert warnings == []
+
+
+def test_a_missing_clip_is_reported_without_its_name(unity, download):
+    _fields, warnings = _import_animated(
+        unity, download, ["Walking"], animation=True, animation_names=["Walking", "Secret Dance"]
+    )
+
+    assert warnings == [
+        {"code": "missing_animations", "message": "1 of 2 animations were imported"}
+    ]
+
+
+def test_no_clip_is_imported_when_the_caller_wants_none(unity, download):
+    fields, warnings = _import_animated(
+        unity, download, ["rest"], animation=False, animation_names=[]
+    )
+
+    assert unity.calls[-1][1]["import_animation"] is False
+    assert fields["imported_animations"] == []
+    assert warnings == []
 
 
 def test_glb_is_refused_as_an_unsupported_format(unity, download):

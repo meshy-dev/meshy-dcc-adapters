@@ -703,6 +703,16 @@ namespace MeshyDcc.Unity
                 model = AssetDatabase.LoadAssetAtPath<GameObject>(relative);
             }
             if (!model) throw new InvalidOperationException("Unity could not load a model from " + relative);
+            if (instantiate && p["import_animation"] is JValue wanted && wanted.Type == JTokenType.Boolean && !(bool)wanted
+                && AssetImporter.GetAtPath(relative) is ModelImporter importer
+                && AssetDatabase.LoadAllAssetsAtPath(relative).OfType<AnimationClip>().Any())
+            {
+                // Its settings exist only once the model is imported. The skeleton and skin stay.
+                importer.importAnimation = false;
+                importer.SaveAndReimport();
+                model = AssetDatabase.LoadAssetAtPath<GameObject>(relative);
+                if (!model) throw new InvalidOperationException("Unity could not load a model from " + relative);
+            }
             MaterialPlan materialPlan = null;
             string fallbackReason = null;
             if (instantiate && p["material_textures"] != null)

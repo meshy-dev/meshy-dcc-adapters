@@ -49,5 +49,8 @@ Unity's import log has an error for it (Unity 2022.2 and newer). With `material_
 `metallic`/`roughness` pair become one material; textures Unity cannot wire leave the model's own
 materials and come back as warnings. The object is named after `descriptor.extra.display_name` or
 `asset_id`, with `_2`, `_3`... added when a root object already has the name. The result has
-`success`, `imported_nodes` (the object name) and `warnings`. GLB is not supported; convert it to
+`success`, `imported_nodes` (the object name) and `warnings`. With `extra.animation: false` the model
+keeps its skeleton and skin but no animation clip. Its `extra` lists the clips in
+`imported_animations`, and those of `extra.animation_names` (the names in the file) that did not
+arrive are reported as `missing_animations`. No AnimatorController is made. GLB is not supported; convert it to
 FBX first. The scene is not saved, and project settings such as the frame rate are not changed.

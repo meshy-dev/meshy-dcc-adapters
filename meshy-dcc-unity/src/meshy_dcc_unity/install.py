@@ -26,7 +26,7 @@ from .__version__ import __version__
 PACKAGE_NAME = "ai.meshy.dcc"
 MIN_UNITY_VERSION = (2018, 4, 25)
 MIN_UNITY_RELEASE = ("f", 1)
-MIN_CORE_VERSION = "0.2.0"
+MIN_CORE_VERSION = "0.4.3"
 SCHEMA_VERSION = "1"
 RECEIPT_RELATIVE_PATH = Path(".meshy-dcc") / "receipts" / "unity.json"
 # Read by `meshy-dcc start-instance`, and by the Editor package to find the sidecar.
