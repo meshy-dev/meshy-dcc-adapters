@@ -46,8 +46,8 @@ tool accepts a serialized `ImportToSceneRequest`, picks the best supported
 variant, routes through the existing FBX or generic geometry import action,
 and returns a serialized `ImportToSceneResult`.
 
-Prefer FBX when available because the adapter can apply unit and axis hints
-through the native FBX importer. OBJ and 3DS variants fall back to the generic
+Prefer FBX when available: it stores its own up axis, so `descriptor.up_axis`
+is not needed and not used for it. OBJ and 3DS variants fall back to the generic
 geometry import path and then apply best-effort placement and layer/material
 overrides.
 
@@ -67,6 +67,16 @@ the same names instead of adding them, so such an import adds nothing and fails.
 carry the `meshy_dcc_asset_id` user property, which `skip_existing` looks for;
 it is set before the texture steps below, and an error in those steps is
 reported as a warning, not a failed import.
+
+An FBX ends up upright in the Z-up scene. After the import the new nodes are
+compared with the rotations stored in the file. The result carries a warning
+when the model is not upright (3ds Max cannot convert a file with several takes
+whose top node is itself animated), and another when that could not be
+confirmed (an ASCII FBX, or one older than version 7.0). Tell the user about
+either instead of reporting a clean import.
+
+Skinning and morphs are always imported. The user's FBX import settings,
+selection and time slider are put back after the import, also when it fails.
 
 The scene does not depend on the imported file afterwards, so the caller may
 delete it: every texture a new bitmap reads, including what the FBX importer

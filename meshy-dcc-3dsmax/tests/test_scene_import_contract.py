@@ -58,6 +58,7 @@ class _Runtime:
         self.FBXIMP = "FBXIMP"
         self.OBJIMP = "OBJIMP"
         self.fbx_params = {}
+        self.fbx_params_used = {}
         self.imported = []
         self._new_nodes = new_nodes
         self._importer_sets_rate = importer_sets_rate
@@ -99,11 +100,15 @@ class _Runtime:
         self.fbx_params[key] = value
         return True
 
+    def execute(self, code):  # The FBX importer settings as this runtime starts out.
+        return self.fbx_params.get(code.split('"')[1], "default")
+
     def getNodeByName(self, name):  # noqa: N802 - pymxs naming.
         return next((node for node in self.objects if node.name == name), None)
 
     def importFile(self, path, *_args, **_kwargs):  # noqa: N802 - pymxs naming.
         self.imported.append(path)
+        self.fbx_params_used = dict(self.fbx_params)
         if self._importer_sets_rate is not None:
             self.frameRate = self._importer_sets_rate
             self.animationRange = _Interval(0, 48)
@@ -280,7 +285,7 @@ def test_the_standard_animation_hint_decides_whether_animation_is_imported(tmp_p
     result = _executor.run_skill_script(SCRIPT, request)
 
     assert result["success"] is True, result
-    assert runtime.fbx_params["Animation"] is imported
+    assert runtime.fbx_params_used["Animation"] is imported
 
 
 def test_a_non_mapping_extra_fails_with_an_import_result(tmp_path, runtime_factory):
@@ -401,8 +406,8 @@ def test_channel_textures_become_a_physical_material_on_the_imported_nodes(tmp_p
     shutil.rmtree(folder)
 
     assert result["success"] is True, result
-    # The stand-in FBX has no readable time settings; that note is all the import has to say.
-    assert [w["code"] for w in result["data"]["warnings"]] == ["unknown"]
+    # The stand-in FBX has no readable time settings or nodes; those notes are all the import has to say.
+    assert [w["code"] for w in result["data"]["warnings"]] == ["unknown", "unknown"]
     material = golem.material
     assert material.name == "Stone_Golem_material"
     kept = runtime.images_dir / "Stone_Golem"
@@ -506,7 +511,7 @@ def test_an_fbx_is_added_as_new_nodes_by_default(tmp_path, runtime_factory):
     result = _executor.run_skill_script(SCRIPT, _standard_request(_model(tmp_path, ".fbx"), "fbx"))
 
     assert result["success"] is True, result
-    assert runtime.fbx_params["Mode"] == "#create"
+    assert runtime.fbx_params_used["Mode"] == "#create"
 
 
 def test_an_fbx_merged_into_nodes_already_there_says_why_nothing_was_added(tmp_path, runtime_factory):
@@ -517,7 +522,7 @@ def test_an_fbx_merged_into_nodes_already_there_says_why_nothing_was_added(tmp_p
     result = _executor.run_skill_script(SCRIPT, request)
 
     assert result["success"] is False
-    assert runtime.fbx_params["Mode"] == "#merge"
+    assert runtime.fbx_params_used["Mode"] == "#merge"
     assert "updates nodes with the same names" in result["data"]["error_message"]
 
 

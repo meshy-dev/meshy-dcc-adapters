@@ -10,6 +10,7 @@ one Physical Material on the imported nodes when ``material_mode`` is
 
 from __future__ import annotations
 
+import contextlib
 import filecmp
 import importlib.util
 import os
@@ -33,7 +34,8 @@ from meshy_dcc_core.asset_import import (
 )
 
 from meshy_dcc_3dsmax._display_utils import assign_nodes_to_layer
-from meshy_dcc_3dsmax._fbx_time import _set_scene_timeline, scene_time_settings
+from meshy_dcc_3dsmax._fbx_time import _frame_value, _set_scene_timeline, scene_time_settings
+from meshy_dcc_3dsmax._fbx_upright import importer_up_axis, not_confirmed, read_fbx_scene, stand_up
 from meshy_dcc_3dsmax._scene_utils import iter_scene_nodes
 from meshy_dcc_3dsmax.api import get_runtime
 
@@ -119,15 +121,25 @@ def _import_to_scene(
             error="unsupported_format",
         )
 
+    fbx_scene = read_fbx_scene(variant.local_path) if format_name == "fbx" else None
+    animated = _include_animation(request_obj)
+    up_axis = importer_up_axis(fbx_scene, adds_nodes=_fbx_mode(request_obj) == "create", animated=animated)
+    selected = _selection(runtime)
     timeline_before = scene_time_settings(runtime)
+    slider_before = _slider_frame(runtime)
     bitmaps_before = _bitmap_handles(runtime)
     restored: List[ImportWarning] = []
     try:
-        dispatch_result = _dispatch_import(runtime, variant, format_name, request_obj, warnings)
+        dispatch_result = _dispatch_import(runtime, variant, format_name, request_obj, up_axis, warnings)
     finally:
         # Also when the importer raises after it changed the frame rate.
         if _timeline_mode(request_obj) == "off":
             restored = _restore_timeline(runtime, timeline_before)
+        if format_name == "fbx":
+            if _slider_frame(runtime) != slider_before:
+                with contextlib.suppress(Exception):  # Moving the slider must not fail a finished import.
+                    runtime.sliderTime = slider_before
+            _restore_selection(runtime, selected)
     warnings.extend(restored)
     data = dispatch_result.get("data")
     dispatch_data = data if isinstance(data, Mapping) else {}
@@ -172,6 +184,12 @@ def _import_to_scene(
     # The nodes are in the scene now: tag them first, so skip_existing finds
     # them whatever the steps below do. Those steps are best effort.
     _tag_nodes(runtime, imported_nodes, asset_id)
+    if format_name == "fbx":
+        try:
+            tilt = stand_up(runtime, imported_nodes, fbx_scene, up_axis=up_axis, animated=animated)
+        except Exception as exc:  # noqa: BLE001 - the nodes are already in the scene
+            tilt = not_confirmed("{}: {}".format(type(exc).__name__, exc))
+        warnings.extend([tilt] if tilt else [])
     warnings.extend(
         _apply_post_import_overrides(
             runtime,
@@ -241,6 +259,7 @@ def _dispatch_import(
     variant: AssetFileVariant,
     format_name: str,
     request: ImportToSceneRequest,
+    up_axis: str,
     warnings: List[ImportWarning],
 ) -> Dict[str, Any]:
     action_name = "action_import_fbx.py" if format_name == "fbx" else "action_import_geometry.py"
@@ -248,7 +267,6 @@ def _dispatch_import(
 
     if format_name == "fbx":
         units = _fbx_units(request.descriptor)
-        up_axis = _fbx_up_axis(request.descriptor)
         return module.main(
             file_path=str(variant.local_path),
             mode=_fbx_mode(request),
@@ -272,6 +290,27 @@ def _dispatch_import(
         format=format_name,
         mode=str(request.extra.get("mode", "merge")),
     )
+
+
+def _selection(runtime: Any) -> Optional[List[Any]]:
+    try:
+        return list(runtime.selection)
+    except Exception:  # noqa: BLE001 - nothing to put back
+        return None
+
+
+def _restore_selection(runtime: Any, before: Optional[List[Any]]) -> None:
+    after = _selection(runtime)
+    if before is None or after is None or _scene_keys(after) == _scene_keys(before):
+        return
+    with contextlib.suppress(Exception):  # A selection must not fail a finished import.
+        runtime.clearSelection()
+        if before:
+            runtime.select(before)
+
+
+def _slider_frame(runtime: Any) -> float:
+    return _frame_value(getattr(runtime, "sliderTime", None), 0)
 
 
 def _include_animation(request: ImportToSceneRequest) -> bool:
@@ -500,14 +539,6 @@ def _fbx_units(descriptor: AssetDescriptor) -> Optional[str]:
         UnitHint.INCH: "in",
     }
     return mapping.get(descriptor.unit_hint)
-
-
-def _fbx_up_axis(descriptor: AssetDescriptor) -> Optional[str]:
-    if descriptor.up_axis.lower() == AxisHint.Y:
-        return "Y"
-    if descriptor.up_axis.lower() == AxisHint.Z:
-        return "Z"
-    return None
 
 
 def _point3(runtime: Any, value: Sequence[float]) -> Any:

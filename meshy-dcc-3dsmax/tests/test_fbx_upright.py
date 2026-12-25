@@ -1,0 +1,604 @@
+"""FBX imports stand upright, are checked against the file, and leave the user's settings alone.
+
+``_Max`` stands in for the 3ds Max FBX importer as measured in 3ds Max 2027:
+``UpAxis`` Z turns a Y-up file upright unless the file holds several takes,
+and ``UpAxis`` Y brings a Y-up file in exactly as it is stored.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import re
+import struct
+import sys
+import types
+import zlib
+from pathlib import Path
+
+import pytest
+from test_fbx_time import _double_property, _FbxWriter, _int_property, _long_property, _property_entry, _string_property
+
+from meshy_dcc_3dsmax import _executor, _fbx_upright
+
+SKILLS = Path(__file__).resolve().parents[1] / "src" / "meshy_dcc_3dsmax" / "skills"
+SCRIPT = str(SKILLS / "3dsmax-import-to-scene" / "action_import_to_scene.py")
+SECOND = 46186158000
+IDENTITY = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]
+#: Row-vector matrix that takes Y-up coordinates to Z-up ones, and its inverse.
+TO_Z_UP = [(1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, -1.0, 0.0)]
+TO_Y_UP = [(1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (0.0, 1.0, 0.0)]
+
+
+# ── a small FBX writer ─────────────────────────────────────────────────────
+
+
+class Model:
+    def __init__(self, name, parent=None, kind="LimbNode", t=(0, 0, 0), r=(0, 0, 0), s=(1, 1, 1), pre=None, takes=(), take_scale=None):
+        self.name, self.parent, self.kind, self.pre = name, parent, kind, pre
+        self.t, self.r, self.s = t, r, s
+        #: One list of (frame, (rx, ry, rz)) keys per take.
+        self.takes = takes
+        self.take_scale = take_scale  # A scale every take holds throughout, unlike the one at rest.
+
+
+def _array(code, fmt, values):
+    data = zlib.compress(struct.pack("<{}{}".format(len(values), fmt), *values))
+    return code + struct.pack("<III", len(values), 1, len(data)) + data
+
+
+def _write_fbx(path, models, up=1, takes=0):
+    writer = _FbxWriter(wide=False)
+    links, ids = [], {model.name: 100 + i for i, model in enumerate(models)}
+
+    def vector(key, value):
+        head = b"".join(_string_property(text) for text in (key, "", "", ""))
+        writer.node("P", head + b"".join(_double_property(float(v)) for v in value), count=7)
+
+    def model_node(model):
+        def entries():
+            vector("Lcl Translation", model.t)
+            vector("Lcl Rotation", model.r)
+            vector("Lcl Scaling", model.s)
+            if model.pre:
+                _property_entry(writer, "RotationActive", _int_property(1))
+                vector("PreRotation", model.pre)
+
+        head = _long_property(ids[model.name]) + _string_property(model.name + "\0\1Model") + _string_property(model.kind)
+        writer.node("Model", head, count=3, children=lambda: writer.node("Properties70", children=entries))
+        links.append(("OO", ids[model.name], ids.get(model.parent, 0), None))
+
+    def simple(name, object_id, children=None):
+        head = _long_property(object_id) + _string_property("\0\1" + name) + _string_property("")
+        writer.node(name, head, count=3, children=children)
+
+    def objects():
+        for model in models:
+            model_node(model)
+        for take in range(takes):
+            simple("AnimationStack", 1000 + take)
+            simple("AnimationLayer", 2000 + take)
+            links.append(("OO", 2000 + take, 1000 + take, None))
+            for i, model in enumerate(models):
+                if not model.takes:
+                    continue
+                curves = 10000 + take * 1000 + i * 10
+                simple("AnimationCurveNode", curves)
+                links.append(("OO", curves, 2000 + take, None))
+                links.append(("OP", curves, ids[model.name], "Lcl Rotation"))
+                for axis in range(3):
+                    times = [frame * SECOND // 30 for frame, _ in model.takes[take]]
+                    values = [angles[axis] for _, angles in model.takes[take]]
+
+                    def keys(times=times, values=values):
+                        writer.node("KeyTime", _array(b"l", "q", times), count=1)
+                        writer.node("KeyValueFloat", _array(b"f", "f", values), count=1)
+
+                    simple("AnimationCurve", curves + 1 + axis, keys)
+                    links.append(("OP", curves + 1 + axis, curves, "d|" + "XYZ"[axis]))
+                if model.take_scale:
+                    held = {"d|" + "XYZ"[axis]: float(v) for axis, v in enumerate(model.take_scale)}
+
+                    def scale(held=held):
+                        for key, value in held.items():
+                            _property_entry(writer, key, _double_property(value))
+
+                    simple("AnimationCurveNode", curves + 5, lambda: writer.node("Properties70", children=scale))
+                    links.append(("OO", curves + 5, 2000 + take, None))
+                    links.append(("OP", curves + 5, ids[model.name], "Lcl Scaling"))
+
+    def connections():
+        for kind, child, parent, prop in links:
+            head = _string_property(kind) + _long_property(child) + _long_property(parent)
+            writer.node("C", head + (_string_property(prop) if prop else b""), count=4 if prop else 3)
+
+    settings = {"UpAxis": up, "UpAxisSign": 1}
+    writer.node(
+        "GlobalSettings",
+        children=lambda: writer.node(
+            "Properties70", children=lambda: [_property_entry(writer, k, _int_property(v)) for k, v in settings.items()]
+        ),
+    )
+    writer.node("Objects", children=objects)
+    writer.node("Connections", children=connections)
+    path.write_bytes(writer.bytes(7400))
+    return str(path)
+
+
+# ── a stand-in 3ds Max (row vectors, like Matrix3) ─────────────────────────
+
+
+class P3:
+    def __init__(self, x, y, z):
+        self.x, self.y, self.z = x, y, z
+
+
+class M3:
+    def __init__(self, *rows):
+        self.row1, self.row2, self.row3, self.row4 = rows
+
+
+def _times(a, b):
+    return [tuple(sum(row[k] * b[k][c] for k in range(3)) for c in range(3)) for row in a]
+
+
+def _euler(angles):
+    """XYZ order: turn about X first, as row-vector matrices multiplied left to right."""
+    import math
+
+    result = IDENTITY
+    for axis, angle in enumerate(angles):
+        c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+        j, k = (axis + 1) % 3, (axis + 2) % 3
+        turn = [list(row) for row in IDENTITY]
+        turn[j][j], turn[j][k], turn[k][j], turn[k][k] = c, s, -s, c
+        result = _times(result, turn)
+    return result
+
+
+class Node:
+    def __init__(self, runtime, model, handle, parent, take, conversion):
+        self.runtime, self.model, self.handle, self.parent = runtime, model, handle, parent
+        self.name, self.material, self.take = model.name, None, take
+        self.turn, self.origin, self.locked, self.pinned = conversion, None, False, False
+
+    def _local(self, frame):
+        model = self.model
+        angles, scale = model.r, model.s
+        if model.takes and self.take is not None:
+            scale = model.take_scale or scale
+            keys = model.takes[self.take]
+            angles = [a for f, a in keys if f <= max(frame, keys[0][0])][-1]
+        linear = _times([tuple(v * scale[i] for v in row) for i, row in enumerate(IDENTITY)], _euler(angles))
+        return _times(linear, _euler(model.pre)) if model.pre else linear
+
+    def world(self, frame):
+        linear = self._local(frame)
+        if self.parent is None:
+            rows = linear + [self.model.t]
+            return _times(rows, self.turn) if not (self.pinned and frame > 0) else rows
+        parent = self.parent.world(frame)
+        moved = _times([self.model.t], parent[:3])[0]
+        return _times(linear, parent[:3]) + [tuple(a + b for a, b in zip(moved, parent[3]))]
+
+    @property
+    def transform(self):
+        return M3(*(P3(*row) for row in self.world(self.runtime.now)))
+
+    @transform.setter
+    def transform(self, value):
+        if self.locked:
+            raise RuntimeError("-- Runtime error: transform is locked")
+        self.runtime.writes.append((self.name, dict(self.runtime.contexts)))
+        rows = [(r.x, r.y, r.z) for r in (value.row1, value.row2, value.row3)]
+        size = sum(v * v for v in self.model.s) / 3.0
+        local = self._local(0)
+        inverse = [tuple(local[r][c] / size for r in range(3)) for c in range(3)]
+        self.turn = _times(inverse, rows)
+
+
+class _Max:
+    """Just enough of ``pymxs.runtime``; the FBX settings start as another tool left them."""
+
+    USER = {"Skin": False, "Shape": False, "Animation": False, "UpAxis": "Y", "Mode": "#merge", "ConvertUnit": "mm", "ScaleConversion": True}
+
+    def __init__(self):
+        self.objects = [types.SimpleNamespace(name="user_box", handle=1, parent=None)]
+        self.selection = list(self.objects)
+        self.frameRate, self.sliderTime = 30.0, 12.0
+        self.animationRange = types.SimpleNamespace(start=0, end=100)
+        self.units = types.SimpleNamespace(SystemType="inches", SystemScale=1.0)
+        self.FBXIMP = "FBXIMP"
+        self.params, self.during, self.unreadable = dict(self.USER), None, ()
+        self.models, self.takes, self.up = [], 0, 1
+        self.outcome, self.after_import = True, lambda nodes: None
+        self.now, self.contexts, self.writes = 0, {}, []
+
+    def Name(self, value):  # noqa: N802 - pymxs naming.
+        return "#" + value
+
+    def Interval(self, start, end):  # noqa: N802 - pymxs naming.
+        return types.SimpleNamespace(start=start, end=end)
+
+    def Point3(self, x, y, z):  # noqa: N802 - pymxs naming.
+        return P3(x, y, z)
+
+    def matrix3(self, *rows):
+        return M3(*rows)
+
+    def execute(self, code):
+        name = re.fullmatch(r'FBXImporterGetParam "(\w+)"', code).group(1)
+        return None if name in self.unreadable else self.params[name]
+
+    def FBXImporterSetParam(self, name, value):  # noqa: N802 - pymxs naming.
+        self.params[name] = value
+        if name == "ConvertUnit":
+            self.params["ScaleConversion"] = False  # Naming a unit may switch automatic units off.
+
+    def clearSelection(self):  # noqa: N802 - pymxs naming.
+        self.selection = []
+
+    def select(self, nodes):
+        self.selection = list(nodes)
+
+    def getClassInstances(self, _cls):  # noqa: N802 - pymxs naming.
+        return []
+
+    def importFile(self, _path, *_args, **_kwargs):  # noqa: N802 - pymxs naming.
+        self.during = dict(self.params)
+        self.sliderTime = 0.0
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        animated = self.params["Animation"] and self.takes
+        conversion = IDENTITY
+        if {"Y": 1, "Z": 2}[self.params["UpAxis"]] != self.up and not (animated and self.takes > 1):
+            conversion = TO_Z_UP if self.up == 1 else TO_Y_UP
+        nodes = {}
+        for i, model in enumerate(self.models):
+            take = self.takes - 1 if animated else None
+            nodes[model.name] = Node(self, model, 10 + i, nodes.get(model.parent), take, conversion)
+        self.objects.extend(nodes.values())
+        self.selection = list(nodes.values())
+        self.after_import(nodes)
+        return self.outcome
+
+
+@pytest.fixture
+def host(monkeypatch):
+    runtime = _Max()
+
+    def context(name, attribute=None):
+        @contextlib.contextmanager
+        def enter(value, *_label):
+            old = runtime.contexts.get(name)
+            runtime.contexts[name] = value
+            if attribute:
+                setattr(runtime, attribute, value)
+            yield
+            runtime.contexts[name] = old
+            if attribute:
+                setattr(runtime, attribute, old or 0)
+
+        return enter
+
+    pymxs = types.SimpleNamespace(
+        runtime=runtime, attime=context("attime", "now"), animate=context("animate"), undo=context("undo")
+    )
+    monkeypatch.setitem(sys.modules, "pymxs", pymxs)
+    return runtime
+
+
+@pytest.fixture
+def load(host, tmp_path):
+    def run(models, takes=0, up=1, extra=None, **descriptor):
+        host.models, host.takes, host.up = models, takes, up
+        path = _write_fbx(tmp_path / "model.fbx", models, up=up, takes=takes)
+        return _request(path, extra, **descriptor)
+
+    return run
+
+
+def _request(path, extra=None, **descriptor):
+    descriptor.update(asset_id="Golem", variants=[{"local_path": path, "format": "fbx"}])
+    return _executor.run_skill_script(SCRIPT, {"descriptor": descriptor, "extra": extra or {"animation": True}})
+
+
+def _orientation_warnings(result):
+    return [w["message"] for w in result["data"]["warnings"] if "upright" in w["message"]]
+
+
+def _imported(host):
+    return host.objects[1:]
+
+
+def _assert_upright(host, frame=0):
+    """Every node is where the file has it, with (x, y, z) taken to (x, -z, y)."""
+    for node in _imported(host):
+        stored = Node(host, node.model, 0, None, node.take, IDENTITY)
+        stored.parent = _stored_parent(host, node)
+        expected = _times(stored.world(frame), TO_Z_UP if host.up == 1 else IDENTITY)
+        for got, want in zip(node.world(frame), expected):
+            assert got == pytest.approx(want, abs=1e-4 * max(1.0, max(map(abs, want)))), node.name
+
+
+def _stored_parent(host, node):
+    if node.parent is None:
+        return None
+    parent = Node(host, node.parent.model, 0, None, node.take, IDENTITY)
+    parent.parent = _stored_parent(host, node.parent)
+    return parent
+
+
+WAVE = [(0, (20, 0, 5)), (10, (40, 10, 5))]
+STEP = [(0, (-15, 30, 0)), (20, (5, 0, 60))]
+STILL = [(0, (-90, 0, 0)), (1, (-90, 0, 0))]
+
+STATIC = [Model("Tricycle", kind="Mesh", t=(1, 2, 3), r=(0, 30, 0))]
+#: As Blender writes it: a node that carries its own turn and a scale of 100.
+BLENDER = [Model("Tricycle", kind="Mesh", r=(-90, 0, 0), s=(100, 100, 100))]
+
+
+def _rig(takes, top_keys=None, r=(-90, 0, 0)):
+    top = [top_keys] * len(takes) if top_keys else ()
+    return [
+        Model("Armature", kind="Null", t=(0, 0.5, 0), r=r, s=(100, 100, 100), takes=top),
+        Model("Body", kind="Mesh", r=r, s=(100, 100, 100)),
+        Model("mixamorig:Hips", "Armature", t=(0, 0, 1), r=(90, 0, 0), pre=(0, 0, 10), takes=takes),
+        Model("mixamorig:Spine", "mixamorig:Hips", t=(0, 0.1, 0), takes=takes[::-1]),
+    ]
+
+
+SHAPES = {
+    "static": (STATIC, 0),
+    "static-from-blender": (BLENDER, 0),
+    "rig-only": (_rig([]), 0),
+    "one-take": (_rig([WAVE], STILL), 1),
+    "several-takes": (_rig([WAVE, STEP], STILL), 2),
+    "several-takes-still-top": (_rig([WAVE, STEP], r=(0, 0, 0)), 2),
+}
+
+
+# ── upright ────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("descriptor", [{}, {"up_axis": "y"}, {"up_axis": "z"}], ids=["none", "y", "z"])
+@pytest.mark.parametrize("shape", SHAPES)
+def test_an_fbx_stands_upright(host, load, shape, descriptor):
+    models, takes = SHAPES[shape]
+
+    result = load(models, takes, **descriptor)
+
+    assert result["success"] is True, result
+    assert _orientation_warnings(result) == []
+    assert result["data"]["imported_nodes"] == [model.name for model in models]
+    for frame in (0, 10, 20):
+        _assert_upright(host, frame)
+
+
+def test_a_z_up_file_is_left_as_it_is(host, load):
+    result = load([Model("Crate", kind="Mesh", t=(1, 2, 3))], up=2)
+
+    assert _orientation_warnings(result) == []
+    assert host.writes == []
+    _assert_upright(host)
+
+
+def test_a_file_whose_top_node_moves_is_converted_by_3ds_max(host, load):
+    # A turn cannot be added to a moving top node without redoing its keys.
+    models = [Model("Hips", takes=[WAVE]), Model("Spine", "Hips", t=(0, 1, 0), takes=[STEP])]
+
+    result = load(models, takes=1)
+
+    assert _orientation_warnings(result) == []
+    assert (host.during["UpAxis"], host.writes) == ("Z", [])
+    _assert_upright(host, 10)
+
+
+def test_a_rest_pose_unlike_the_take_does_not_count(host, load):
+    result = load([Model("Hips", r=(90, 0, 0), takes=[[(0, (0, 0, 0)), (10, (40, 0, 0))]])], takes=1)
+
+    assert _orientation_warnings(result) == []
+    _assert_upright(host)
+
+
+def test_a_moving_top_node_does_not_matter_without_animation(host, load):
+    result = load([Model("Hips", takes=[WAVE, STEP])], takes=2, extra={"animation": False})
+
+    assert _orientation_warnings(result) == []
+    _assert_upright(host)
+
+
+def test_a_take_that_mirrors_the_top_node_is_turned(host, load):
+    result = load([Model("Crate", kind="Mesh", takes=[[(0, (0, 0, 0))]], take_scale=(1, -1, 1))], takes=1)
+
+    assert _orientation_warnings(result) == []
+    _assert_upright(host)
+
+
+def test_a_pose_between_two_keys_is_no_evidence(host, load):
+    # Held at 90 degrees until frame 10; blending the keys would read this lying model as upright.
+    result = load([Model("Hips", takes=[WAVE, [(-10, (90, 0, 0)), (10, (-90, 0, 0))]])], takes=2)
+
+    (message,) = _orientation_warnings(result)
+    assert "Could not confirm" in message
+
+
+def test_takes_that_disagree_about_the_direction_are_no_evidence(host, load):
+    # The scene plays the second take, lying; read with the first one, the same node looks upright.
+    result = load([Model("Hips", takes=[[(0, (-90, 0, 0)), (9, (0, 0, 0))], [(0, (0, 0, 0)), (9, (9, 0, 0))]])], takes=2)
+
+    (message,) = _orientation_warnings(result)
+    assert "Could not confirm" in message
+
+
+def test_one_odd_bone_does_not_speak_for_the_rest_when_no_top_node_is_found(host, load):
+    def rename_the_top_and_twist_a_helper(nodes):
+        nodes["Armature"].name = "Group"
+        nodes["Helper"].parent = None
+        nodes["Helper"].turn = TO_Z_UP
+
+    host.after_import = rename_the_top_and_twist_a_helper
+    bones = [Model(name, "Armature") for name in ["Helper"] + ["Bone{}".format(chr(65 + i)) for i in range(19)]]
+
+    assert _orientation_warnings(load([Model("Armature", kind="Null")] + bones)) == []
+
+
+@pytest.mark.parametrize("up", [-1, 3, 99])
+def test_an_up_axis_that_does_not_exist_makes_the_file_unreadable(tmp_path, up):
+    assert _fbx_upright.read_fbx_scene(_write_fbx(tmp_path / "model.fbx", STATIC, up=up)) is None
+
+
+def test_a_curve_with_too_many_keys_is_not_read():
+    count = _fbx_upright._MAX_KEYS + 1
+
+    with pytest.raises(_fbx_upright._FbxReadError):
+        _fbx_upright._read_array(io.BytesIO(_array(b"f", "f", [0.0] * count)))
+
+
+def test_an_unpacked_curve_of_the_wrong_length_is_refused_before_it_is_read():
+    handle = io.BytesIO(b"f" + struct.pack("<III", 2, 0, 5_000_000) + b"\0" * 5_000_000)
+
+    with pytest.raises(_fbx_upright._FbxReadError):
+        _fbx_upright._read_array(handle)
+    assert handle.tell() == 13
+
+
+def test_a_curve_that_unpacks_to_more_than_it_declares_is_not_read(tmp_path):
+    data = zlib.compress(b"\0" * 5_000_000)
+    for count in (1, 2**31):
+        path = tmp_path / "curve"
+        path.write_bytes(b"d" + struct.pack("<III", count, 1, len(data)) + data)
+        with path.open("rb") as handle, pytest.raises(_fbx_upright._FbxReadError):
+            _fbx_upright._read_array(handle)
+
+
+def test_a_model_that_cannot_be_turned_is_reported(host, load):
+    result = load([Model("Hips", takes=[WAVE, STEP])], takes=2)
+
+    assert result["success"] is True, result
+    (message,) = _orientation_warnings(result)
+    assert "is not upright" in message
+    assert host.writes == []
+
+
+def test_bones_left_lying_under_an_upright_top_node_are_reported(host, load):
+    def convert_only_the_top(nodes):
+        nodes["Spine"].parent = None
+        nodes["Spine"].turn = IDENTITY
+
+    host.after_import = convert_only_the_top
+    models = [Model("Hips", takes=[WAVE]), Model("Spine", "Hips", takes=[STEP])]
+
+    (message,) = _orientation_warnings(load(models, takes=1))
+
+    assert "Could not confirm" in message
+
+
+@pytest.mark.parametrize("fault", ["locked", "pinned"])
+def test_a_turn_that_does_not_hold_is_taken_back_and_reported(host, load, fault):
+    # "pinned": the host changed the first key only, so the model falls over again when it plays.
+    host.after_import = lambda nodes: setattr(nodes["Body"], fault, True)
+    models, takes = SHAPES["several-takes"]
+
+    result = load(models, takes)
+
+    (message,) = _orientation_warnings(result)
+    assert "is not upright" in message
+    assert all(node.turn == [pytest.approx(row) for row in IDENTITY] for node in _imported(host) if not node.parent)
+
+
+def test_an_fbx_that_cannot_be_read_is_converted_by_3ds_max_and_reported(host, tmp_path):
+    host.models = STATIC
+    path = tmp_path / "old.fbx"
+    path.write_text("; FBX 6.1.0 project file")
+
+    result = _request(str(path))
+
+    assert host.during["UpAxis"] == "Z"
+    (message,) = _orientation_warnings(result)
+    assert "Could not confirm" in message
+
+
+def test_nodes_renamed_by_the_scene_are_still_checked(host, load):
+    host.after_import = lambda nodes: setattr(nodes["Tricycle"], "name", "Tricycle001")
+
+    assert _orientation_warnings(load(STATIC)) == []
+    _assert_upright(host)
+
+
+def test_merging_into_existing_nodes_leaves_the_conversion_to_3ds_max(host, load):
+    load(STATIC, extra={"fbx_mode": "merge"})
+
+    assert (host.during["UpAxis"], host.writes) == ("Z", [])
+
+
+# ── the user's settings and scene ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize("outcome", [True, False, RuntimeError("unreadable file")], ids=["ok", "refused", "raised"])
+def test_fbx_settings_are_ours_during_the_import_and_the_users_afterwards(host, load, outcome):
+    host.outcome = outcome
+
+    result = load(STATIC)
+
+    assert result["success"] is (outcome is True)
+    assert host.during == {
+        "Skin": True,
+        "Shape": True,
+        "Animation": True,
+        "UpAxis": "Y",
+        "Mode": "#create",
+        "ConvertUnit": "in",
+        "ScaleConversion": False,
+    }
+    assert host.params == host.USER
+
+
+def test_a_setting_that_cannot_be_read_is_reported_not_guessed(host, load):
+    host.unreadable = ("Skin",)
+
+    result = load(STATIC)
+
+    assert host.params == dict(host.USER, Skin=True)
+    assert any("Skin" in w["message"] and "put back" in w["message"] for w in result["data"]["warnings"])
+
+
+def test_a_scaled_system_unit_keeps_the_users_unit_setting(host, load):
+    host.units.SystemScale = 10.0
+
+    load(STATIC)
+
+    assert host.during["ConvertUnit"] == "mm"
+
+
+@pytest.mark.parametrize("timeline_mode", ["off", "source", "union"])
+def test_selection_and_time_slider_stay(host, load, timeline_mode):
+    user_box = host.objects[0]
+
+    load(*SHAPES["several-takes"], extra={"timeline_mode": timeline_mode})
+
+    assert host.selection == [user_box]
+    assert host.sliderTime == 12.0
+
+
+def test_turning_the_model_adds_no_key_and_stays_in_the_tools_undo_record(host, load):
+    load(*SHAPES["several-takes"])
+
+    assert {name for name, _ in host.writes} == {"Armature", "Body"}
+    assert all(c["animate"] is False and c["undo"] is True for _, c in host.writes)
+
+
+def test_the_import_fbx_tool_brings_skinning_and_restores_the_settings(host, tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "import_fbx_under_test", str(SKILLS / "3dsmax-geometry-io" / "action_import_fbx.py")
+    )
+    action = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(action)
+    host.models = STATIC
+
+    result = action.main(_write_fbx(tmp_path / "model.fbx", STATIC), mode="create", up_axis="Z")
+
+    assert result["success"] is True, result
+    assert (host.during["Skin"], host.during["Shape"], host.during["UpAxis"]) == (True, True, "Z")
+    assert host.params == host.USER

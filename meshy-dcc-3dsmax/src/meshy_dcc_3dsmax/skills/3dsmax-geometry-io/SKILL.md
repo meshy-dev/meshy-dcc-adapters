@@ -54,6 +54,12 @@ retrying. Native import can also modify existing nodes; the returned list is
 not a rollback log. Export success requires a nonempty output file, but does
 not prove format validity or freshness when overwriting an existing file.
 
+## FBX import settings
+
+3ds Max keeps the FBX importer's settings between imports. An FBX import sets
+the ones it needs, always with skinning and morphs on, and puts the user's
+values back afterwards, also when it fails.
+
 ## FBX import timeline
 
 The 3ds Max FBX importer keeps the scene's own time settings instead of taking

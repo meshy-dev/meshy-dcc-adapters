@@ -53,6 +53,7 @@ tools:
             up_axis:
               type: string
               enum: [y, z]
+              description: Up axis of an OBJ or 3DS file. FBX files store their own, which is used instead.
             scale_hint:
               type: number
             source_bbox:
