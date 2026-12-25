@@ -670,7 +670,8 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     if isinstance(animations, list):
         animation_fields, animation_warnings = _check_animations(animations, extra)
         warnings.extend(animation_warnings)
-        if extra.get("animation") is False and animation_fields["imported_animation_count"]:
+        # The count is 0 when the caller expects none, so it cannot tell.
+        if extra.get("animation") is False and animation_fields["imported_animations"]:
             warnings.append(
                 _warning(
                     ImportWarningCode.UNSUPPORTED_FEATURE,

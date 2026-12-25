@@ -604,10 +604,22 @@ def test_the_editor_is_told_to_leave_the_animation_out(godot, download):
     assert godot.calls[-1][1]["animation"] is False
 
 
-def test_animation_the_project_keeps_is_reported(godot, download):
-    _fields, warnings = _import_animations(godot, download, ["Walking"], animation=False)
+@pytest.mark.parametrize("request_extra", [{}, {"skeletal": True, "animation_names": []}])
+def test_animation_the_project_keeps_is_reported(godot, download, request_extra):
+    fields, warnings = _import_animations(
+        godot, download, ["rest"], animation=False, **request_extra
+    )
 
+    assert fields["imported_animations"] == ["rest"]
     assert [warning["code"] for warning in warnings] == ["unsupported_feature"]
+
+
+def test_a_rig_without_animations_gets_no_warning(godot, download):
+    _fields, warnings = _import_animations(
+        godot, download, [], skeletal=True, animation=False, animation_names=[]
+    )
+
+    assert warnings == []
 
 
 def test_other_formats_are_refused(godot, download):
