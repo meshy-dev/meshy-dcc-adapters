@@ -29,7 +29,7 @@ def _configure_preflight(tmp_path, monkeypatch, expected_python=None):
         assert Path(command[0]).samefile(expected_python)
         payload = {
             "python_version": "3.11.10",
-            "meshy-dcc-core": "0.2.4",
+            "meshy-dcc-core": "0.4.3",
             "meshy-dcc-touchdesigner": ADAPTER_VERSION,
             "site_packages": str(tmp_path / "venv" / "Lib" / "site-packages"),
         }
@@ -306,7 +306,7 @@ def test_target_preflight_rejects_missing_site_packages(monkeypatch):
 
     payload = {
         "python_version": "3.11.10",
-        "meshy-dcc-core": "0.2.4",
+        "meshy-dcc-core": "0.4.3",
         "meshy-dcc-touchdesigner": ADAPTER_VERSION,
         "site_packages": "",
     }
@@ -329,7 +329,7 @@ def test_target_preflight_reports_malformed_python_version(monkeypatch):
 
     payload = {
         "python_version": "unknown",
-        "meshy-dcc-core": "0.2.4",
+        "meshy-dcc-core": "0.4.3",
         "meshy-dcc-touchdesigner": ADAPTER_VERSION,
         "site_packages": "site-packages",
         "mode": "python",
@@ -426,7 +426,7 @@ def test_receipt_write_side_is_decoupled_from_the_report_field(tmp_path):
         "integration_root": str(root),
         "receipt_path": str(receipt),
         "adapter_version": ADAPTER_VERSION,
-        "core_version": "0.2.4",
+        "core_version": "0.4.3",
         "touchdesigner_version": "2025.30000",
         "dcc_path": "TouchDesigner.exe",
         "python": "python.exe",
@@ -466,7 +466,7 @@ def test_install_refuses_unowned_artifacts(tmp_path):
         "integration_root": str(root),
         "receipt_path": str(receipt),
         "adapter_version": ADAPTER_VERSION,
-        "core_version": "0.2.4",
+        "core_version": "0.4.3",
         "touchdesigner_version": "2025.30000",
         "dcc_path": "TouchDesigner.exe",
         "python": "python.exe",
@@ -493,7 +493,7 @@ def test_failed_upgrade_restores_previous_artifacts_and_receipt(tmp_path, monkey
         "integration_root": str(root),
         "receipt_path": str(receipt),
         "adapter_version": ADAPTER_VERSION,
-        "core_version": "0.2.4",
+        "core_version": "0.4.3",
         "touchdesigner_version": "2025.30000",
         "dcc_path": "TouchDesigner.exe",
         "python": "python.exe",
@@ -586,7 +586,7 @@ def test_development_site_packages_is_the_pure_library_folder():
         seen["code"] = command[-1]
         payload = {
             "python_version": "3.11.9",
-            "meshy-dcc-core": "0.2.4",
+            "meshy-dcc-core": "0.4.3",
             "meshy-dcc-touchdesigner": ADAPTER_VERSION,
             "site_packages": "/venv/lib/python3.11/site-packages",
         }
@@ -661,7 +661,7 @@ def test_a_development_install_stays_inside_a_symlinked_virtual_environment(tmp_
         text=True,
         check=True,
     ).stdout.strip()
-    for name, version in (("meshy_dcc_core", "0.2.4"), ("meshy_dcc_touchdesigner", ADAPTER_VERSION)):
+    for name, version in (("meshy_dcc_core", "0.4.3"), ("meshy_dcc_touchdesigner", ADAPTER_VERSION)):
         dist = Path(site_packages) / f"{name}-{version}.dist-info"
         dist.mkdir(parents=True)
         (dist / "METADATA").write_text(

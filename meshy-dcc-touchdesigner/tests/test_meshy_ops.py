@@ -119,6 +119,7 @@ class _Td:
         self.imported_maps = imported_maps
         self.pulse_name = pulse
         self.fail_import = False
+        self.animations = []
         root = _Op(self, None, "", "root", "COMP")
         self.project1 = _Op(self, root, "project1", "containerCOMP", "COMP")
         root.children.append(self.project1)
@@ -138,12 +139,18 @@ class _Td:
         if comp.OPType not in {"gltfinCOMP", "fbxCOMP", "usdCOMP"}:
             return
         comp.par.add(_Par(comp, "file", ""))
+        if self.animations is not None:
+            menu = comp.par.add(_Par(comp, "animation", ""))
+            menu.menuNames = menu.menuLabels = []
         if self.pulse_name:
             comp.par.add(_Par(comp, self.pulse_name, None, pulse=lambda: self._import(comp)))
 
     def _import(self, comp):
         if self.fail_import:
             raise RuntimeError("importer crashed")
+        if self.animations:
+            comp.par.animation.menuNames = [f"anim{index}" for index, _ in enumerate(self.animations)]
+            comp.par.animation.menuLabels = self.animations
         textures = comp.create("baseCOMP", "touchTextures")
         tops = {}
         for index, map_name in enumerate(self.imported_maps):
