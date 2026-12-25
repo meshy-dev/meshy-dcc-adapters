@@ -696,6 +696,9 @@ def _import_to_scene(arguments: Dict[str, Any], editor: Optional[UnrealEditor] =
     placement = {} if arguments.get("placement") is None else arguments["placement"]
     if not isinstance(extra, dict) or not isinstance(placement, dict):
         return failed("extra and placement must be objects", "invalid_arguments")
+    names = extra.get("animation_names")
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        extra = {key: value for key, value in extra.items() if key != "animation_names"}
     material_mode = arguments.get("material_mode") or MaterialMode.AS_AUTHORED
     try:
         root = content_root(extra)
@@ -761,26 +764,34 @@ def _import_to_scene(arguments: Dict[str, Any], editor: Optional[UnrealEditor] =
         except OSError as exc:
             said = reason(exc, *copying, model, model.parent, work)
             return failed(f"Could not copy {model.name} for the import ({said})", "copy_failed", warnings, exc=exc)
-        return _import(
-            editor,
-            desc,
-            extra,
-            warnings,
-            model=model,
-            model_format=model_format,
-            work_model=work / copy_name,
-            sources=copied_from(
-                {**{work / relative: str(source) for source, relative in plan.entries()}, work / copy_name: str(model)}
-            ),
-            textures={role: str(work / relative) for role, relative in textures.items()},
-            has_images=has_images,
-            material_mode=material_mode,
-            label=label,
-            folder=folder,
-            place=place,
-            target=printable(arguments.get("target_collection")),
-            transform=(location, rotation, scale),
-        )
+        try:
+            return _import(
+                editor,
+                desc,
+                extra,
+                warnings,
+                model=model,
+                model_format=model_format,
+                work_model=work / copy_name,
+                sources=copied_from(
+                    {
+                        **{work / relative: str(source) for source, relative in plan.entries()},
+                        work / copy_name: str(model),
+                    }
+                ),
+                textures={role: str(work / relative) for role, relative in textures.items()},
+                has_images=has_images,
+                material_mode=material_mode,
+                label=label,
+                folder=folder,
+                place=place,
+                target=printable(arguments.get("target_collection")),
+                transform=(location, rotation, scale),
+            )
+        except Exception:
+            # The folder is this import's own, and Unreal has saved what it imported.
+            editor.delete_folder(folder)
+            raise
     finally:
         # Unreal has read every file into the project's own assets by now.
         shutil.rmtree(work, ignore_errors=True)
@@ -844,7 +855,7 @@ def _import(
             return failed(str(problem), problem.code, warnings, exc=problem)
         return failed(f"{model.name} has no mesh Unreal can import; nothing was imported", "nothing_imported", warnings)
 
-    imported_animations = _tidy_animations(editor, assets, (name, work_model.stem), extra)
+    imported_animations = _tidy_animations(editor, folder, assets, (name, work_model.stem), extra)
     animation_fields, animation_warnings = check_imported_animations(imported_animations, extra)
     warnings.extend(animation_warnings)
 
@@ -921,7 +932,8 @@ def file_animations(assets: Sequence[str], prefixes: Sequence[str], requested: S
         return {assets[0]: requested[0]} if len(requested) == 1 else {}
     known = {_NOT_ASSET.sub("_", name): name for name in requested}
     best: Dict[str, str] = {}
-    for start in [f"{prefix}{joint}" for prefix in prefixes for joint in ("_Anim_", "", "_")] + [""]:
+    # Without a prefix first: when both fit, the names are the file's already.
+    for start in [""] + [f"{prefix}{joint}" for prefix in prefixes for joint in ("_Anim_", "", "_")]:
         names = {asset: asset[len(start) :] for asset in assets if asset.startswith(start)}
         names = {asset: known[name] for asset, name in names.items() if name in known}
         if len(names) > len(best):
@@ -930,20 +942,27 @@ def file_animations(assets: Sequence[str], prefixes: Sequence[str], requested: S
 
 
 def _tidy_animations(
-    editor: UnrealEditor, assets: Sequence[Tuple[str, str]], prefixes: Sequence[str], extra: Dict[str, Any]
+    editor: UnrealEditor,
+    folder: str,
+    assets: Sequence[Tuple[str, str]],
+    prefixes: Sequence[str],
+    extra: Dict[str, Any],
 ) -> List[str]:
-    """Give the imported animations the file's names, or remove those not wanted; return the names."""
+    """Give the imported animations the file's names, or remove those not wanted; return the names that are left."""
     animations = [path for path, kind in assets if kind == "AnimSequence"]
     unwanted = extra.get("animation") is False
-    requested = extra.get("animation_names")
     names = file_animations(
         [_leaf(path) for path in animations],
         [_NOT_ASSET.sub("_", prefix) for prefix in prefixes],
-        [name for name in requested if isinstance(name, str)] if isinstance(requested, list) else [],
+        extra.get("animation_names") or [],
     )
     taken = {_leaf(path).lower() for path, _kind in assets}
-    renamed = {path: _NOT_ASSET.sub("_", names[_leaf(path)]) for path in animations if _leaf(path) in names}
-    renamed = {path: name for path, name in renamed.items() if name.lower() not in taken}
+    renamed: Dict[str, str] = {}
+    for path in animations:
+        name = _NOT_ASSET.sub("_", names.get(_leaf(path), ""))
+        if name and not _CONTROL.search(name) and name.lower() not in taken:
+            taken.add(name.lower())
+            renamed[path] = name
     try:
         if unwanted:
             editor.delete_assets(animations)
@@ -951,7 +970,10 @@ def _tidy_animations(
             editor.rename_assets(renamed)
     except Exception as exc:  # noqa: BLE001 - the animations are imported, under Unreal's names
         _log.warning("Could not tidy up the imported animations: %s", type(exc).__name__)
-    return [] if unwanted else [names.get(_leaf(path), _leaf(path)) for path in animations]
+    if unwanted and animations:
+        # Unreal can keep an asset without raising an error.
+        animations = [path for path, kind in editor.assets(folder) if kind == "AnimSequence"]
+    return [names.get(_leaf(path), _leaf(path)) for path in animations]
 
 
 def _material(

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from meshy_dcc_unreal.__version__ import __version__
+from meshy_dcc_unreal._core_compat import require_compatible_core
 
 try:
     from meshy_dcc_core import DccServerBase
@@ -230,6 +231,7 @@ class UnrealMcpServer(DccServerBase):  # type: ignore[misc]
     ) -> None:
         if DccServerBase is object:  # pragma: no cover - defensive install error
             raise ImportError("meshy-dcc-core is required to create UnrealMcpServer")
+        require_compatible_core()
 
         from meshy_dcc_core import DccServerOptions  # noqa: PLC0415
 

@@ -6,7 +6,8 @@
 - Animations get the names they have in the file, such as `Walking` instead of `HeroWalking`, when the caller sends them.
 - Importing a model with several animations reports which ones arrived, and warns when some are missing.
 - With `extra.animation: false`, an animation the file has is not kept.
-- Requires Meshy DCC Core 0.4.3.
+- Requires Meshy DCC Core 0.4.3. With an older one the installer and the plugin say so and stop, instead of failing on the first import.
+- An import that fails after Unreal saved its assets removes them again.
 
 ## 0.1.6 (2026-12-25)
 

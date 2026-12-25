@@ -13,7 +13,7 @@ def build_plugin_package(
     mode: str = "native",
     python_executable: str = "",
     core_wheel: str = "",
-    core_spec: str = "meshy-dcc-core>=0.2.0,<0.5.0",
+    core_spec: str = "meshy-dcc-core>=0.4.3,<0.5.0",
     vctoolchain_version: str = "",
     **kwargs,
 ) -> dict:

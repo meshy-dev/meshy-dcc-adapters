@@ -419,8 +419,11 @@ def test_an_animation_that_cannot_be_removed_is_reported(downloads):
     editor.delete_assets = lambda paths: None
     model = _glb(downloads / "rig.glb")
 
-    result = scene_import.import_to_scene(_request(model, animation=False), editor)
+    result = scene_import.import_to_scene(_request(model, animation=False, animation_names=[]), editor)
 
+    extra = result["context"]["extra"]
+    assert [path.rsplit(".", 1)[-1] for path in extra["animations"]] == ["rig_Anim"]
+    assert extra["imported_animations"] == ["rig_Anim"]
     assert _codes(result) == ["unsupported_feature"]
 
 
@@ -457,12 +460,55 @@ def test_a_missing_animation_is_reported_without_its_name(downloads):
     assert "Secret" not in str(result)
 
 
-def test_names_that_are_not_text_do_not_fail_the_import(downloads):
+@pytest.mark.parametrize("names", [["Walk", 1], ["Walk", None], ["Walk", {"bad": 1}], [["Walk"]], "Walk", 7])
+def test_names_that_are_not_a_list_of_text_count_as_not_given(downloads, names):
+    editor = FakeEditor()
     model = _ascii_fbx(downloads / "rig.fbx")
 
-    result = scene_import.import_to_scene(_request(model, animation=True, animation_names=[1, None]), FakeEditor())
+    result = scene_import.import_to_scene(_request(model, animation=True, animation_names=names), editor)
 
-    assert result["success"] is True
+    extra = result["context"]["extra"]
+    assert extra["imported_animations"] == ["Stone_Golem_Anim"]
+    assert "expected_animation_count" not in extra
+    assert _codes(result) == []
+
+
+@pytest.mark.parametrize("name", ["", "Walk\x07"])
+def test_a_name_no_asset_can_have_leaves_unreals_name(downloads, name):
+    editor = FakeEditor()
+    model = _ascii_fbx(downloads / "rig.fbx")
+
+    result = scene_import.import_to_scene(_request(model, animation=True, animation_names=[name]), editor)
+
+    extra = result["context"]["extra"]
+    assert [path.rsplit(".", 1)[-1] for path in extra["animations"]] == ["Stone_Golem_Anim"]
+    assert _codes(result) == []
+
+
+def test_names_that_differ_only_in_case_are_not_given_to_two_assets(downloads):
+    editor = FakeEditor()
+    editor.animations = ["Walk", "walk"]
+    model = _ascii_fbx(downloads / "rig.fbx")
+
+    result = scene_import.import_to_scene(_request(model, animation=True, animation_names=["Walk", "walk"]), editor)
+
+    leaves = sorted(path.rsplit(".", 1)[-1] for path in result["context"]["extra"]["animations"])
+    assert leaves == ["Stone_Golemwalk", "Walk"]
+
+
+def test_an_error_after_the_assets_are_saved_removes_them(downloads, monkeypatch):
+    editor = FakeEditor()
+    model = _ascii_fbx(downloads / "rig.fbx")
+
+    def fail(*_args):
+        raise TypeError("unhashable type")
+
+    monkeypatch.setattr(scene_import, "check_imported_animations", fail)
+    result = scene_import.import_to_scene(_request(model, animation=True), editor)
+
+    assert (result["success"], result["error"]) == (False, "import_failed")
+    assert editor.deleted == ["/Game/Imports/Stone_Golem"]
+    assert editor.folders == {}
 
 
 def test_a_failed_rename_keeps_the_animations_and_logs_no_name(downloads, caplog):
@@ -512,6 +558,7 @@ def test_an_asset_is_renamed_within_its_folder():
         (["GolemRun", "GolemGolemRun"], ["Run", "GolemRun"], ["Run", "GolemRun"]),  # 5.7
         (["Golem_Anim_Run", "Golem_Anim_Walk"], ["Run", "Walk"], ["Run", "Walk"]),  # older FBX importer
         (["Golem", "GolemRun"], ["Golem", "GolemRun"], ["Golem", "GolemRun"]),  # 5.4, no prefix
+        (["GolemRun", "GolemWalk"], ["GolemRun", "GolemWalk", "Run", "Walk"], ["GolemRun", "GolemWalk"]),
         (["GolemRun", "GolemWalk"], [], [None, None]),  # "Golem" may be part of the names
         (["Golem_Anim"], ["Run"], ["Run"]),  # one animation on its own loses its name
         (["Golem_Anim"], ["Run", "Walk"], [None]),
