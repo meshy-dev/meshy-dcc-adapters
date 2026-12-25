@@ -58,6 +58,12 @@ rate into the scene (its USD importer writes the frame range), so those
 settings are put back after the import and a warning names what the file
 asked for. Imported keys stay on the file's frame numbers.
 
+Each animation in the file becomes an action with the file's name for it, plus
+a number such as `.001` when the scene already has an action with that name.
+The result's `extra` lists the file's names in `imported_animations`. With
+`extra.animation: false` no animation is imported. With `extra.animation_names`,
+an animation that did not arrive is reported as `missing_animations`.
+
 `placement` moves the imported root objects: the hint is applied on top of
 the transform the importer gave each root (its axis and unit conversion
 included), and children keep their place under their root. With
