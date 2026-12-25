@@ -18,8 +18,10 @@ meshy-dcc stop-instance --dcc-type freecad --instance-id <short>
 
 FreeCAD is found at `/Applications/FreeCAD.app` or `~/Applications/FreeCAD.app`
 on macOS and under `C:/Program Files/FreeCAD */` or
-`~/AppData/Local/Programs/FreeCAD */` on Windows; pass `--dcc-path` for
-anything else (the app bundle, `FreeCAD.exe`, or FreeCADCmd). The package's
+`~/AppData/Local/Programs/FreeCAD */` on Windows. On Linux it is found as
+`freecadcmd` or `FreeCADCmd` in `/usr/bin` or `/usr/local/bin`, or as
+`FreeCAD*.AppImage` in `~/Applications` or `/opt`. Pass `--dcc-path` for
+anything else (the app bundle, `FreeCAD.exe`, the AppImage, or FreeCADCmd). The package's
 `bin/meshy-dcc-freecad install --project <dir> --dcc-path <FreeCAD>` runs
 `verify` against that FreeCAD and writes `<dir>/.meshy-dcc/launch-plan.json`;
 `meshy-dcc-freecad uninstall --project <dir>` removes it. The service then
@@ -57,8 +59,8 @@ which the service and the in-FreeCAD driver both read:
 
 | FreeCAD | Status | Real-machine evidence |
 | --- | --- | --- |
-| 1.0.x | supported | Linux end-to-end run on 1.0.2 (before the fork) |
-| 1.1.x | supported | Linux end-to-end run on 1.1.4 (before the fork); Meshy real-host lanes on macOS arm64 |
+| 1.0.x | supported | Debian 13 package, end to end through Meshy DCC |
+| 1.1.x | supported | Linux AppImage (1.1.4), end to end through Meshy DCC; Meshy real-host lanes on macOS arm64 |
 | anything else | rejected | n/a |
 
 Both releases ship Python 3.11, so 3.11 is the host interpreter the matrix is
@@ -68,7 +70,7 @@ verified against.
 | --- | --- | --- |
 | Windows | Official 64-bit installer or `winget install --id FreeCAD.FreeCAD --exact` | `PATH`, `Program Files`, or `--dcc-path` |
 | macOS | Official application bundle or `brew install --cask freecad` | `PATH`, application bundle, or `--dcc-path` |
-| Linux | Distribution package or a version-pinned official package managed by the operator | `PATH` or `--dcc-path` |
+| Linux | Distribution package or the official AppImage, managed by the operator | `PATH` or `--dcc-path` |
 
 Distribution repositories can carry an older FreeCAD. The doctor launches the
 discovered executable through the packaged status driver and reports the actual
@@ -102,6 +104,23 @@ report success while the geometry silently stays wrong, so the adapter refuses
 to start unverified rather than guessing. Declared breaks are listed per version
 in `checks.runtime.host_matrix.breaking_changes`, and every run against a real
 host records `api_probe` evidence next to them.
+
+## Linux
+
+The package needs glibc 2.28 or newer. Tested through Meshy DCC with the
+FreeCAD 1.1.4 AppImage on Ubuntu 22.04 and with the `freecad` package of
+Debian 13: install, start, GLB import with read-back (triangles, size; FreeCAD
+keeps no materials of a mesh), the error for a file that is not a model, stop
+and removal. On Rocky Linux 8 only the package itself was started, without
+FreeCAD. Other distributions are not tested, and neither is `render_view`.
+
+- An AppImage must be executable and needs FUSE 2 (`libfuse2`; `libfuse2t64`
+  from Ubuntu 24.04). It always uses the X11 display, so `render_view` needs one
+  there.
+- The FreeCAD in the Ubuntu 22.04 and 24.04 repositories is older than 1.0 and
+  is refused.
+- The Snap is refused: it cannot read the connector's files. The Flatpak is not
+  supported for the same reason. Use the AppImage or a distribution package.
 
 ## Host Python interpreter
 
@@ -266,6 +285,11 @@ With Meshy DCC, stop the instance and remove the project's launch plan:
 meshy-dcc stop-instance --dcc-type freecad --instance-id <short>
 meshy-dcc-freecad uninstall --project <dir>
 ```
+
+On Linux the package is in
+`~/.local/share/meshy-dcc/adapters/meshy-dcc-freecad` and its record is
+`~/.local/share/meshy-dcc/installs/freecad*.json` (`$XDG_DATA_HOME/meshy-dcc`
+when that is set); delete both to remove the connector for every project.
 
 Standalone, stop the `meshy-dcc-freecad` process, then remove the wheel:
 

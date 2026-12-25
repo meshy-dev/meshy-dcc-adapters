@@ -6,8 +6,10 @@ exchange, and Meshy model import (GLB, OBJ, STL).
 Verified with FreeCAD 1.1.4 on macOS arm64 through `meshy-dcc`: install,
 start-instance, GLB import with read-back, save copy and reopen in a new
 service, and safe stop; the real-FreeCAD test lanes pass there except
-`render_view`, which macOS cannot run headlessly (see below). Windows x64 is
-packaged but not yet checked on a real host.
+`render_view`, which macOS cannot run headlessly (see below). On Linux x86_64
+the same path from install to stop was checked with the FreeCAD 1.1.4 AppImage
+on Ubuntu 22.04 and FreeCAD 1.0 on Debian 13; see [install.md](install.md#linux).
+Windows x64 is packaged but not yet checked on a real host.
 
 The adapter is a service, not a FreeCAD plugin: it runs beside FreeCAD, starts
 a fresh `FreeCADCmd` (safe mode, throwaway user config) for every call, and

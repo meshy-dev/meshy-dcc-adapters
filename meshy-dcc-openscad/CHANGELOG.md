@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.6 (Unreleased)
+
+- Linux x86_64 package, tested with Ubuntu's OpenSCAD 2021.01 and the 2026.10.31 snapshot AppImage.
+- A Snap OpenSCAD is refused with the reason, and an OpenSCAD that does not start is reported with its first line of output.
+
 ## 0.1.5 (2026-12-25)
 
 - Bundle Meshy DCC Core 0.4.2: with the background service installed, a gateway started by this connector no longer stops when idle.

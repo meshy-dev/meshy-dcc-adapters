@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Use one connector's Linux package the way a user does, through Meshy DCC Core.
 
-    linux_e2e.py <host> --package <zip> --core <meshy-dcc>
+    linux_e2e.py <host> --package <zip> --core <meshy-dcc> [--app <program>]
 
 Installs the package from a local copy of its catalog entry
 (linux_catalog.json), starts the connector, imports a model and reads it back,
 checks what a bad file and a stopped connector report, stops it, removes it and
 compares the project with what was there before. Everything, HOME included,
 lives in a temporary directory. For Linux CI: Core's gateway takes its default
-port, so do not run this where Meshy DCC Core is in use.
+port, so do not run this where Meshy DCC Core is in use. --app is the
+real application, which the connector must find by itself; an AppImage is put
+into ~/Applications first. Blender needs a display (Xvfb will do).
 """
 
 from __future__ import annotations
@@ -68,18 +70,18 @@ def box() -> tuple[list[tuple[float, ...]], list[tuple[float, float]]]:
 
 
 def write_usda(folder: Path) -> Path:
-    """The box as a USD layer beside its texture."""
+    """The model as a USD layer beside its texture."""
     points, uvs = box()
-    (folder / "box.png").write_bytes(png())
-    layer = folder / "box.usda"
+    (folder / "model.png").write_bytes(png())
+    layer = folder / "model.usda"
     layer.write_text(
         f"""#usda 1.0
 (
-    defaultPrim = "Box"
+    defaultPrim = "Model"
     metersPerUnit = 1
     upAxis = "Y"
 )
-def Xform "Box"
+def Xform "Model"
 {{
     def Mesh "Mesh" (prepend apiSchemas = ["MaterialBindingAPI"])
     {{
@@ -88,22 +90,22 @@ def Xform "Box"
         point3f[] points = {points}
         texCoord2f[] primvars:st = {uvs} (interpolation = "vertex")
         uniform token subdivisionScheme = "none"
-        rel material:binding = </Box/Material>
+        rel material:binding = </Model/Material>
     }}
     def Material "Material"
     {{
-        token outputs:surface.connect = </Box/Material/Surface.outputs:surface>
+        token outputs:surface.connect = </Model/Material/Surface.outputs:surface>
         def Shader "Surface"
         {{
             uniform token info:id = "UsdPreviewSurface"
-            color3f inputs:diffuseColor.connect = </Box/Material/Texture.outputs:rgb>
+            color3f inputs:diffuseColor.connect = </Model/Material/Texture.outputs:rgb>
             token outputs:surface
         }}
         def Shader "Texture"
         {{
             uniform token info:id = "UsdUVTexture"
-            asset inputs:file = @./box.png@
-            float2 inputs:st.connect = </Box/Material/UV.outputs:result>
+            asset inputs:file = @./model.png@
+            float2 inputs:st.connect = </Model/Material/UV.outputs:result>
             float3 outputs:rgb
         }}
         def Shader "UV"
@@ -119,6 +121,61 @@ def Xform "Box"
     return layer
 
 
+def write_glb(folder: Path) -> Path:
+    """The model as a GLB with its texture inside."""
+    points, uvs = box()
+    parts = [
+        b"".join(struct.pack("<3f", *point) for point in points),
+        b"".join(struct.pack("<2f", *uv) for uv in uvs),
+        struct.pack("<36H", *range(36)),
+        png(),
+    ]
+    binary, views = b"", []
+    for part in parts:
+        views.append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(part)})
+        binary += part.ljust(-(-len(part) // 4) * 4, b"\0")
+    scene = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0, "name": "Model"}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "indices": 2, "material": 0}]}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+        "textures": [{"source": 0}],
+        "images": [{"bufferView": 3, "mimeType": "image/png"}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 36, "type": "VEC3", "min": [0, 0, 0], "max": SIZE},
+            {"bufferView": 1, "componentType": 5126, "count": 36, "type": "VEC2"},
+            {"bufferView": 2, "componentType": 5123, "count": 36, "type": "SCALAR"},
+        ],
+        "bufferViews": views,
+        "buffers": [{"byteLength": len(binary)}],
+    }
+    text = json.dumps(scene).encode()
+    text = text.ljust(-(-len(text) // 4) * 4)
+    chunks = struct.pack("<I4s", len(text), b"JSON") + text + struct.pack("<I4s", len(binary), b"BIN\0") + binary
+    model = folder / "model.glb"
+    model.write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + len(chunks)) + chunks)
+    return model
+
+
+def write_stl(folder: Path) -> Path:
+    """The model as a binary STL."""
+    points, _ = box()
+    facets = [struct.pack("<12fH", 0, 0, 0, *sum(points[i : i + 3], ()), 0) for i in range(0, 36, 3)]
+    model = folder / "model.stl"
+    model.write_bytes(bytes(80) + struct.pack("<I", len(facets)) + b"".join(facets))
+    return model
+
+
+def read_stl(model: Path) -> tuple[int, list[float]]:
+    """Triangle count and size of a binary STL."""
+    data = model.read_bytes()
+    count = struct.unpack_from("<I", data, 80)[0]
+    points = [struct.unpack_from("<3f", data, 84 + 50 * i + 12 * (j + 1)) for i in range(count) for j in range(3)]
+    return count, [round(max(axis) - min(axis), 3) for axis in zip(*points)]
+
+
 def files(folder: Path) -> dict[str, str]:
     """Every file under *folder* with its digest."""
     return {
@@ -131,18 +188,23 @@ def files(folder: Path) -> dict[str, str]:
 class Session:
     """One connector installed in a throwaway home."""
 
-    def __init__(self, host: str, package: Path, core: Path, work: Path) -> None:
+    def __init__(self, host: str, package: Path, core: Path, work: Path, app: Path | None) -> None:
         self.host, self.core, self.work = host, core.resolve(), work
         self.home, self.project = work / "home", work / "project"
         self.data = self.home / ".local/share/meshy-dcc"
         for folder in (self.home, self.project):
             folder.mkdir()
         (self.project / "notes.txt").write_text("the user's own file\n")
-        hidden = ("XDG_", "MESHY_DCC_")
+        hidden = ("XDG_", "MESHY_DCC_", "BLENDER_")
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(hidden)} | {"HOME": str(self.home)}
         self.catalog = work / "catalog.json"
         self.package = self.serve(package)
         self.instance = self.short = ""
+        if app and app.suffix == ".AppImage":
+            (self.home / "Applications").mkdir()
+            app = Path(shutil.copy(app, self.home / "Applications"))
+            app.chmod(0o755)
+        self.app = app
 
     def serve(self, package: Path) -> Path:
         """Serve the package on loopback and point its catalog entry there."""
@@ -195,6 +257,15 @@ class Session:
         self.short = self.instance.replace("-", "")[:8]
         print(f"ok   started {self.host} instance {self.instance}")
 
+    def wait_for_import(self) -> None:
+        """Wait for the connector's next heartbeat, which declares that it can import."""
+        started = time.monotonic()
+        while '"scene_import"' not in json.dumps(self.cli("list", "--output", "json")):
+            if time.monotonic() - started > 60:
+                raise SystemExit("FAILED the connector never declared scene import")
+            time.sleep(1)
+        print(f"ok   import is offered {time.monotonic() - started:.0f} s after the start")
+
     def load(self, skill: str) -> None:
         self.cli("load-skill", skill, "--instance-id", self.instance, "--output", "json")
 
@@ -202,7 +273,9 @@ class Session:
         """Call a tool and return the result it reports."""
         slug = f"{self.host}.{self.short}.{tool}"
         report = self.cli("call", slug, "--wait", "--json", json.dumps(arguments), "--output", "json", fails=fails)
-        print(json.dumps(report)[:1500])
+        if "content" in report:  # a finished job
+            report = {"output": json.loads(report["content"][0]["text"])["result"]}
+        print(json.dumps(report)[:1000])
         return report.get("output") or report
 
     def refused(self, what: str, code: str, tool: str, **arguments) -> None:
@@ -212,27 +285,45 @@ class Session:
         expect(what, (result["success"], result["error"]), (False, code))
         expect(f"{what} changes nothing", files(self.project) == before, True)
 
+    def app_json(self, *args: str) -> list:
+        """Run the real application on its own; it writes JSON to the file named by $RESULT."""
+        result = self.work / "result.json"
+        command = [str(self.app), *args]
+        run = subprocess.run(command, env=self.env | {"RESULT": str(result)}, capture_output=True, text=True)
+        if not result.is_file():
+            raise SystemExit(f"{command} wrote no result\n{run.stdout}\n{run.stderr}")
+        return json.loads(result.read_text())
+
     def python(self, code: str) -> list:
         """Run *code* in the package's own Python, outside the connector, and return the JSON it prints."""
         command = [str(self.package / "python/bin/python3.11"), "-I", "-c", code, str(self.project)]
         return json.loads(subprocess.run(command, env=self.env, check=True, capture_output=True, text=True).stdout)
 
-    def stop(self, tool: str) -> None:
-        """Stop the connector, then see what a call to it reports."""
-        self.cli("stop-instance", "--dcc-type", self.host, "--instance-id", self.instance, "--output", "json")
+    def stop(self, tool: str, asks: str = "") -> None:
+        """Stop the connector, then see what a call to it reports.
+
+        ``asks`` is why it wants --discard-unsaved, for one that cannot tell whether work is unsaved.
+        """
+        stop = ("stop-instance", "--dcc-type", self.host, "--instance-id", self.instance, "--output", "json")
+        if asks:
+            expect("a plain stop", self.cli(*stop, fails=True)["error"]["details"]["reason"], asks)
+        self.cli(*stop, *(["--discard-unsaved"] if asks else []))
         deadline = time.monotonic() + 30
         while running := self.processes():
             if time.monotonic() > deadline:
-                raise SystemExit(f"FAILED still running after the stop: {running}")
+                raise SystemExit("FAILED still running after the stop: " + "\n".join(running))
             time.sleep(0.5)
-        print("ok   no connector process is left after the stop")
+        print("ok   neither the connector nor the application is left after the stop")
         report = self.cli("call", f"{self.host}.{self.short}.{tool}", "--output", "json", fails=True)
         expect("calling the stopped connector", report["error"]["details"]["reason"], "instance_offline")
 
     def processes(self) -> list[str]:
-        """Command lines of what runs from this session's directory, Core itself aside."""
+        """Command lines of the application and of what runs from this session's directory, Core itself aside."""
         listed = subprocess.run(["ps", "-eo", "args"], check=True, capture_output=True, text=True).stdout
-        return [line for line in listed.splitlines() if str(self.work) in line and str(self.core) not in line]
+        return [
+            line for line in listed.splitlines()
+            if (str(self.work) in line and str(self.core) not in line) or (self.app and line.startswith(str(self.app)))
+        ]  # fmt: skip
 
     def remove(self) -> None:
         """What the removal guide says for a per-project connector."""
@@ -278,10 +369,127 @@ print(json.dumps([len(meshes), list(box.GetSize()), [bool(texture.resolvedPath) 
     expect("OpenUSD reopens the scene: meshes, size, textures found", reopened, [1, list(SIZE), [True]])
     session.remove()
     expect("the project keeps the user's files", files(session.project).items() >= before.items(), True)
-    expect("and the imported model", sorted(files(session.project)), ["assets/box.usdz", "notes.txt", "scene.usda"])
+    expect("and the imported model", sorted(files(session.project)), ["assets/model.usdz", "notes.txt", "scene.usda"])
 
 
-HOSTS = {"openusd": openusd}
+def blender(session: Session) -> None:
+    models = session.work / "models"
+    models.mkdir()
+    model = write_glb(models)
+    (models / "broken.glb").write_bytes(b"not a model")
+    config = session.home / ".config/blender"
+    [version] = [path.name for path in session.app.parent.iterdir() if path.name[0].isdigit()]
+    mine = config / version / "scripts/startup/mine.py"
+    mine.parent.mkdir(parents=True)
+    mine.write_text("# the user's own script\n")
+
+    session.install()
+    session.start()
+    session.wait_for_import()
+    failed = session.cli(
+        "import", "--instance-id", session.instance, "--path", str(models / "broken.glb"), "--output", "json", fails=True
+    )  # fmt: skip
+    expect("a broken file", failed["error"]["details"]["reason"], "import_failed")
+    done = session.cli("import", "--instance-id", session.instance, "--path", str(model), "--output", "json")
+    expect("the import", (done["status"], done["readback"]["imported_nodes"]), ("ok", ["Model"]))
+    session.load("blender-scene")
+    scene = session.project / "scene.blend"
+    session.call("blender_scene__save_scene", filepath=str(scene))
+    session.stop("blender_scene__get_scene_info", asks="unsaved_state_unknown")
+
+    reopened = session.app_json("--background", "--factory-startup", str(scene), "--python-expr", """
+import bpy, json, os
+model = next(o for o in bpy.data.objects if o.name.startswith("Model"))
+model.data.calc_loop_triangles()
+images = [n.image for n in model.active_material.node_tree.nodes if n.type == "TEX_IMAGE"]
+json.dump([len(model.data.loop_triangles), [round(v, 3) for v in model.dimensions],
+           [[*i.size, i.packed_file is not None] for i in images]], open(os.environ["RESULT"], "w"))
+""")  # fmt: skip
+    # glTF is Y-up and Blender Z-up.
+    expect("Blender reopens the scene: triangles, size, textures", reopened, [12, [1, 3, 2], [[2, 2, True]]])
+
+    subprocess.run(
+        [str(session.app), "--command", "extension", "remove", "user_default.meshy_dcc_blender"],
+        env=session.env, check=True,
+    )  # fmt: skip
+    (session.data / "installs/blender.json").unlink()
+    (session.home / ".meshy-dcc/registry/launch-plans/blender.json").unlink()
+    left = [name for name in files(session.home) if "meshy" in name and "blender" in name and not name.startswith(LOGS)]
+    expect("connector files left at home", left, [])
+    expect("the user's script stays", mine.read_text(), "# the user's own script\n")
+    expect("the project", sorted(files(session.project)), ["notes.txt", "scene.blend"])
+
+
+def freecad(session: Session) -> None:
+    model = write_glb(session.project)
+    broken = session.project / "broken.glb"
+    broken.write_bytes(b"not a model")
+    before = files(session.project)
+
+    session.install("--project", str(session.project))
+    session.check_extracted()
+    session.start()
+    document = str(session.project / "scene.FCStd")
+    session.load("freecad-session")
+    session.load("freecad-modeling")
+    session.call("freecad_session__create_document", path=document)
+    session.refused(
+        "a broken file", "BridgeError", "freecad_modeling__import_geometry",
+        document_path=document, input_path=str(broken), object_name="Broken",
+    )  # fmt: skip
+    session.call("freecad_modeling__import_geometry", document_path=document, input_path=str(model), object_name="Model")
+    session.stop("freecad_session__get_status")
+
+    script = session.work / "read.py"
+    script.write_text(f"""
+import FreeCAD, Mesh, json, os
+objects = FreeCAD.openDocument({document!r}).Objects
+json.dump([[o.Name, o.Mesh.CountFacets, [round(v, 2) for v in (o.Mesh.BoundBox.XLength, o.Mesh.BoundBox.YLength,
+           o.Mesh.BoundBox.ZLength)]] for o in objects], open(os.environ["RESULT"], "w"))
+""")
+    reopened = session.app_json(*(["freecadcmd"] if session.app.suffix == ".AppImage" else []), str(script))
+    # FreeCAD is Z-up and works in millimetres; it keeps no materials of a mesh.
+    expect("FreeCAD reopens the document: triangles, size", reopened, [["Model", 12, [1000, 3000, 2000]]])
+    session.remove()
+    expect("the project keeps the user's files", files(session.project).items() >= before.items(), True)
+    expect("and the document", sorted(files(session.project).keys() - before.keys()), ["scene.FCStd"])
+
+
+def openscad(session: Session) -> None:
+    model = write_stl(session.project)
+    broken = session.project / "broken.stl"
+    broken.write_bytes(b"not a model")
+    before = files(session.project)
+
+    session.install("--project", str(session.project))
+    session.check_extracted()
+    session.start()
+    session.load("meshy-openscad")
+    session.load("openscad-pipeline")
+    source, stl, preview = (session.project / f"on_base.{kind}" for kind in ("scad", "stl", "png"))
+    session.refused(
+        "a broken file", "ValueError", "meshy_openscad__write_print_base",
+        output_path=str(source), mesh_path=str(broken), base_shape="none",
+    )  # fmt: skip
+    session.call(
+        "meshy_openscad__write_print_base", output_path=str(source), mesh_path=str(model), base_shape="none"
+    )  # fmt: skip
+    session.call("openscad_pipeline__export_model", source_path=str(source), output_path=str(stl))
+    session.call(
+        "openscad_pipeline__render_preview", source_path=str(source), output_path=str(preview), width=200, height=100
+    )
+    session.stop("openscad_pipeline__get_status")
+
+    # STL carries triangles only: no texture to look for.
+    expect("the exported STL: triangles, size", read_stl(stl), (12, list(SIZE)))
+    expect("the preview's size", struct.unpack_from(">II", preview.read_bytes(), 16), (200, 100))
+    session.remove()
+    expect("the project keeps the user's files", files(session.project).items() >= before.items(), True)
+    made = sorted(files(session.project).keys() - before.keys())
+    expect("and what was made", made, ["on_base.png", "on_base.scad", "on_base.stl"])
+
+
+HOSTS = {"blender": blender, "freecad": freecad, "openscad": openscad, "openusd": openusd}
 
 
 def main() -> None:
@@ -289,9 +497,10 @@ def main() -> None:
     parser.add_argument("host", choices=sorted(HOSTS))
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--core", type=Path, required=True, help="the Linux meshy-dcc program")
+    parser.add_argument("--app", type=Path, help="the application's program")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="meshy-e2e-") as folder:
-        session = Session(args.host, args.package, args.core, Path(folder))
+        session = Session(args.host, args.package, args.core, Path(folder), args.app)
         try:
             HOSTS[args.host](session)
         finally:

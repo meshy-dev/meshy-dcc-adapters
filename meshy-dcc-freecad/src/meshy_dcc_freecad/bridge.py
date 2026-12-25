@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -632,9 +633,36 @@ def _check_stopping() -> None:
         )
 
 
-def _spawn(*args: Any, **kwargs: Any) -> subprocess.Popen:
+def is_appimage(path: Any) -> bool:
+    return str(path).lower().endswith(".appimage")
+
+
+def _freecadcmd(executable: str) -> list[str]:
+    """How to run FreeCADCmd; an AppImage runs the program its first argument names."""
+    return [executable, "freecadcmd"] if is_appimage(executable) else [executable]
+
+
+def _end(process: subprocess.Popen, executable: str) -> None:
+    """Stop a FreeCAD call that must not go on."""
+    if is_appimage(executable):
+        # FreeCADCmd is a child of the AppImage's start script: end the whole group.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=5)
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+
+
+def _spawn(command: Sequence[str], **kwargs: Any) -> subprocess.Popen:
     _check_stopping()
-    process = subprocess.Popen(*args, **kwargs)
+    process = subprocess.Popen(command, start_new_session=is_appimage(command[0]), **kwargs)
     run_dir = _run_dir()
     if run_dir is not None:
         try:
@@ -938,6 +966,8 @@ class FreecadBridge:
                     candidate / "Contents" / "Resources" / "bin" / "FreeCADCmd",
                     candidate / "Contents" / "Resources" / "bin" / "freecadcmd",
                     candidate / "Contents" / "MacOS" / "FreeCADCmd",
+                    candidate / "FreeCADCmd",
+                    candidate / "bin" / "FreeCADCmd",
                 )
                 candidate = next((item for item in options if item.is_file()), candidate)
             if candidate.is_file():
@@ -1042,7 +1072,7 @@ class FreecadBridge:
                 ]
             else:
                 command = [
-                    self.executable,
+                    *_freecadcmd(self.executable),
                     "--safe-mode",
                     "--user-cfg",
                     str(config_path),
@@ -1100,12 +1130,7 @@ class FreecadBridge:
                                 )
                             time.sleep(0.05)
                     except BaseException:
-                        process.terminate()
-                        try:
-                            process.wait(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            process.kill()
-                            process.wait(timeout=5)
+                        _end(process, command[0])
                         raise
                     stdout_file.seek(0)
                     stderr_file.seek(0)
@@ -1272,7 +1297,7 @@ class FreecadBridge:
                 # packaged driver follows the same shape, passing its request and
                 # result paths positionally after ``--pass``.
                 command = [
-                    self.executable,
+                    *_freecadcmd(self.executable),
                     "--safe-mode",
                     "--user-cfg",
                     str(config_path),
@@ -1341,12 +1366,7 @@ class FreecadBridge:
                                 )
                             time.sleep(0.05)
                     except BaseException:
-                        process.terminate()
-                        try:
-                            process.wait(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            process.kill()
-                            process.wait(timeout=5)
+                        _end(process, command[0])
                         raise
                     stdout_file.seek(0)
                     stderr_file.seek(0)
