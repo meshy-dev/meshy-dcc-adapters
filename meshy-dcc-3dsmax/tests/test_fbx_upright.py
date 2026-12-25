@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import io
 import re
 import struct
 import sys
@@ -200,7 +201,7 @@ class Node:
 class _Max:
     """Just enough of ``pymxs.runtime``; the FBX settings start as another tool left them."""
 
-    USER = {"Skin": False, "Shape": False, "Animation": False, "UpAxis": "Y", "Mode": "#merge", "ConvertUnit": "mm"}
+    USER = {"Skin": False, "Shape": False, "Animation": False, "UpAxis": "Y", "Mode": "#merge", "ConvertUnit": "mm", "ScaleConversion": True}
 
     def __init__(self):
         self.objects = [types.SimpleNamespace(name="user_box", handle=1, parent=None)]
@@ -232,6 +233,8 @@ class _Max:
 
     def FBXImporterSetParam(self, name, value):  # noqa: N802 - pymxs naming.
         self.params[name] = value
+        if name == "ConvertUnit":
+            self.params["ScaleConversion"] = False  # Naming a unit may switch automatic units off.
 
     def clearSelection(self):  # noqa: N802 - pymxs naming.
         self.selection = []
@@ -429,6 +432,38 @@ def test_takes_that_disagree_about_the_direction_are_no_evidence(host, load):
     assert "Could not confirm" in message
 
 
+def test_one_odd_bone_does_not_speak_for_the_rest_when_no_top_node_is_found(host, load):
+    def rename_the_top_and_twist_a_helper(nodes):
+        nodes["Armature"].name = "Group"
+        nodes["Helper"].parent = None
+        nodes["Helper"].turn = TO_Z_UP
+
+    host.after_import = rename_the_top_and_twist_a_helper
+    bones = [Model(name, "Armature") for name in ["Helper"] + ["Bone{}".format(chr(65 + i)) for i in range(19)]]
+
+    assert _orientation_warnings(load([Model("Armature", kind="Null")] + bones)) == []
+
+
+@pytest.mark.parametrize("up", [-1, 3, 99])
+def test_an_up_axis_that_does_not_exist_makes_the_file_unreadable(tmp_path, up):
+    assert _fbx_upright.read_fbx_scene(_write_fbx(tmp_path / "model.fbx", STATIC, up=up)) is None
+
+
+def test_a_curve_with_too_many_keys_is_not_read():
+    count = _fbx_upright._MAX_KEYS + 1
+
+    with pytest.raises(_fbx_upright._FbxReadError):
+        _fbx_upright._read_array(io.BytesIO(_array(b"f", "f", [0.0] * count)))
+
+
+def test_an_unpacked_curve_of_the_wrong_length_is_refused_before_it_is_read():
+    handle = io.BytesIO(b"f" + struct.pack("<III", 2, 0, 5_000_000) + b"\0" * 5_000_000)
+
+    with pytest.raises(_fbx_upright._FbxReadError):
+        _fbx_upright._read_array(handle)
+    assert handle.tell() == 13
+
+
 def test_a_curve_that_unpacks_to_more_than_it_declares_is_not_read(tmp_path):
     data = zlib.compress(b"\0" * 5_000_000)
     for count in (1, 2**31):
@@ -515,6 +550,7 @@ def test_fbx_settings_are_ours_during_the_import_and_the_users_afterwards(host, 
         "UpAxis": "Y",
         "Mode": "#create",
         "ConvertUnit": "in",
+        "ScaleConversion": False,
     }
     assert host.params == host.USER
 

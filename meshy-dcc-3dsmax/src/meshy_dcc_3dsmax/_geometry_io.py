@@ -127,7 +127,9 @@ def import_geometry_file(
         return _import_geometry_file(runtime, file_path, format_name=format_name, fbx_options=fbx_options)
     settings = _fbx_import_settings(runtime, fbx_options or {})
     unrestored: List[str] = []
-    with _borrowed_fbx_settings(runtime, [name for name, _value in settings], unrestored):
+    # Setting ConvertUnit may switch ScaleConversion, the automatic units, off; it is put back after ConvertUnit.
+    names = [name for name, _value in settings] + ["ScaleConversion"]
+    with _borrowed_fbx_settings(runtime, names, unrestored):
         result = _import_geometry_file(runtime, file_path, format_name=format_name, fbx_options=fbx_options)
     result["data"]["warnings"].extend(unrestored)
     return result
@@ -307,12 +309,14 @@ def _borrowed_fbx_settings(runtime: Any, names: Sequence[str], problems: List[st
         yield
     finally:
         for name, value in saved.items():
+            if value is not None and str(_fbx_import_setting(runtime, name)) != str(value):
+                _apply_options(runtime, _FBX_IMPORT_SETTERS, [(name, value)])
+        # Checked once all are written, since one setting may change another.
+        for name, value in saved.items():
             if value is None:
                 problems.append("The FBX import setting {} could not be read, so it was not put back".format(name))
             elif str(_fbx_import_setting(runtime, name)) != str(value):
-                failed = _apply_options(runtime, _FBX_IMPORT_SETTERS, [(name, value)])
-                if failed or str(_fbx_import_setting(runtime, name)) != str(value):
-                    problems.append("The FBX import setting {} could not be put back to {}".format(name, value))
+                problems.append("The FBX import setting {} could not be put back to {}".format(name, value))
 
 
 def _fbx_import_setting(runtime: Any, name: str) -> Any:

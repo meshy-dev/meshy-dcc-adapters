@@ -19,6 +19,7 @@ import contextlib
 import math
 import os
 import re
+import statistics
 import struct
 import zlib
 from collections import Counter
@@ -133,8 +134,11 @@ def _read_scene(handle: Any, wide: bool) -> Optional[FbxScene]:
     for _kind, child, parent in (link[:3] for link in links):
         if child in models and parent in models:
             models[child].parent = parent
+    up_axis = settings.get("UpAxis", [1])[-1]
+    if up_axis not in (0, 1, 2):
+        raise _FbxReadError("up axis {}".format(up_axis))
     up = [0.0, 0.0, 0.0]
-    up[int(settings.get("UpAxis", [1])[-1])] = float(settings.get("UpAxisSign", [1])[-1])
+    up[int(up_axis)] = float(settings.get("UpAxisSign", [1])[-1])
     poses, top_moves = _read_poses(models, curve_nodes, curves, takes, links)
     return FbxScene(tuple(up), models, poses, top_moves)
 
@@ -213,6 +217,8 @@ def _read_array(handle: Any) -> Sequence[Any]:
     layout = "<{}{}".format(count, {"l": "q"}.get(code, code))
     if count > _MAX_KEYS:
         raise _FbxReadError("{} values in one animation curve".format(count))
+    if not encoding and size != struct.calcsize(layout):
+        raise _FbxReadError("animation curve of another length than declared")
     data = handle.read(size)
     if encoding:
         # A damaged or hostile file may unpack to far more than it declares.
@@ -336,7 +342,8 @@ def _file_up_in_scene(nodes: Sequence[Any], scene: FbxScene, animated: bool) -> 
                     top.append(direction)
         if not all_nodes:
             return None
-        found = all_nodes[0]
+        # The median is one of the many when no top node was found and a few helper bones point elsewhere.
+        found = top[0] if top else tuple(statistics.median(axis) for axis in zip(*all_nodes))
         agreeing = sum(_same(direction, found) for direction in all_nodes)
         if all(_same(direction, found) for direction in top) and agreeing >= _AGREEMENT * len(all_nodes):
             agreed.append(found)
