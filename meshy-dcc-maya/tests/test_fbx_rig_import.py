@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 from conftest import load_and_call_with_mel
 from fake_maya_scene import FakeScene, write_fbx
+from meshy_dcc_core.fbx_takes import FbxTake
 
 SCRIPT = "maya-import-to-scene/scripts/import_to_scene.py"
 TAKES = [("Walking", 1.0), ("我的动作", 2.5), ("Jump: high", 0.5)]
@@ -149,6 +150,37 @@ def test_a_single_take_without_curves_is_not_a_plain_success(scene, tmp_path, ex
 
     assert result["context"]["extra"]["imported_animations"] == []
     assert "missing_animations" in _codes(result)
+
+
+def test_a_rig_keeps_its_animation_when_the_caller_does_not_mention_any(scene, tmp_path):
+    result = _import(scene, tmp_path, takes=TAKES[:1], extra={"skeletal": True})
+
+    assert result["success"] is True, result
+    assert set(scene.animated().values()) == {"Walking"}
+
+
+@pytest.mark.parametrize("names", [NAMES, NAMES[:1], None])
+def test_a_file_only_maya_can_read_is_checked_by_number(scene, tmp_path, names):
+    path = tmp_path / "ascii.fbx"
+    path.write_text("; FBX 7.4.0 project file")
+    scene.ascii_takes = [FbxTake(index, name, 0.0, stop) for index, (name, stop) in enumerate(TAKES)]
+    extra = {"animation": True, "animation_names": names} if names else {"animation": True}
+
+    result = load_and_call_with_mel(
+        SCRIPT,
+        scene,
+        scene.mel,
+        "main",
+        descriptor={"asset_id": "Hero", "variants": [{"local_path": str(path), "format": "fbx"}]},
+        extra=extra,
+    )
+
+    assert result["success"] is True, result
+    assert len(scene.animated()) == 2
+    fields = result["context"]["extra"]
+    assert "imported_animations" not in fields
+    assert fields.get("expected_animation_count") == (len(names) if names else None)
+    assert ("missing_animations" in _codes(result)) is (names == NAMES)
 
 
 @pytest.mark.parametrize("skeletal", [True, None])

@@ -14,7 +14,7 @@ import struct
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from meshy_dcc_core.fbx_takes import list_takes
+from meshy_dcc_core.fbx_takes import FbxTake, list_takes
 
 FACTORY = {"mode": "merge", "take": None, "frame_rate": True, "fill": True}
 
@@ -120,6 +120,8 @@ class FakeScene:
         #: Takes without a single curve, and whether the importer ignores "no animation".
         self.empty_takes: set = set()
         self.keeps_placeholder = False
+        #: What an ASCII file holds, which only the importer can read.
+        self.ascii_takes: List[FbxTake] = []
         self._ids = itertools.count(1)
         self._add("persp", "transform")
 
@@ -321,7 +323,7 @@ class FakeScene:
 
     def file(self, path: str, namespace: str = "", **kwargs: Any) -> None:
         settings = self.mel.settings
-        takes = list_takes(path) or []
+        takes = list_takes(path) or self.ascii_takes
         self.read.append((path, dict(settings, namespace=namespace)))
         if settings["mode"] != "add":
             raise AssertionError("anything but add changes nodes that are already there")

@@ -664,7 +664,7 @@ def _import_asset(  # noqa: PLR0913
                             mel,
                             normalized,
                             read_file,
-                            animation=bool(animation),
+                            animation=animation is not False,
                             takes=takes,
                             name=re.sub(r"[^A-Za-z0-9_]", "_", asset.get("name") or "model"),
                             namespace=_free_namespace(cmds, namespace, merge_namespaces) if namespace else "",
@@ -1185,20 +1185,30 @@ def _apply_standard_placement(
     return placed, warnings
 
 
+def _missing_animations(found: int, expected: int) -> ImportWarning:
+    message = "{} of {} animations were imported".format(found, expected)
+    return ImportWarning(code=ImportWarningCode.MISSING_ANIMATIONS, message=message)
+
+
 def _check_animations(
     imported: Optional[List[str]], in_file: int, hints: Dict[str, Any]
 ) -> Tuple[Dict[str, Any], List[ImportWarning]]:
     """Result fields and warnings for the animations that arrived; *in_file* is how many the file has."""
     if imported is None:
-        # They are in the scene, under names nobody can compare.
-        return {}, []
+        # The importer brought in one take, whose name nobody can tell.
+        names = hints.get("animation_names")
+        if not isinstance(names, list) or not names:
+            return {}, []
+        fields, warnings = {"imported_animation_count": 1, "expected_animation_count": len(set(names))}, []
+        if len(set(names)) > 1:
+            warnings.append(_missing_animations(1, len(set(names))))
+        return fields, warnings
     fields, warnings = check_imported_animations(imported, hints)
     if hints.get("animation") is True and "expected_animation_count" not in fields:
         # The caller expects animation without saying which.
         expected = max(in_file, 1)
         if len(imported) < expected:
-            message = "{} of {} animations were imported".format(len(imported), expected)
-            warnings.append(ImportWarning(code=ImportWarningCode.MISSING_ANIMATIONS, message=message))
+            warnings.append(_missing_animations(len(imported), expected))
     return fields, warnings
 
 

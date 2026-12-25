@@ -137,7 +137,9 @@ def import_rig(  # noqa: PLR0913
     name: str,
     namespace: str = "",
 ) -> RigImport:
-    """Import the rig in the FBX file *path*, with *takes* when it has *animation*.
+    """Import the rig in the FBX file *path*, with its animation unless *animation* is false.
+
+    Several *takes* become clips. Otherwise the importer brings in the last one.
 
     ``read_file(path, namespace=...)`` runs Maya's importer. *name* is what
     the Maya nodes made for this import are called after. On an error the
