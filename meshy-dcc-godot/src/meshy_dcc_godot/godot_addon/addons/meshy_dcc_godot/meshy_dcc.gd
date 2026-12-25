@@ -251,13 +251,19 @@ func _mesh_instance_count(root: Node) -> int:
 # The scene is linked to the imported file, so only the import settings keep an animation out of
 # it. Godot's FBX importer ignores animation/import, so the players are skipped instead.
 func _reimport_without_animation(path: String, instance: Node) -> Resource:
-	var skipped := {}
-	for player in instance.find_children("*", "AnimationPlayer", true, false):
-		skipped["PATH:%s" % instance.get_path_to(player)] = {"import/skip_import": true}
 	var settings := ConfigFile.new()
 	if settings.load(path + ".import") != OK:
 		return null
-	settings.set_value("params", "_subresources", {"nodes": skipped})
+	# The project's import defaults can hold settings here already.
+	var subresources: Dictionary = settings.get_value("params", "_subresources", {})
+	var nodes: Dictionary = subresources.get("nodes", {})
+	for player in instance.find_children("*", "AnimationPlayer", true, false):
+		var key := "PATH:%s" % instance.get_path_to(player)
+		var node: Dictionary = nodes.get(key, {})
+		node["import/skip_import"] = true
+		nodes[key] = node
+	subresources["nodes"] = nodes
+	settings.set_value("params", "_subresources", subresources)
 	if settings.save(path + ".import") != OK:
 		return null
 	EditorInterface.get_resource_filesystem().reimport_files([path])

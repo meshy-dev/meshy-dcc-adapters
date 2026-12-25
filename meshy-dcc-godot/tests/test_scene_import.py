@@ -578,6 +578,13 @@ def test_an_unclear_name_does_not_hide_a_missing_animation(godot, download):
     assert [warning["message"] for warning in warnings] == ["1 of 3 animations were imported"]
 
 
+def test_a_number_in_the_files_own_name_is_not_a_changed_name(godot, download):
+    fields, warnings = _import_animations(godot, download, ["Walk1"], animation_names=["Walk2"])
+
+    assert fields["imported_animation_count"] == 0
+    assert [warning["code"] for warning in warnings] == ["missing_animations"]
+
+
 def test_an_addon_that_reports_no_animations_gets_no_check(godot, download):
     fields, warnings = _import_animations(godot, download, None, animation_names=["Walking"])
 
@@ -589,6 +596,12 @@ def test_the_editor_is_told_to_leave_the_animation_out(godot, download):
     _import_animations(godot, download, [], animation=False)
 
     assert godot.calls[-1][1]["animation"] is False
+
+
+def test_animation_the_project_keeps_is_reported(godot, download):
+    _fields, warnings = _import_animations(godot, download, ["Walking"], animation=False)
+
+    assert [warning["code"] for warning in warnings] == ["unsupported_feature"]
 
 
 def test_other_formats_are_refused(godot, download):

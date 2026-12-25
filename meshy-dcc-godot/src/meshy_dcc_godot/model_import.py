@@ -95,7 +95,7 @@ AFTER_ADDING = (
 )
 # What Godot takes out of an animation name after turning looping on, and what it replaces.
 _LOOP = re.compile(r"[-_$.:@/\"%](loop_mode|loop|cycle)(?=[\d\s_]*$)", re.IGNORECASE)
-_REPLACED = re.compile(r'[.:@/"%,\[_]')
+_REPLACED = re.compile(r'[.:@/"%,\[]')
 _BUFFER_SUFFIXES = frozenset((".bin",))
 _GLB_MAGIC = b"glTF"
 _GLB_JSON = 0x4E4F534A
@@ -389,13 +389,17 @@ def _wait_until_imported(asset_path: str, deadline: float) -> Tuple[bool, bool]:
 
 
 def _plain(name: str) -> str:
-    """*name* without the parts Godot may have changed."""
-    return _REPLACED.sub("", _LOOP.sub("", name))
+    """*name* the way Godot writes it."""
+    return _REPLACED.sub("_", _LOOP.sub("", name))
 
 
-def _without_number(name: str) -> str:
-    """Godot numbers names that became equal."""
-    return _plain(name).rstrip("0123456789")
+def _group(name: str, shared: List[str]) -> str:
+    """_plain, without the number Godot adds to names that became equal."""
+    plain = _plain(name)
+    for other in shared:
+        if plain.startswith(other) and plain[len(other) :].isdigit():
+            return other
+    return plain
 
 
 def _check_animations(
@@ -420,8 +424,9 @@ def _check_animations(
     fields, warnings = check_imported_animations(
         [originals.get(name, name) for name in names], extra
     )
-    unclear = Counter(_without_number(name) for name in changed if name not in originals)
-    unclear &= Counter(_without_number(name) for name in lost if name not in originals.values())
+    shared = [name for name, count in Counter(map(_plain, requested)).items() if count > 1]
+    unclear = Counter(_group(name, shared) for name in changed if name not in originals)
+    unclear &= Counter(_plain(name) for name in lost if name not in originals.values())
     if unclear:
         fields["imported_animation_count"] += sum(unclear.values())
         found, expected = fields["imported_animation_count"], fields["expected_animation_count"]
@@ -664,6 +669,13 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     if isinstance(animations, list):
         animation_fields, animation_warnings = _check_animations(animations, extra)
         warnings.extend(animation_warnings)
+        if extra.get("animation") is False and animation_fields["imported_animation_count"]:
+            warnings.append(
+                _warning(
+                    ImportWarningCode.UNSUPPORTED_FEATURE,
+                    "The project's own import settings kept the animation in the model",
+                )
+            )
     outcome = ImportToSceneResult(
         success=True,
         imported_nodes=[name],
