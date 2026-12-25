@@ -14,7 +14,7 @@ import struct
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from meshy_dcc_core.fbx_takes import FbxTake, list_takes
+from meshy_dcc_core.fbx_takes import FbxParseError, FbxTake, list_takes
 
 FACTORY = {"mode": "merge", "take": None, "frame_rate": True, "fill": True}
 
@@ -77,9 +77,13 @@ class FakeMel:
     def __init__(self) -> None:
         self.settings: Dict[str, Any] = {"mode": "exmerge", "take": 0, "frame_rate": True, "fill": True}
         self.stack: List[Dict[str, Any]] = []
+        #: The command that raises.
+        self.fail = ""
 
     def eval(self, command: str) -> None:
         name, *arguments = command.split()
+        if name == self.fail:
+            raise RuntimeError("Maya said no")
         value = arguments[-1] if arguments else None
         if name == "FBXPushSettings":
             self.stack.append(dict(self.settings))
@@ -141,6 +145,8 @@ class FakeScene:
     # -- the scene -----------------------------------------------------------
 
     def _add(self, name: str, kind: str, parent: Optional[str] = None, **data: Any) -> str:
+        if re.match(r"\d", name.rpartition(":")[2]):
+            raise RuntimeError("New name has no legal characters.")
         uid = "UUID-{:05}".format(next(self._ids))
         space = name.rpartition(":")[0]
         while space:
@@ -323,7 +329,10 @@ class FakeScene:
 
     def file(self, path: str, namespace: str = "", **kwargs: Any) -> None:
         settings = self.mel.settings
-        takes = list_takes(path) or self.ascii_takes
+        try:
+            takes = list_takes(path) or self.ascii_takes
+        except FbxParseError:
+            takes = self.ascii_takes
         self.read.append((path, dict(settings, namespace=namespace)))
         if settings["mode"] != "add":
             raise AssertionError("anything but add changes nodes that are already there")

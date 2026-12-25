@@ -50,6 +50,7 @@ from meshy_dcc_maya import (
     _version_probe,
 )
 from meshy_dcc_maya.__version__ import __version__
+from meshy_dcc_maya._core_compat import require_compatible_core
 from meshy_dcc_maya._pyexec import auto_correct as _auto_correct_pyexec
 from meshy_dcc_maya._scene_import_capability import publish_scene_import
 from meshy_dcc_maya._version_check import run_version_self_check
@@ -208,6 +209,8 @@ class MayaMcpServer(DccServerBase):
         options: Optional[MayaServerOptions] = None,
         instance_type: Optional[str] = None,
     ) -> None:
+        # Before a tool, a port or a declaration exists.
+        require_compatible_core()
         if options is None:
             options = MayaServerOptions(
                 port=port,

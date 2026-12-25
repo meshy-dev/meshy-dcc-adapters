@@ -89,7 +89,8 @@ writes geometry into the current scene, returning an
 
 ### Rigs and animations
 
-With `extra.animation: true` or `extra.skeletal: true`, an FBX is read into a
+With `extra.animation: true`, `extra.skeletal: true` or a list of names in
+`extra.animation_names`, an FBX is read into a
 namespace of its own and then gets the file's bone names back, so a rig in the
 scene with the same names is not touched. When the scene's top level already
 has one of the names, the import goes under a `Meshy_<asset_id>` transform.
@@ -103,7 +104,7 @@ has one of the names, the import goes under a `Meshy_<asset_id>` transform.
 - The result's `extra` lists `imported_animations`; an animation that did not
   arrive is reported as `missing_animations`.
 
-Without either hint an FBX is imported as is, with the last take it has.
+Without these hints an FBX is imported as is, with the last take it has.
 
 ## Older `asset` payload
 

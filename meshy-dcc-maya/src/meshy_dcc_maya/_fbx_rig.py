@@ -75,12 +75,16 @@ def _set_take(mel: Any, index: int) -> None:
 
 
 class SceneSnapshot:
-    """The nodes and namespaces of the scene, to find or remove what came after."""
+    """The nodes and namespaces of the scene, to find or remove what came after.
+
+    What is neither goes into :attr:`undo`: functions :meth:`remove_new` calls first.
+    """
 
     def __init__(self, cmds: Any) -> None:
         self._cmds = cmds
         self._nodes = uuid_inventory(cmds)
         self._namespaces = self._list_namespaces()
+        self.undo: List[Callable[[], None]] = []
 
     def _list_namespaces(self) -> Set[str]:
         return set(self._cmds.namespaceInfo(":", listOnlyNamespaces=True, recurse=True) or [])
@@ -91,6 +95,8 @@ class SceneSnapshot:
 
     def remove_new(self) -> None:
         """Take out everything added since."""
+        for step in self.undo:
+            _best_effort(step)
         delete_nodes(self._cmds, self.new_nodes())
         for namespace in sorted(self._list_namespaces() - self._namespaces, key=len, reverse=True):
             _best_effort(self._cmds.namespace, removeNamespace=":" + namespace, deleteNamespaceContent=True)
@@ -132,6 +138,7 @@ def import_rig(  # noqa: PLR0913
     path: str,
     read_file: Callable[..., None],
     *,
+    snapshot: SceneSnapshot,
     animation: bool,
     takes: Sequence[FbxTake],
     name: str,
@@ -141,9 +148,9 @@ def import_rig(  # noqa: PLR0913
 
     Several *takes* become clips. Otherwise the importer brings in the last one.
 
-    ``read_file(path, namespace=...)`` runs Maya's importer. *name* is what
-    the Maya nodes made for this import are called after. On an error the
-    caller removes what is in the scene, see :class:`SceneSnapshot`.
+    ``read_file(path, namespace=...)`` runs Maya's importer. *name* is a valid
+    node name, which the Maya nodes made for this import get. On an error,
+    here or later, the caller removes what is in the scene with *snapshot*.
     """
     several = animation and len(takes) > 1
     if several:
@@ -181,7 +188,7 @@ def import_rig(  # noqa: PLR0913
     finally:
         # The importer may have unpacked textures next to a copy.
         shutil.rmtree(folder, ignore_errors=True)
-    return RigImport(_add_clips(cmds, name, sources), renamed)
+    return RigImport(_add_clips(cmds, snapshot, name, sources), renamed)
 
 
 def _read_apart(cmds: Any, read_file: Callable[..., None], path: str) -> Tuple[str, List[str]]:
@@ -203,7 +210,7 @@ def _settle(cmds: Any, space: str, nodes: Sequence[str], name: str, namespace: s
     top = [node for node in names if node.count("|") == 1]
     prefix = namespace + ":" if namespace else ""
     if any(cmds.objExists("|" + prefix + node[1:].replace(space + ":", "")) for node in top):
-        group = cmds.createNode("transform", name="Meshy_" + name, skipSelect=True)
+        group = cmds.createNode("transform", name=name, skipSelect=True)
         # The group is at the origin, so local transforms stay right.
         cmds.parent(top, group, relative=True)
     return _leave_namespace(cmds, space, nodes, prefix)
@@ -248,7 +255,7 @@ def _move_curves(
     return driven
 
 
-def _add_clips(cmds: Any, name: str, sources: Sequence[Tuple[str, str]]) -> List[str]:
+def _add_clips(cmds: Any, snapshot: SceneSnapshot, name: str, sources: Sequence[Tuple[str, str]]) -> List[str]:
     """Put each (take name, animation source) on a track of its own; return the names that drive the rig.
 
     Maya evaluates one composition at a time. Tracks therefore go into the
@@ -256,43 +263,58 @@ def _add_clips(cmds: Any, name: str, sources: Sequence[Tuple[str, str]]) -> List
     """
     if not sources:
         return []
-    tracks = cmds.timeEditorComposition(query=True, active=True)
-    created: Optional[str] = None
+
+    def compositions() -> Set[str]:
+        return set(cmds.timeEditorComposition(query=True, allCompositions=True) or [])
 
     def track_count() -> int:
         return len(cmds.timeEditorTracks(tracks, query=True, allTracks=True) or [])
 
-    first = track_count() if tracks else 0
-    imported = []
-    try:
-        if not tracks:
-            existing = set(cmds.timeEditorComposition(query=True, allCompositions=True) or [])
-            cmds.timeEditorComposition("Meshy_" + name, createTrack=False)
-            (created,) = set(cmds.timeEditorComposition(query=True, allCompositions=True) or []) - existing
-            cmds.timeEditorComposition(created, edit=True, active=True)
-            tracks = cmds.timeEditorComposition(created, query=True, tracksNode=True)
-        for take_name, source in sources:
-            cmds.timeEditorClip(take_name, animSource=source, track="{}:-1".format(tracks), startTime=0)
-            index = track_count() - 1
-            cmds.timeEditorTracks(tracks, edit=True, trackIndex=index, trackName=take_name)
-            # Clearing every solo flag of the composition would touch the user's tracks.
-            cmds.timeEditorTracks(tracks, edit=True, trackIndex=index, trackSolo=False)
-            cmds.timeEditorTracks(tracks, edit=True, trackIndex=index, trackMuted=index != first)
-            (clip,) = cmds.timeEditorTracks(tracks, trackIndex=index, query=True, allClips=True)
-            if cmds.timeEditorClip(clip, query=True, name=True) != take_name:
-                cmds.timeEditorClip(edit=True, clipId=clip, name=take_name)
-            if cmds.timeEditorClip(clip, query=True, drivenObjects=True):
-                imported.append(take_name)
-    except Exception:
+    def undo() -> None:
         for index in range(track_count() - 1, first - 1, -1) if tracks else ():
             _best_effort(cmds.timeEditorTracks, tracks, edit=True, removeTrack=index)
-        if created:
+        for created in compositions() - existing:
             _best_effort(cmds.timeEditorComposition, created, edit=True, delete=True)
-        raise
+
+    existing = compositions()
+    tracks = cmds.timeEditorComposition(query=True, active=True)
+    first = track_count() if tracks else 0
+    snapshot.undo.append(undo)
+    if not tracks:
+        cmds.timeEditorComposition(name, createTrack=False)
+        (created,) = compositions() - existing
+        cmds.timeEditorComposition(created, edit=True, active=True)
+        tracks = cmds.timeEditorComposition(created, query=True, tracksNode=True)
+    imported = []
+    for take_name, source in sources:
+        cmds.timeEditorClip(take_name, animSource=source, track="{}:-1".format(tracks), startTime=0)
+        index = track_count() - 1
+        cmds.timeEditorTracks(tracks, edit=True, trackIndex=index, trackName=take_name)
+        # Clearing every solo flag of the composition would touch the user's tracks.
+        cmds.timeEditorTracks(tracks, edit=True, trackIndex=index, trackSolo=False)
+        cmds.timeEditorTracks(tracks, edit=True, trackIndex=index, trackMuted=index != first)
+        (clip,) = cmds.timeEditorTracks(tracks, trackIndex=index, query=True, allClips=True)
+        if cmds.timeEditorClip(clip, query=True, name=True) != take_name:
+            cmds.timeEditorClip(edit=True, clipId=clip, name=take_name)
+        if cmds.timeEditorClip(clip, query=True, drivenObjects=True):
+            imported.append(take_name)
     return imported
 
 
-def without_take_names(message: str, takes: Sequence[FbxTake]) -> str:
-    """*message* from Maya with the names of *takes* taken out."""
-    names = sorted({take.name for take in takes if take.name}, key=len, reverse=True)
-    return re.sub("|".join(map(re.escape, names)), "<animation>", message) if names else message
+def without_animation_names(message: str, path: str, names: Sequence[str]) -> str:
+    """Maya's *message* about the FBX file at *path*, without the names of animations.
+
+    *names* are those the caller gave. When the file's own cannot be read, any
+    word of the message could be one.
+    """
+    try:
+        takes = list_takes(path)
+    except (FbxParseError, OSError):
+        takes = None
+    if takes is None:
+        return "Maya's message is left out: it may name an animation, and the names in this file cannot be read"
+    private = {name for name in [*names, *(take.name for take in takes)] if name}
+    # Maya replaces what a node name cannot have.
+    private.update([re.sub(r"\W", "_", name) for name in private])
+    longest_first = sorted(private, key=len, reverse=True)
+    return re.sub("|".join(map(re.escape, longest_first)), "<animation>", message) if private else message

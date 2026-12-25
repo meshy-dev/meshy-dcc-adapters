@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 from conftest import load_and_call_with_mel
 from fake_maya_scene import FakeScene, write_fbx
+from meshy_dcc_core import asset_import
 from meshy_dcc_core.fbx_takes import FbxTake
 
 SCRIPT = "maya-import-to-scene/scripts/import_to_scene.py"
@@ -26,7 +27,14 @@ def scene(tmp_path, monkeypatch) -> FakeScene:
     return FakeScene(tmp_path / "project")
 
 
-def _import(scene: FakeScene, tmp_path: Path, takes=TAKES, extra: Optional[Dict[str, Any]] = None, **request) -> Dict:
+def _import(
+    scene: FakeScene,
+    tmp_path: Path,
+    takes=TAKES,
+    extra: Optional[Dict[str, Any]] = None,
+    asset_id: str = "Hero 1",
+    **request,
+) -> Dict:
     if extra is None:
         extra = {"skeletal": True, "animation": bool(takes), "animation_names": [name for name, _ in takes]}
     path = write_fbx(tmp_path / "hero.fbx", takes)
@@ -35,7 +43,7 @@ def _import(scene: FakeScene, tmp_path: Path, takes=TAKES, extra: Optional[Dict[
         scene,
         scene.mel,
         "main",
-        descriptor={"asset_id": "Hero 1", "variants": [{"local_path": path, "format": "fbx"}]},
+        descriptor={"asset_id": asset_id, "variants": [{"local_path": path, "format": "fbx"}]},
         extra=extra,
         **request,
     )
@@ -123,6 +131,52 @@ def test_all_takes_come_in_without_a_list_of_names(scene, tmp_path):
 
     assert result["context"]["extra"]["imported_animations"] == NAMES
     assert "expected_animation_count" not in result["context"]["extra"]
+
+
+@pytest.mark.parametrize("names", [["Walking", {"bad": 1}], "Walking", [1], None], ids=str)
+def test_a_list_that_is_not_of_names_counts_as_none(scene, tmp_path, names):
+    result = _import(scene, tmp_path, extra={"animation": True, "animation_names": names})
+
+    assert result["success"] is True, result
+    assert result["context"]["extra"]["imported_animations"] == NAMES
+    assert "expected_animation_count" not in result["context"]["extra"]
+    assert "missing_animations" not in _codes(result)
+
+
+@pytest.mark.parametrize("takes", [TAKES, TAKES[:1]], ids=["several", "one"])
+def test_names_alone_say_that_there_is_animation(scene, tmp_path, takes):
+    names = [name for name, _ in takes]
+
+    result = _import(scene, tmp_path, takes=takes, extra={"animation_names": names})
+
+    assert result["success"] is True, result
+    assert result["context"]["extra"]["imported_animations"] == names
+    assert result["context"]["extra"]["imported_animation_count"] == len(names)
+    assert "missing_animations" not in _codes(result)
+
+
+def test_an_empty_list_of_names_alone_does_not_remove_animation(scene, tmp_path):
+    result = _import(scene, tmp_path, extra={"animation_names": []})
+
+    assert result["success"] is True, result
+    assert set(scene.animated().values()) == {"Jump: high"}
+    assert not any("animation" in key for key in result["context"]["extra"])
+
+
+@pytest.mark.parametrize("same_names", [False, True])
+def test_an_asset_id_that_starts_with_a_digit_gives_valid_node_names(scene, tmp_path, same_names):
+    if same_names:
+        scene._add("Rig", "transform")
+
+    result = _import(scene, tmp_path, asset_id="0195b3c4-1234-7000-8000-000000000001")
+
+    assert result["success"] is True, result
+    assert result["context"]["extra"]["imported_animations"] == NAMES
+    name = "Meshy_0195b3c4_1234_7000_8000_000000000001"
+    assert list(scene.compositions) == [name]
+    sources = [scene.nodes[uid]["name"] for uid in _types(scene, "timeEditorAnimSource")]
+    assert sources == [name + "_take1", name + "_take2", name + "_take3"]
+    assert ("|" + name in _dag(scene)) is same_names
 
 
 # ── one animation, or none ─────────────────────────────────────────────────
@@ -346,6 +400,103 @@ def test_a_failure_leaves_the_scene_and_the_disk_as_they_were(scene, tmp_path, c
     assert scene.state() == before
     assert list((tmp_path / "temp").iterdir()) == []
     assert not any(name in str(result) for name in NAMES)
+
+
+def _shot(scene: FakeScene) -> None:
+    """A user's composition that plays a track, and a node with a name from the file."""
+    scene._add("hips", "joint", scene._add("Rig", "transform"))
+    scene.compositions = {
+        "Shot": {"node": "Shot_Tracks", "tracks": [{"name": "Mine", "solo": True, "muted": False, "clips": [7]}]}
+    }
+    scene.clips[7] = {"name": "Mine", "source": "mine", "start": 12, "node": "x"}
+    scene.active = "Shot"
+
+
+def test_a_failure_after_the_clips_removes_their_tracks(scene, tmp_path):
+    _shot(scene)
+    before = scene.state()
+    scene.mel.fail = "FBXPopSettings"
+
+    result = _import(scene, tmp_path)
+
+    after = scene.state()
+    assert result["error"] == "import_failed"
+    assert {key: after[key] for key in after if key != "fbx"} == {key: before[key] for key in before if key != "fbx"}
+
+
+@pytest.mark.parametrize("error", [RuntimeError, ImportError])
+def test_a_failure_in_the_last_steps_removes_the_import(scene, tmp_path, monkeypatch, error):
+    _shot(scene)
+    before = scene.state()
+
+    def check(*_args: Any) -> None:
+        raise error("cannot compare 我的动作")
+
+    monkeypatch.setattr(asset_import, "check_imported_animations", check)
+
+    result = _import(scene, tmp_path, placement={"translate": [1, 0, 0]})
+
+    assert result["error"] == "import_failed"
+    assert result["context"]["success"] is False
+    assert scene.state() == before
+    assert not any(name in str(result) for name in NAMES)
+
+
+@pytest.mark.parametrize("active", [True, False])
+def test_whichever_command_fails_the_scene_is_whole(tmp_path, monkeypatch, active):
+    """Fail every single call of an import in turn: it either finishes or leaves nothing."""
+
+    def run(fail: Dict[str, int]) -> Any:
+        scene = FakeScene(tmp_path / "project")
+        if active:
+            _shot(scene)
+        before = scene.state()
+        scene.fail = fail
+        result = _import(scene, tmp_path, takes=TAKES[:2])
+        return scene, before, result
+
+    whole, _, result = run({})
+    assert result["success"] is True, result
+    # Without a composition only the Time Editor steps differ.
+    calls = {name: whole.calls.count(name) for name in whole.calls if active or name.startswith("timeEditor")}
+    for name, count in calls.items():
+        for call in range(1, count + 1):
+            scene, before, result = run({name: call})
+            if not result["success"]:
+                assert scene.state() == before, (name, call)
+
+
+@pytest.mark.parametrize("told", [True, False])
+@pytest.mark.parametrize("content", ["; FBX 7.4.0 project file", "Kaydara FBX Binary  \0\x1a\0broken"])
+def test_names_in_a_file_only_maya_can_read_stay_out_of_errors(scene, tmp_path, caplog, told, content):
+    caplog.set_level(logging.DEBUG)
+    path = tmp_path / "hero.fbx"
+    path.write_text(content)
+    scene.ascii_takes = [FbxTake(0, "Walking", 0.0, 1.0)]
+    scene.fail = {"after file": 1}
+    # The second name is in the request only, or in the file only.
+    scene.error = "cannot read take Walking or 我的动作"
+
+    result = load_and_call_with_mel(
+        SCRIPT,
+        scene,
+        scene.mel,
+        "main",
+        descriptor={"asset_id": "Hero", "variants": [{"local_path": str(path), "format": "fbx"}]},
+        extra={"animation": True, "animation_names": ["我的动作"]} if told else {},
+    )
+
+    assert result["error"] == "import_failed"
+    assert not any(name in str(result) + caplog.text for name in NAMES)
+
+
+def test_names_the_file_does_not_have_stay_out_of_errors(scene, tmp_path):
+    scene.fail = {"after file": 1}
+    scene.error = "no Walking, Run__fast or Run: fast"
+
+    result = _import(scene, tmp_path, extra={"animation": True, "animation_names": ["Run: fast"]})
+
+    assert result["context"]["host_message"] == "no <animation>, <animation> or <animation>"
 
 
 def test_a_single_import_that_fails_leaves_no_half_rig(scene, tmp_path):
