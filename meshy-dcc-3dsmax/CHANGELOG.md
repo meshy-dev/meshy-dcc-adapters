@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.7 (unreleased)
+
+- FBX models sent to 3ds Max stand upright instead of lying on their back, with or without a skeleton and with one or several animations. After each import the connector compares the new nodes with the file, and warns you when the model is not upright or it cannot tell.
+- FBX imports always bring skinning and morphs, even when another tool had switched them off in 3ds Max's FBX import settings.
+- Your FBX import settings, selection and time slider are the same after an import as before it, also when the import fails.
+- `descriptor.up_axis` no longer affects FBX files, which store their own up axis. `y` used to leave them lying down.
+
 ## 0.1.6 (2026-12-25)
 
 - A failed model import now returns a stable error code, with the exception name when 3ds Max raised one.

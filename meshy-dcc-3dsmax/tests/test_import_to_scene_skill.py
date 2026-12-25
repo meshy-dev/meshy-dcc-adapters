@@ -166,7 +166,7 @@ def test_import_to_scene_prefers_fbx_and_applies_overrides(monkeypatch):
     assert envelope["success"] is True
     assert calls[0][0] == "fbx"
     assert calls[0][1]["units"] == "cm"
-    assert calls[0][1]["up_axis"] == "Y"
+    assert calls[0][1]["up_axis"] == "Z"  # There is no file to read, so 3ds Max converts it.
     assert calls[0][1]["include_animation"] is False
     assert imported.imported_nodes == ["ship_body", "ship_rig"]
     assert runtime.objects[-2].pos == (10.0, 20.0, 30.0)
