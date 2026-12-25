@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.2 (Unreleased)
+## 0.1.2 (2026-12-25)
 
 - `dcc_diagnostics__screenshot` now returns `unsupported_on_host` at once instead of freezing TouchDesigner for good. Use `touchdesigner_scripting__capture_top` to save a TOP to a PNG.
 - A failed model import now returns a stable error code, with the exception name when TouchDesigner raised one.

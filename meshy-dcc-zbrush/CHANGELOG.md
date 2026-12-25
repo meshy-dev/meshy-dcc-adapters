@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.6 (Unreleased)
+## 0.1.6 (2026-12-25)
 
 - Add per-user setup and removal for the ZBrush script launch plan.
 - Keep project plans usable without modifying ZBrush startup folders.
