@@ -7,6 +7,8 @@ release and keeps its own result fields.
 
 Handles FBX, OBJ, USD (usda/usdc), Maya ASCII/Binary formats. The scene's time
 unit and playback range are never changed by an import.
+A rigged FBX goes in beside a rig with the same names, and each of several
+takes becomes a Time Editor clip; see ``meshy_dcc_maya._fbx_rig``.
 Post-import operations:
   - Axis conversion   (y_to_z / z_to_y via cmds.xform)
   - Unit scale        (uniform cmds.xform scale)
@@ -43,8 +45,19 @@ from meshy_dcc_core.asset_import import (
     ImportWarningCode,
     MaterialMode,
     PlacementHint,
+    check_imported_animations,
 )
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_success
+
+# Import local modules
+from meshy_dcc_maya._fbx_rig import (
+    SceneSnapshot,
+    delete_animation,
+    fbx_import_settings,
+    file_takes,
+    import_rig,
+    without_take_names,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -459,6 +472,8 @@ def _import_asset(  # noqa: PLR0913
     source_up_axis: Optional[str] = None,
     require_semantics: bool = False,
     after_import: Optional[Callable[[Any, List[str]], List[ImportWarning]]] = None,
+    animation: Optional[bool] = None,
+    skeletal: bool = False,
 ) -> Dict[str, Any]:
     """Import *asset* (the older ``{path, format}`` payload) into the current Maya scene.
 
@@ -509,6 +524,11 @@ def _import_asset(  # noqa: PLR0913
     after_import
         Called with ``cmds`` and the new nodes before anything is grouped or
         moved; its warnings land in ``import_warnings``.
+    animation
+        Whether an FBX file has animation to import. ``None`` when the caller
+        does not know: Maya then brings in the last take the file has.
+    skeletal
+        Whether an FBX file holds a rig, animated or not.
 
     Returns
     -------
@@ -564,17 +584,8 @@ def _import_asset(  # noqa: PLR0913
                     plugin=plugin,
                 )
 
-        # Extra FBX reset before import
         if fmt == "fbx":
             import maya.mel as mel  # noqa: PLC0415
-
-            mel.eval("FBXResetImport")
-            mel.eval("FBXImportMode -v add")
-            mel.eval("FBXImportMergeAnimationLayers -v true")
-            mel.eval("FBXImportGenerateLog -v false")
-            # Keep the scene's own frame rate and playback range.
-            mel.eval("FBXImportSetMayaFrameRate -v false")
-            mel.eval("FBXImportFillTimeline -v false")
 
         # ------------------------------------------------------------------
         # Resolve unit / up-axis semantics before touching the scene
@@ -613,6 +624,7 @@ def _import_asset(  # noqa: PLR0913
         # Snapshot scene before import
         # ------------------------------------------------------------------
         before = cmds.ls(long=True) or []
+        snapshot = SceneSnapshot(cmds)
 
         # ------------------------------------------------------------------
         # Run import
@@ -630,21 +642,51 @@ def _import_asset(  # noqa: PLR0913
             import_kwargs["mergeNamespacesOnClash"] = bool(merge_namespaces)
 
         time_before = _scene_time_settings(cmds)
+        time_warnings: List[str] = []
+
+        def read_file(file_path: str, **options: Any) -> None:
+            try:
+                cmds.file(file_path, **dict(import_kwargs, **options))
+            finally:
+                time_warnings.append(_restore_scene_time_settings(cmds, time_before) or "")
+
+        takes = file_takes(normalized) if fmt == "fbx" and animation else []
+        animations: Optional[List[str]] = []
+        renamed_bones = 0
         try:
-            cmds.file(normalized, **import_kwargs)
+            if fmt != "fbx":
+                read_file(normalized)
+            else:
+                with fbx_import_settings(mel, animation is not False):
+                    if animation or skeletal:
+                        animations, renamed_bones = import_rig(
+                            cmds,
+                            mel,
+                            normalized,
+                            read_file,
+                            animation=bool(animation),
+                            takes=takes,
+                            name=re.sub(r"[^A-Za-z0-9_]", "_", asset.get("name") or "model"),
+                            namespace=_free_namespace(cmds, namespace, merge_namespaces) if namespace else "",
+                        )
+                    else:
+                        read_file(normalized)
+                        if animation is False:
+                            delete_animation(cmds, snapshot.new_nodes())
         except Exception as exc:  # noqa: BLE001
+            snapshot.remove_new()
             _restore_scene_time_settings(cmds, time_before)
             return skill_error(
-                "cmds.file import raised",
+                "The file could not be imported, so nothing was added to the scene",
                 "import_failed",
                 _meta=_error_meta(exc),
-                host_message=str(exc),
+                host_message=without_take_names(str(exc), takes),
                 path=normalized,
                 format=fmt,
             )
-        time_warning = _restore_scene_time_settings(cmds, time_before)
-        if time_warning:
-            semantics["warnings"].append(time_warning)
+        # The Time Editor steps come after the last file is read.
+        time_warnings.append(_restore_scene_time_settings(cmds, time_before) or "")
+        semantics["warnings"].extend([warning for warning in time_warnings if warning][:1])
 
         # ------------------------------------------------------------------
         # Compute new nodes
@@ -663,6 +705,13 @@ def _import_asset(  # noqa: PLR0913
         top_nodes = _top_level_transforms(new_long, cmds)
         # Before grouping or parenting moves the new nodes away from these paths.
         import_warnings = after_import(cmds, new_long) if after_import is not None else []
+        if renamed_bones:
+            import_warnings.append(
+                ImportWarning(
+                    code=ImportWarningCode.UNKNOWN,
+                    message="Maya changed the name of {} imported bone(s)".format(renamed_bones),
+                )
+            )
 
         # ------------------------------------------------------------------
         # Optional post-import grouping
@@ -728,6 +777,8 @@ def _import_asset(  # noqa: PLR0913
         }
         if after_import is not None:
             result["import_warnings"] = [w.to_dict() for w in import_warnings]
+            result["imported_animations"] = animations
+            result["file_animation_count"] = len(takes)
 
         message = "Imported '{}' ({} node(s))".format(result["asset_name"], len(new_short))
         if result["warnings"]:
@@ -753,6 +804,15 @@ def _import_asset(  # noqa: PLR0913
         )
     except Exception as exc:  # noqa: BLE001
         return skill_error("Failed to import asset to scene", "import_failed", _meta=_error_meta(exc))
+
+
+def _free_namespace(cmds: Any, namespace: str, merge: bool) -> str:
+    """*namespace*, with a number when the scene has it and the caller does not want to share it."""
+    name, index = namespace, 1
+    while not merge and cmds.namespace(exists=":" + name):
+        name = "{}{}".format(namespace, index)
+        index += 1
+    return name
 
 
 # ---------------------------------------------------------------------------
@@ -1125,6 +1185,23 @@ def _apply_standard_placement(
     return placed, warnings
 
 
+def _check_animations(
+    imported: Optional[List[str]], in_file: int, hints: Dict[str, Any]
+) -> Tuple[Dict[str, Any], List[ImportWarning]]:
+    """Result fields and warnings for the animations that arrived; *in_file* is how many the file has."""
+    if imported is None:
+        # They are in the scene, under names nobody can compare.
+        return {}, []
+    fields, warnings = check_imported_animations(imported, hints)
+    if hints.get("animation") is True and "expected_animation_count" not in fields:
+        # The caller expects animation without saying which.
+        expected = max(in_file, 1)
+        if len(imported) < expected:
+            message = "{} of {} animations were imported".format(len(imported), expected)
+            warnings.append(ImportWarning(code=ImportWarningCode.MISSING_ANIMATIONS, message=message))
+    return fields, warnings
+
+
 def _import_descriptor(  # noqa: PLR0913
     descriptor: Dict[str, Any],
     material_mode: Optional[str],
@@ -1166,7 +1243,10 @@ def _import_descriptor(  # noqa: PLR0913
 
     variant = _pick_variant(desc)
     fmt = _variant_format(variant)
-    options = {key: value for key, value in dict(extra or {}).items() if key in _EXTRA_OPTIONS}
+    hints = dict(extra or {})
+    animation = hints.get("animation")
+    skeletal = hints.get("skeletal") is True
+    options = {key: value for key, value in hints.items() if key in _EXTRA_OPTIONS}
     if fmt in _FORMAT_WITHOUT_SEMANTICS:
         # Only a format without unit / up-axis metadata takes the descriptor's hints.
         if desc.unit_hint in _UNIT_HINTS:
@@ -1214,6 +1294,8 @@ def _import_descriptor(  # noqa: PLR0913
         material_mode=_MATERIAL_MODES[mode],
         target_collection=target_collection,
         after_import=keep_textures,
+        animation=animation if isinstance(animation, bool) else None,
+        skeletal=skeletal,
         **options,
     )
     if not legacy.get("success"):
@@ -1246,6 +1328,12 @@ def _import_descriptor(  # noqa: PLR0913
         for key in ("format", "axis_conversion", "unit_scale", "material_mode", "target_unit", "target_up_axis")
     }
     details["asset_id"] = desc.asset_id
+    if animation is True or skeletal or "animation_names" in hints:
+        fields, animation_warnings = _check_animations(
+            context.get("imported_animations"), context.get("file_animation_count") or 0, hints
+        )
+        details.update(fields)
+        warnings.extend(animation_warnings)
     result = ImportToSceneResult(success=True, imported_nodes=nodes, warnings=warnings, extra=details)
     return skill_success(
         "Imported '{}' ({} node(s))".format(desc.asset_id, len(nodes)),

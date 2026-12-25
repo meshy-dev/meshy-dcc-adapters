@@ -9,7 +9,7 @@ tools:
     top-level options (see SKILL.md) still work for one release.
   execution: sync
   affinity: main
-  timeout_hint_secs: 120
+  timeout_hint_secs: 600
   annotations:
     destructive_hint: true
     idempotent_hint: false
@@ -43,7 +43,8 @@ tools:
         type: object
         additionalProperties: true
         description: 'Maya options: namespace, group_name, axis_conversion, unit_scale,
-          merge_namespaces, source_unit, source_up_axis, require_semantics.'
+          merge_namespaces, source_unit, source_up_axis, require_semantics. For an
+          FBX: animation (whether it has any), skeletal, animation_names.'
       asset:
         type: object
         description: Older payload ({path, format}); use descriptor instead.
