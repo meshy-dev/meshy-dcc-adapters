@@ -585,10 +585,25 @@ def test_a_number_in_the_files_own_name_is_not_a_changed_name(godot, download):
     assert [warning["code"] for warning in warnings] == ["missing_animations"]
 
 
-def test_names_that_are_not_text_do_not_fail_the_import(godot, download):
-    fields, _warnings = _import_animations(godot, download, ["Walk"], animation_names=[1, None])
+@pytest.mark.parametrize("names", [["a/b", "a:b", 1], ["a_b", None], [1], "a_b", {"a_b": 1}, None])
+def test_anything_but_a_list_of_names_counts_as_not_given(godot, download, names):
+    fields, warnings = _import_animations(
+        godot, download, ["RESET", "a_b", "a_b2"], animation_names=names
+    )
 
-    assert fields["imported_animations"] == ["Walk"]
+    assert fields == {"imported_animations": ["a_b", "a_b2"], "imported_animation_count": 2}
+    assert warnings == []
+
+
+def test_an_empty_list_means_a_rig_without_animations(godot, download):
+    fields, warnings = _import_animations(godot, download, [], animation_names=[])
+
+    assert fields == {
+        "imported_animations": [],
+        "imported_animation_count": 0,
+        "expected_animation_count": 0,
+    }
+    assert warnings == []
 
 
 def test_an_addon_that_reports_no_animations_gets_no_check(godot, download):
