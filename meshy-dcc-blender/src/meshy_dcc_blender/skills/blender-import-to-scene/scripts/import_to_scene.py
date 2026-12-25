@@ -283,20 +283,18 @@ def _animated_data(bpy: Any, imported_names: list[str]) -> list:
 def _fbx_animation_name(action_name: str, requested: list) -> str:
     """The animation in *action_name*, which the FBX importer builds as ``<object>|<animation>|<layer>``.
 
-    It leaves out a layer named like the animation. *requested* has the names the
-    file holds, as far as the caller knows them.
+    It leaves out a layer named like the animation, and the animation can have a
+    ``|`` too. *requested* has the names the file holds, as far as the caller
+    knows them; without it only the usual layer name is taken off.
     """
-    rest = action_name.partition("|")[2] or action_name
-    if rest in requested:
-        return rest
-    name = rest.rpartition("|")[0] or rest
-    if name not in requested and len(action_name.encode()) >= 60:
+    name = action_name.partition("|")[2] or action_name
+    known = [full for full in requested if name == full or name.startswith(f"{full}|")]
+    if not known and len(action_name.encode()) >= 60:
         # Blender 4.5 cuts names to 63 bytes, and shorter still to add ".001".
         start = re.sub(r"\.\d{3}$", "", name)
-        full_names = [full for full in requested if full.startswith(start)]
-        if len(full_names) == 1:
-            return full_names[0]
-    return name
+        known = [full for full in requested if full.startswith(start)]
+        known = known if len(known) == 1 else []
+    return max(known, key=len) if known else re.sub(r"\|BaseLayer(\.\d{3})?$", "", name)
 
 
 def _imported_animations(bpy: Any, imported_names: list[str], before: set, suffix: str, requested: list) -> list[str]:

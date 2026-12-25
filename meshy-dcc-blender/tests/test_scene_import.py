@@ -242,7 +242,9 @@ def test_animations_are_read_back_when_the_caller_names_none(tmp_path):
     [
         ("Armature|Walk", [], "Walk"),
         ("Armature|Walk|BaseLayer.001", [], "Walk"),
-        ("Armature|Hips|Walk", ["Hips|Walk"], "Hips|Walk"),
+        # Blender's own FBX exporter writes names with a bar, and the layer under the same name.
+        ("Armature|Armature|Walk", [], "Armature|Walk"),
+        ("Armature|Walk|Fast|Layer1", ["Walk", "Walk|Fast"], "Walk|Fast"),
         # Blender 4.5 cuts names to 63 bytes, inside the animation or inside the layer.
         ("Armature|" + "走" * 18, ["走" * 20, "跑"], "走" * 20),
         ("Armature|" + "w" * 48 + "|BaseL", ["w" * 48], "w" * 48),
