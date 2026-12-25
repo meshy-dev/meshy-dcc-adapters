@@ -48,7 +48,7 @@ ADDON_ENTRY_DIR = PACKAGE_ROOT / "packaging" / "addon_entry"
 PYPROJECT = PACKAGE_ROOT / "pyproject.toml"
 
 # Must stay in sync with the ``meshy-dcc-core`` constraint in ``pyproject.toml``.
-MIN_CORE_VERSION = "0.2.0"
+MIN_CORE_VERSION = "0.4.3"
 # Exclusive upper bound: bundling a Core release the adapter's own dependency
 # spec rejects would ship an addon ZIP that cannot satisfy its runtime.
 MAX_CORE_VERSION = "0.5.0"
