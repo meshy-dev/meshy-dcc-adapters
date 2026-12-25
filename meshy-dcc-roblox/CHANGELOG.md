@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.7 (Unreleased)
+## 0.1.7 (2026-12-25)
 
 - Install the Studio plugin and a user-wide launch plan without a project.
 - Connect to an open place before starting Studio. Keep existing project bindings.
