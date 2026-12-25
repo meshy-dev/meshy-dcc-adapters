@@ -917,8 +917,8 @@ def file_animations(assets: Sequence[str], prefixes: Sequence[str], requested: S
     ``Golem_Anim_Walk`` from the older FBX importer, plain ``Walk`` in 5.4. One
     animation on its own is ``Golem_Anim`` in all of them.
     """
-    if len(assets) == len(requested) == 1 and assets[0] in [f"{prefix}_Anim" for prefix in prefixes]:
-        return {assets[0]: requested[0]}
+    if len(assets) == 1 and assets[0] in [f"{prefix}_Anim" for prefix in prefixes]:
+        return {assets[0]: requested[0]} if len(requested) == 1 else {}
     known = {_NOT_ASSET.sub("_", name): name for name in requested}
     best: Dict[str, str] = {}
     for start in [f"{prefix}{joint}" for prefix in prefixes for joint in ("_Anim_", "", "_")] + [""]:

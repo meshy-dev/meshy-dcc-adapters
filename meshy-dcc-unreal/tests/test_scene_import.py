@@ -515,6 +515,7 @@ def test_an_asset_is_renamed_within_its_folder():
         (["GolemRun", "GolemWalk"], [], [None, None]),  # "Golem" may be part of the names
         (["Golem_Anim"], ["Run"], ["Run"]),  # one animation on its own loses its name
         (["Golem_Anim"], ["Run", "Walk"], [None]),
+        (["Golem_Anim"], ["Run", "Anim"], [None]),
         (["Golem_Anim"], [], [None]),
     ],
 )
