@@ -7,6 +7,9 @@
 - On Linux, the installer finds Editors in Unity Hub's default folder, in the folder set in the Hub, and those added
   to the Hub by hand.
 - `--dcc-path` also takes the folder of one Editor version, as Unity Hub lays it out on Linux.
+- Importing a model with several animations reports which clips arrived, and warns when some are missing.
+- With `extra.animation: false` no animation clip is imported; the skeleton and skin stay.
+- Requires Meshy DCC Core 0.4.3.
 
 ## 0.1.5 (2026-12-25)
 

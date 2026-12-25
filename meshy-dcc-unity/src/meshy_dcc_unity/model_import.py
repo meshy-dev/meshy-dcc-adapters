@@ -38,6 +38,7 @@ from meshy_dcc_core.asset_import import (
     ImportWarning,
     ImportWarningCode,
     MaterialMode,
+    check_imported_animations,
 )
 from meshy_dcc_core.bridge import BridgeConnectionError, BridgeRpcError, BridgeTimeoutError
 from meshy_dcc_core.skill import skill_error, skill_success
@@ -527,6 +528,7 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         "name": _object_name(label),
         "companion_paths": [f"{folder_asset}/{relative}" for _source, relative in copied],
         "material_fallback": True,
+        "import_animation": extra.get("animation") is not False,
     }
     if material_textures is not None:
         parameters["material_root"] = folder_asset
@@ -612,6 +614,8 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
                 "extra.animation false was ignored: Unity imports the animation clips the file has",
             )
         )
+    animation_fields, animation_warnings = check_imported_animations(animations, extra)
+    warnings.extend(animation_warnings)
     outcome = ImportToSceneResult(
         success=True,
         imported_nodes=[name],
@@ -629,6 +633,7 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             "materials": result.get("materials"),
             "animations": animations,
             "material_delivery": delivery,
+            **animation_fields,
         },
     )
     return skill_success(

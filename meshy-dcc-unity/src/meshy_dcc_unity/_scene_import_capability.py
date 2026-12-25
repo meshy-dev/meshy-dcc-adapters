@@ -21,6 +21,7 @@ SCENE_IMPORT_CAPABILITY: Dict[str, Any] = {
     # not declared. The FBX importer brings in skeletons and animation clips.
     "formats": ["fbx", "obj"],
     "accepts_animation": True,
+    "accepts_multiple_animations": True,
     # Unity imports the model on its main thread within one bridge call,
     # which the bridge ends after 60 s.
     "max_file_size_mb": 256,
