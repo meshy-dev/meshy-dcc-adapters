@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import os
 import re
 import struct
 import zlib
@@ -84,7 +85,7 @@ class FbxScene:
 def read_fbx_scene(file_path: Any) -> Optional[FbxScene]:
     """Read the nodes of a binary FBX (version 7.0 or newer); ``None`` when that is not possible."""
     try:
-        with open(str(file_path), "rb") as handle:
+        with open(os.path.expanduser(str(file_path)), "rb") as handle:
             if handle.read(21) != _BINARY_MAGIC:
                 return None
             handle.read(2)
