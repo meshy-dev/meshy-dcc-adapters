@@ -29,6 +29,7 @@ import re
 import shutil
 import struct
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote
@@ -41,6 +42,7 @@ from meshy_dcc_core.asset_import import (
     ImportWarning,
     ImportWarningCode,
     MaterialMode,
+    check_imported_animations,
 )
 from meshy_dcc_core.bridge import BridgeConnectionError, BridgeRpcError, BridgeTimeoutError
 from meshy_dcc_core.skill import skill_error, skill_success
@@ -91,6 +93,9 @@ AFTER_ADDING = (
     "Godot did not attach the imported model",
     "Imported GLB scene contains no readable",
 )
+# What Godot takes out of an animation name after turning looping on, and what it replaces.
+_LOOP = re.compile(r"[-_$.:@/\"%](loop_mode|loop|cycle)(?=[\d\s_]*$)", re.IGNORECASE)
+_REPLACED = re.compile(r'[.:@/"%,\[_]')
 _BUFFER_SUFFIXES = frozenset((".bin",))
 _GLB_MAGIC = b"glTF"
 _GLB_JSON = 0x4E4F534A
@@ -196,13 +201,6 @@ def _unapplied(
         for name, (given, reason) in hints.items()
         if given
     ]
-    if extra.get("animation") is False:
-        warnings.append(
-            _warning(
-                ImportWarningCode.UNSUPPORTED_FEATURE,
-                "extra.animation false was ignored: Godot imports the animation the file has",
-            )
-        )
     return warnings
 
 
@@ -390,6 +388,50 @@ def _wait_until_imported(asset_path: str, deadline: float) -> Tuple[bool, bool]:
         time.sleep(_POLL_SECONDS)
 
 
+def _plain(name: str) -> str:
+    """*name* without the parts Godot may have changed."""
+    return _REPLACED.sub("", _LOOP.sub("", name))
+
+
+def _without_number(name: str) -> str:
+    """Godot numbers names that became equal."""
+    return _plain(name).rstrip("0123456789")
+
+
+def _check_animations(
+    names: List[str], extra: Dict[str, Any]
+) -> Tuple[Dict[str, Any], List[ImportWarning]]:
+    """check_imported_animations for the names in Godot, which can differ from the file's.
+
+    An animation gets the file's name back when only one can be meant. Others
+    keep Godot's name and still count: they did come from the file.
+    """
+    requested = extra.get("animation_names")
+    requested = requested if isinstance(requested, list) else []
+    # RESET is a pose Godot can add itself.
+    names = [name for name in names if name != "RESET" or name in requested]
+    lost = [name for name in requested if name not in names]
+    changed = [name for name in names if name not in requested]
+    originals = {}
+    for name in changed:
+        matches = [original for original in lost if _plain(original) == _plain(name)]
+        if len(matches) == 1 and [_plain(other) for other in changed].count(_plain(name)) == 1:
+            originals[name] = matches[0]
+    fields, warnings = check_imported_animations(
+        [originals.get(name, name) for name in names], extra
+    )
+    unclear = Counter(_without_number(name) for name in changed if name not in originals)
+    unclear &= Counter(_without_number(name) for name in lost if name not in originals.values())
+    if unclear:
+        fields["imported_animation_count"] += sum(unclear.values())
+        found, expected = fields["imported_animation_count"], fields["expected_animation_count"]
+        warnings = []
+        if found < expected:
+            message = f"{found} of {expected} animations were imported"
+            warnings = [_warning(ImportWarningCode.MISSING_ANIMATIONS, message)]
+    return fields, warnings
+
+
 def import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     """Import the file an ImportToSceneRequest names and return an ImportToSceneResult."""
     try:
@@ -551,7 +593,12 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     try:
         result = bridge.call_host(
             "meshy.import_model",
-            {"path": asset_path, "name": _node_name(label), "unique_name": True},
+            {
+                "path": asset_path,
+                "name": _node_name(label),
+                "unique_name": True,
+                "animation": extra.get("animation") is not False,
+            },
         )
     except BridgeRpcError as exc:
         data = exc.data if isinstance(exc.data, dict) else {}
@@ -611,6 +658,12 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
                 f"so the model is named {name}",
             )
         )
+    # An editor still running the addon from before an update does not report them.
+    animations = result.get("animations")
+    animation_fields: Dict[str, Any] = {}
+    if isinstance(animations, list):
+        animation_fields, animation_warnings = _check_animations(animations, extra)
+        warnings.extend(animation_warnings)
     outcome = ImportToSceneResult(
         success=True,
         imported_nodes=[name],
@@ -625,6 +678,7 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             "vertex_count": obj.get("vertex_count"),
             "triangle_count": obj.get("triangle_count"),
             "saved": result.get("saved", False),
+            **animation_fields,
         },
     )
     return skill_success(

@@ -42,5 +42,11 @@ the `.fbm` folder. A GLB that refers to a file outside its folder is refused
 (`external_reference`); a texture that is not copied comes back as a `missing_textures` warning,
 and a model without vertices is refused with `nothing_imported`.
 
+The result's `extra` lists the model's animations in `imported_animations`. With
+`extra.animation: false` Godot imports none. With `extra.animation_names`, an animation that did
+not arrive is reported as `missing_animations`. Godot replaces characters such as `/` and `:` in
+animation names and removes a `loop` or `cycle` ending after turning looping on; the result gives
+the name in the file whenever only one can be meant.
+
 With `path` (a model already imported below `res://assets/meshy/` or `res://assets/imports/`)
 and an optional `name` instead, it only instances that model, as `meshy_godot__import_model` did.

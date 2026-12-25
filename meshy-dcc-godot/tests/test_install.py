@@ -460,7 +460,7 @@ def test_preflight_checks_the_selected_python_floor_before_writing(
     assert not (tmp_path / "addons" / "meshy_dcc_godot").exists()
 
 
-@pytest.mark.parametrize("core", ["0.2.0", "0.3.0", "0.4.0", "0.4.2", "0.5.0"])
+@pytest.mark.parametrize("core", ["0.4.2", "0.4.3", "0.5.0"])
 def test_python_probe_checks_supported_core_range(monkeypatch: pytest.MonkeyPatch, core: str):
     def run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
         payload = json.dumps({"python": "3.11.15", "core": core})
@@ -468,7 +468,7 @@ def test_python_probe_checks_supported_core_range(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(install_module.subprocess, "run", run)
 
-    if core == "0.5.0":
+    if core != "0.4.3":
         with pytest.raises(ValueError, match="meshy-dcc-core"):
             install_module._probe_python(Path("python"))
     else:

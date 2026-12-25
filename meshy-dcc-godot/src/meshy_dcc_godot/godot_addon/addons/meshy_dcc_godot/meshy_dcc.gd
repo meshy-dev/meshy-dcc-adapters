@@ -130,6 +130,12 @@ func import_model(params: Dictionary) -> Dictionary:
 	if scene_root == null:
 		return _error("Open a scene before importing the GLB")
 	var instance := (resource as PackedScene).instantiate()
+	if params.get("animation", true) == false and not _animation_names(instance).is_empty():
+		resource = _reimport_without_animation(checked.path, instance)
+		instance.free()
+		if not resource is PackedScene:
+			return _error("Godot did not import the model again without its animation")
+		instance = (resource as PackedScene).instantiate()
 	if not instance is Node3D:
 		instance.free()
 		return _error("Imported GLB root is not a Node3D")
@@ -177,6 +183,7 @@ func import_model(params: Dictionary) -> Dictionary:
 		"asset_path": checked.path,
 		"scene_path": scene_root.scene_file_path,
 		"object": readback,
+		"animations": _animation_names(instance),
 		"saved": false,
 	}
 
@@ -239,6 +246,30 @@ func _mesh_instance_count(root: Node) -> int:
 	for child in root.get_children():
 		count += _mesh_instance_count(child)
 	return count
+
+
+# The scene is linked to the imported file, so only the import settings keep an animation out of
+# it. Godot's FBX importer ignores animation/import, so the players are skipped instead.
+func _reimport_without_animation(path: String, instance: Node) -> Resource:
+	var skipped := {}
+	for player in instance.find_children("*", "AnimationPlayer", true, false):
+		skipped["PATH:%s" % instance.get_path_to(player)] = {"import/skip_import": true}
+	var settings := ConfigFile.new()
+	if settings.load(path + ".import") != OK:
+		return null
+	settings.set_value("params", "_subresources", {"nodes": skipped})
+	if settings.save(path + ".import") != OK:
+		return null
+	EditorInterface.get_resource_filesystem().reimport_files([path])
+	return ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
+
+
+func _animation_names(root: Node) -> Array[String]:
+	var names: Array[String] = []
+	for player in root.find_children("*", "AnimationPlayer", true, false):
+		for animation in (player as AnimationPlayer).get_animation_list():
+			names.append(str(animation))
+	return names
 
 
 # Whether a mesh below root has a surface with at least one vertex.
