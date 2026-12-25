@@ -4,6 +4,7 @@ Plain stdlib: the adapter imports it to refuse a file early, and the driver
 loads it by path inside FreeCAD.
 """
 
+import base64
 import json
 import math
 import struct
@@ -18,7 +19,7 @@ _MODES = (
     "a triangle strip",
     "a triangle fan",
 )
-_INDEX_FORMATS = {5121: "<B", 5123: "<H", 5125: "<I"}
+_FORMATS = {5121: "B", 5123: "H", 5125: "I", 5126: "f"}
 _MALFORMED = (AttributeError, LookupError, TypeError, ValueError, struct.error)
 
 # Transforms are 3x4 matrices, row by row. This one turns glTF's metres and
@@ -45,25 +46,42 @@ def check(path):
 
 
 def read_surface(path):
-    """Return the scene's triangles, their area, and whether no node is scaled.
+    """Return the scene's triangles, their area, and whether FreeCAD can place every part.
 
-    Triangles are in millimetres, Z-up, with every node's transform applied.
+    Triangles are in millimetres, Z-up, in the pose the file opens in.
     """
     with open(path, "rb") as stream:
         content = stream.read()
     try:
         size = _json_size(content[:20])
         document = json.loads(content[20 : 20 + size])
-        binary = memoryview(content)[20 + size + 8 :]
+        buffers = [
+            base64.b64decode(buffer["uri"].partition(",")[2])
+            if "uri" in buffer
+            else memoryview(content)[20 + size + 8 :]
+            for buffer in document["buffers"]
+        ]
+        nodes = list(_nodes(document))
+        placeable = all(flag for _index, node, _transform, flag in nodes if "mesh" in node)
+        transforms = {index: transform for index, _node, transform, _flag in nodes}
         triangles = []
-        unscaled = True
-        for node, transform, placeable in _mesh_nodes(document):
-            unscaled = unscaled and placeable
+        for _index, node, transform, _flag in nodes:
+            if "mesh" not in node:
+                continue
+            bones = None
+            if "skin" in node and not placeable:
+                bones = _bones(document, buffers, node["skin"], transforms)
+            weights = _morph_weights(document, node)
             for primitive in document["meshes"][node["mesh"]]["primitives"]:
-                triangles.extend(_triangles(document, binary, primitive, transform))
+                points = _points(document, buffers, primitive, weights)
+                if bones:
+                    points, mirrored = _pose(document, buffers, primitive, points, bones)
+                else:
+                    points, mirrored = _move(points, transform), _determinant(transform) < 0
+                triangles.extend(_triangles(document, buffers, primitive, points, mirrored))
     except _MALFORMED as exc:
         raise ValueError("Cannot read the GLB file %s: %r" % (path, exc)) from exc
-    return triangles, area(triangles), unscaled
+    return triangles, area(triangles), placeable
 
 
 def area(triangles):
@@ -86,9 +104,11 @@ def _unreadable(document):
     for name in document.get("extensionsRequired", []):
         if name in ("EXT_meshopt_compression", "KHR_meshopt_compression"):
             return name
-    if any("uri" in buffer for buffer in document.get("buffers", [])):
-        return "geometry stored outside its binary part"
-    for node, transform, _placeable in _mesh_nodes(document):
+    if any(not buffer.get("uri", "data:").startswith("data:") for buffer in document["buffers"]):
+        return "geometry stored in another file"
+    for _index, node, transform, _placeable in _nodes(document):
+        if "mesh" not in node:
+            continue
         if "EXT_mesh_gpu_instancing" in node.get("extensions", {}):
             return "EXT_mesh_gpu_instancing"
         if _determinant(transform) == 0:
@@ -99,18 +119,20 @@ def _unreadable(document):
                 return _MODES[mode]
             if "KHR_draco_mesh_compression" in primitive.get("extensions", {}):
                 return "KHR_draco_mesh_compression"
-            positions = document["accessors"][primitive["attributes"]["POSITION"]]
-            if positions["componentType"] != 5126:
+            positions = [document["accessors"][primitive["attributes"]["POSITION"]]]
+            for _weight, index in _morphs(primitive, _morph_weights(document, node)):
+                positions.append(document["accessors"][index])
+            if any(accessor["componentType"] != 5126 for accessor in positions):
                 return "quantized vertex positions"
-            if "sparse" in positions or (
+            if any("sparse" in accessor for accessor in positions) or (
                 "indices" in primitive and "sparse" in document["accessors"][primitive["indices"]]
             ):
                 return "sparse vertex positions or triangles"
     return None
 
 
-def _mesh_nodes(document):
-    """Yield every node with a mesh, its transform, and whether FreeCAD can place it.
+def _nodes(document):
+    """Yield every node's index, the node, its transform, and whether FreeCAD can place it.
 
     Like FreeCAD, this takes the default scene, or the first one when none is named.
     """
@@ -125,8 +147,7 @@ def _mesh_nodes(document):
         node = document["nodes"][index]
         transform = _multiply(parent, _local_transform(node))
         placeable = placeable and _is_unscaled(node)
-        if "mesh" in node:
-            yield node, transform, placeable
+        yield index, node, transform, placeable and not any(_morph_weights(document, node))
         for child in reversed(node.get("children", [])):
             waiting.append((child, transform, placeable))
 
@@ -184,26 +205,99 @@ def _determinant(m):
     )
 
 
-def _triangles(document, binary, primitive, transform):
-    a, b, c, d, e, f, g, h, i, j, k, l = transform  # noqa: E741
-    points = [
-        (a * x + b * y + c * z + d, e * x + f * y + g * z + h, i * x + j * y + k * z + l)
-        for x, y, z in _values(document, binary, primitive["attributes"]["POSITION"], "<3f")
+def _morph_weights(document, node):
+    """The weights of the mesh's morph targets in the pose the file opens in."""
+    if "mesh" not in node:
+        return ()
+    return node.get("weights", document["meshes"][node["mesh"]].get("weights", ()))
+
+
+def _morphs(primitive, weights):
+    """The weight and position offsets of every morph target in use."""
+    return [
+        (weight, target["POSITION"])
+        for weight, target in zip(weights, primitive.get("targets", ()))
+        if weight and "POSITION" in target
     ]
+
+
+def _points(document, buffers, primitive, weights):
+    points = _values(document, buffers, primitive["attributes"]["POSITION"], "3f")
+    for weight, index in _morphs(primitive, weights):
+        points = [
+            (x + weight * dx, y + weight * dy, z + weight * dz)
+            for (x, y, z), (dx, dy, dz) in zip(points, _values(document, buffers, index, "3f"))
+        ]
+    return points
+
+
+def _move(points, transform):
+    a, b, c, d, e, f, g, h, i, j, k, m = transform
+    return [
+        (a * x + b * y + c * z + d, e * x + f * y + g * z + h, i * x + j * y + k * z + m)
+        for x, y, z in points
+    ]
+
+
+def _bones(document, buffers, index, transforms):
+    """The transform each joint of a skin gives the mesh."""
+    skin = document["skins"][index]
+    bones = [transforms[joint] for joint in skin["joints"]]
+    if "inverseBindMatrices" not in skin:
+        return bones
+    binds = _values(document, buffers, skin["inverseBindMatrices"], "16f")
+    return [_multiply(bone, _local_transform({"matrix": m})) for bone, m in zip(bones, binds)]
+
+
+def _pose(document, buffers, primitive, points, bones):
+    """Place a skinned mesh, which follows its joints and not its own node.
+
+    Rigged models often sit under a skeleton scaled to 0.01 that the joints undo.
+    """
+    attributes = primitive["attributes"]
+    influences = [[] for _point in points]
+    for group in range(len(attributes)):
+        if "JOINTS_%d" % group not in attributes:
+            break
+        joints, weights = attributes["JOINTS_%d" % group], attributes["WEIGHTS_%d" % group]
+        for found, names, shares in zip(
+            influences,
+            _values(document, buffers, joints, "4" + _format(document, joints)),
+            _values(document, buffers, weights, "4" + _format(document, weights)),
+        ):
+            found.extend((share, name) for share, name in zip(shares, names) if share)
+    blends = {}
+    posed = []
+    for point, found in zip(points, influences):
+        key = tuple(found) or ((1, 0),)  # no weights: follow the first joint
+        if key not in blends:
+            total = sum(share for share, _name in key)
+            blends[key] = tuple(
+                sum(share * bones[name][n] for share, name in key) / total for n in range(12)
+            )
+        posed.extend(_move([point], blends[key]))
+    return posed, any(_determinant(bone) < 0 for bone in bones)
+
+
+def _triangles(document, buffers, primitive, points, mirrored):
     if "indices" in primitive:
         index = primitive["indices"]
-        layout = _INDEX_FORMATS[document["accessors"][index]["componentType"]]
-        points = [points[n] for (n,) in _values(document, binary, index, layout)]
+        points = [points[n] for (n,) in _values(document, buffers, index, _format(document, index))]
     corners = iter(points)
-    if _determinant(transform) < 0:  # a mirrored part would face inwards
+    if mirrored:  # it would face inwards
         return [(p, r, q) for p, q, r in zip(corners, corners, corners)]
     return list(zip(corners, corners, corners))
 
 
-def _values(document, binary, index, layout):
+def _format(document, index):
+    return _FORMATS[document["accessors"][index]["componentType"]]
+
+
+def _values(document, buffers, index, layout):
     accessor = document["accessors"][index]
     view = document["bufferViews"][accessor["bufferView"]]
     start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
-    item = struct.Struct(layout)
+    item = struct.Struct("<" + layout)
     stride = view.get("byteStride", item.size)
-    return [item.unpack_from(binary, start + n * stride) for n in range(accessor["count"])]
+    buffer = buffers[view["buffer"]]
+    return [item.unpack_from(buffer, start + n * stride) for n in range(accessor["count"])]

@@ -25,7 +25,6 @@ _IMPORT_MESH_SUFFIXES = ("stl", "obj")
 # Only the self-contained binary form: a .gltf names side files by URI, which
 # could pull data from outside the allowed roots.
 _IMPORT_GLB_SUFFIX = "glb"
-_GLB_AREA_TOLERANCE = 1e-3
 
 # Exchange formats the Mesh module owns on the export side. 3MF joined the set
 # because it is the mainstream 3D-printing container and the host's MeshCore
@@ -2035,23 +2034,24 @@ def _read_glb_mesh(app, path):
     """Read a GLB into a mesh, returning it with the surface area the file holds.
 
     FreeCAD refuses to move a scaled part, imports an unevenly scaled one in the
-    wrong shape, and leaves out a triangle that touches no other. The mesh is
-    then built from the file's own triangles.
+    wrong shape, ignores skins and morphs, and leaves out triangles that touch no
+    other. The mesh is then built from the file's own triangles.
     """
     import Mesh
 
-    triangles, area, unscaled = _glb_module().read_surface(path)
+    triangles, area, placeable = _glb_module().read_surface(path)
     if not triangles:
         raise ValueError("The GLB file holds no triangles")
-    if unscaled:
-        mesh, imported_area = _import_glb_mesh(app, path)
-        if _contract_module().numbers_match(area, imported_area, _GLB_AREA_TOLERANCE):
+    if placeable:
+        mesh = _import_glb_mesh(app, path)
+        # A complete import is within 1e-7 of the file; a small lost part shows above that.
+        if mesh is not None and _contract_module().numbers_match(area, _facet_area(mesh), 1e-6):
             return mesh, area
     return Mesh.Mesh(triangles), area
 
 
 def _import_glb_mesh(app, path):
-    """Import a GLB through FreeCAD into a mesh, returning it with its surface area.
+    """Import a GLB through FreeCAD into a mesh, or ``None`` when nothing arrives.
 
     FreeCAD joins neighbouring triangles that lie in one plane into one face, so
     flat parts are triangulated again here: the triangles can differ from the
@@ -2072,13 +2072,16 @@ def _import_glb_mesh(app, path):
         ]
         faces = [face for shape in shapes for face in shape.Faces]
         if not faces:
-            return None, 0.0
-        area = sum(face.Area for face in faces)
+            return None
         points, triangles = Part.makeCompound(faces).tessellate(0.01)
     finally:
         _close_document(app, scratch)
-    mesh = Mesh.Mesh([[points[a], points[b], points[c]] for a, b, c in triangles])
-    return mesh, area
+    return Mesh.Mesh([[points[a], points[b], points[c]] for a, b, c in triangles])
+
+
+def _facet_area(mesh):
+    """A mesh's surface area; ``mesh.Area`` adds up in single precision and drifts."""
+    return math.fsum(facet.Area for facet in mesh.Facets)
 
 
 def model_import_geometry(params):
@@ -2180,12 +2183,10 @@ def model_import_geometry(params):
                 read_back.numbers(
                     "source.area",
                     source_area,
-                    # Not mesh.Area: FreeCAD adds that up in single precision, which
-                    # is off by more than the tolerance on a dense mesh.
-                    math.fsum(facet.Area for facet in mesh.Facets),
+                    _facet_area(mesh),
                     "The imported mesh covers a different surface area than the "
                     "GLB file, so part of the model was dropped.",
-                    rel_tolerance=_GLB_AREA_TOLERANCE,
+                    rel_tolerance=1e-3,
                 )
             landed_box = getattr(mesh, "BoundBox", None)
             if source_box is not None:
