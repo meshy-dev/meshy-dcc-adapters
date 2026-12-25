@@ -9,6 +9,9 @@ Writes meshy-dcc-<host>-<macos-arm64|windows-x64|linux-x64>.zip (only the
 platforms the host runs on) and SHA256SUMS to --out. The same names go to the
 GitHub Release and the CDN.
 
+A Core wheel older than the adapter's pyproject.toml asks for is refused: the
+builds install it without checking, and the connector would fail in the DCC.
+
 A Core release without a Linux wheel still builds the other platforms: the
 Linux package is skipped with a warning, unless --platform linux-x64 asks for it.
 
@@ -23,12 +26,15 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import urllib.request
+import zipfile
 
 import check_linux_package
 
@@ -68,6 +74,32 @@ EXCLUDE_NEWER = "2026-10-17T00:00:00Z"
 
 def host_platforms(host: str) -> tuple[str, ...]:
     return tuple(p for p in ONLY.get(host, PLATFORMS) if p != "linux-x64" or host in LINUX)
+
+
+def version_key(version: str) -> tuple:
+    """Sorts Python package versions: 0.4.10 after 0.4.3, and 0.4.3rc1 before it."""
+    match = re.fullmatch(r"(\d+(?:\.\d+)*)(?:(a|b|rc)(\d+))?(?:\.post(\d+))?(?:\.dev(\d+))?(?:\+.*)?", version)
+    if not match:
+        sys.exit(f"cannot read the version {version!r}")
+    release, stage, number, post, dev = match.groups()
+    # A plain .dev comes before a, b and rc; the release itself after them.
+    stage = stage or ("" if dev and not post else "release")
+    numbers = re.sub(r"(\.0)+$", "", release).split(".")
+    return [int(n) for n in numbers], stage, int(number or 0), int(post or -1), float(dev or "inf")
+
+
+def minimum_core(adapter: Path) -> str:
+    project = tomllib.loads((adapter / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    for dependency in project["dependencies"]:
+        if match := re.match(r"meshy-dcc-core\b.*>=\s*([^\s,;]+)", dependency):
+            return match[1]
+    sys.exit(f"{adapter.name}/pyproject.toml has no meshy-dcc-core>= dependency")
+
+
+def wheel_version(wheel: Path) -> str:
+    with zipfile.ZipFile(wheel) as archive:
+        [metadata] = [name for name in archive.namelist() if re.fullmatch(r"[^/]+\.dist-info/METADATA", name)]
+        return re.search(r"^Version: *(\S+)", archive.read(metadata).decode(), re.MULTILINE)[1]
 
 
 def pinned_python(platform: str, tmp: Path) -> Path:
@@ -135,6 +167,9 @@ def main() -> None:
             continue
         if len(wheels) != 1:
             sys.exit(f"expected one {WHEEL_GLOB[platform]} in {args.core_wheel_dir}, found {len(wheels)}")
+        minimum, version = minimum_core(adapter), wheel_version(wheels[0])
+        if version_key(version) < version_key(minimum):
+            sys.exit(f"{args.host} needs Meshy DCC Core {minimum} or newer, {wheels[0].name} is {version}")
         with tempfile.TemporaryDirectory() as tmp_name:
             tmp = Path(tmp_name)
             staged = tmp / "out"

@@ -46,7 +46,9 @@ class Platforms(unittest.TestCase):
             core, out = Path(folder, "core"), Path(folder, "out")
             core.mkdir()
             for wheel in wheels:
-                (core / wheel).touch()
+                with zipfile.ZipFile(core / wheel, "w") as archive:
+                    version = wheel.split("-")[1]
+                    archive.writestr(f"meshy_dcc_core-{version}.dist-info/METADATA", f"Version: {version}\n\nText\n")
             argv = ["build_release.py", "openusd", "--core-wheel-dir", str(core), "--out", str(out), *args]
             printed = io.StringIO()
             with (
@@ -74,6 +76,59 @@ class Platforms(unittest.TestCase):
     def test_asking_for_linux_without_its_wheel_fails(self):
         with self.assertRaisesRegex(SystemExit, "manylinux_2_28"):
             self.build(self.DESKTOP, "--platform", "linux-x64")
+
+    def test_a_core_older_than_the_connector_needs_is_refused(self):
+        with (
+            mock.patch("build_release.minimum_core", return_value="0.4.3"),
+            self.assertRaisesRegex(SystemExit, r"openusd needs Meshy DCC Core 0\.4\.3 or newer, .* is 0\.4\.2"),
+        ):
+            self.build(["meshy_dcc_core-0.4.2-cp38-abi3-macosx_11_0_arm64.whl"], "--platform", "macos-arm64")
+
+    def test_the_oldest_core_the_connector_takes_is_enough(self):
+        for version in ("0.4.3", "0.4.10"):
+            with self.subTest(version), mock.patch("build_release.minimum_core", return_value="0.4.3"):
+                wheel = f"meshy_dcc_core-{version}-cp38-abi3-macosx_11_0_arm64.whl"
+                built, _ = self.build([wheel], "--platform", "macos-arm64")
+                self.assertEqual(built, ["meshy-dcc-openusd-macos-arm64.zip"])
+
+
+class CoreVersion(unittest.TestCase):
+    def test_versions_are_put_in_order(self):
+        ordered = [
+            "0.4.2",
+            "0.4.3.dev1",
+            "0.4.3a1",
+            "0.4.3b1",
+            "0.4.3rc1.dev1",
+            "0.4.3rc1",
+            "0.4.3rc2",
+            "0.4.3rc10",
+            "0.4.3",
+            "0.4.3.post1",
+            "0.4.10",
+            "0.10",
+            "1.0.0",
+        ]
+        self.assertEqual(sorted(reversed(ordered), key=build_release.version_key), ordered)
+        self.assertEqual(build_release.version_key("0.5"), build_release.version_key("0.5.0+local.1"))
+
+    def test_a_version_that_cannot_be_read_is_refused(self):
+        with self.assertRaisesRegex(SystemExit, "newest"):
+            build_release.version_key("newest")
+
+    def test_every_connector_says_which_core_it_needs(self):
+        for adapter in build_release.ROOT.glob("meshy-dcc-*"):
+            with self.subTest(adapter.name):
+                build_release.version_key(build_release.minimum_core(adapter))
+
+    def test_the_minimum_is_the_one_in_pyproject(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pyproject = Path(folder, "pyproject.toml")
+            pyproject.write_text('[project]\ndependencies = ["websockets>=12", "meshy-dcc-core >= 0.4.3, <0.5"]\n')
+            self.assertEqual(build_release.minimum_core(Path(folder)), "0.4.3")
+            pyproject.write_text('[project]\ndependencies = ["meshy-dcc-core<0.5"]\n')
+            with self.assertRaisesRegex(SystemExit, "meshy-dcc-core>="):
+                build_release.minimum_core(Path(folder))
 
 
 class LinuxPackage(unittest.TestCase):
