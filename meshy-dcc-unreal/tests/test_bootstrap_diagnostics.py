@@ -55,7 +55,7 @@ def test_first_editor_tick_runs_inside_core_bootstrap_capture(monkeypatch) -> No
             "unreal",
             {
                 "adapter_version": meshy_dcc_unreal.__version__,
-                "min_core_version": "0.2.0",
+                "min_core_version": "0.4.3",
                 "phase": "bootstrap",
                 "log_dir": str(path.parents[3] / ".meshy-dcc" / "bootstrap-errors"),
                 "metadata": {"runtime_mode": "python"},
@@ -89,7 +89,7 @@ def test_manual_startup_helper_uses_the_same_bootstrap_capture(monkeypatch) -> N
             "unreal",
             {
                 "adapter_version": meshy_dcc_unreal.__version__,
-                "min_core_version": "0.2.0",
+                "min_core_version": "0.4.3",
                 "phase": "bootstrap",
                 "log_dir": str(path.parents[3] / ".meshy-dcc" / "bootstrap-errors"),
                 "metadata": {"runtime_mode": "manual-python"},

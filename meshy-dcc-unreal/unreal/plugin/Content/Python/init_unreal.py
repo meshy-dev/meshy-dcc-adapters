@@ -625,7 +625,7 @@ def _on_first_tick(delta: float) -> None:
             with capture_bootstrap_errors(
                 "unreal",
                 adapter_version=VERSION,
-                min_core_version="0.2.0",
+                min_core_version="0.4.3",
                 phase="bootstrap",
                 log_dir=str(log_dir),
                 metadata={"runtime_mode": _runtime_mode},
