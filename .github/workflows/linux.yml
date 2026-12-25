@@ -34,11 +34,11 @@ jobs:
       - run: uv run --python 3.11 --no-project python -m unittest discover -s scripts -v
 
       # The latest Core release once it has Linux files; until then the ones
-      # Core's own CI built, named here by run and digest.
+      # Core's own workflow built, named here by run and digest.
       - name: Meshy DCC Core for Linux
         env:
           GH_TOKEN: ${{ github.token }}
-          CORE_RUN: "51237000860"
+          CORE_RUN: "51771787564"
         run: |
           mkdir -p core
           if gh release download --repo meshy-dev/meshy-dcc-core --dir core \
@@ -47,11 +47,11 @@ jobs:
             exit 0
           fi
           rm -rf core/*
-          gh run download "$CORE_RUN" --repo meshy-dev/meshy-dcc-core --name linux-x86_64 --dir artifact
+          gh run download "$CORE_RUN" --repo meshy-dev/meshy-dcc-core --name release-linux-x86_64 --dir artifact
           mv artifact/out/* core/
           shasum -a 256 -c <<'SUMS'
-          5d35e2e2232ce428d7b54b158f873d75ebcbe1a4cc0daad73942c47cb33e49d9  core/meshy-dcc
-          c058efdc74c40e153a9fa481338703ef1f316a6260f4246025ce1ac66417366e  core/meshy_dcc_core-0.4.1-cp38-abi3-manylinux_2_28_x86_64.whl
+          de22c41af3ba1a48240e5e134d4189ea531669ad27f891009a98f4565c764d42  core/meshy-dcc
+          db1664164d37e84955cf0940ce34a08912f7375ab1ee99613135fbece893a31f  core/meshy_dcc_core-0.4.3-cp38-abi3-manylinux_2_28_x86_64.whl
           SUMS
 
       - name: Build
