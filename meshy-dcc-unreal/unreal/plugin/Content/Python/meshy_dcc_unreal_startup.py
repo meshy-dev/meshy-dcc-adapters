@@ -58,7 +58,7 @@ def start() -> None:
         with capture_bootstrap_errors(
             "unreal",
             adapter_version=_adapter_version(),
-            min_core_version="0.2.0",
+            min_core_version="0.4.3",
             phase="bootstrap",
             log_dir=str(_bootstrap_log_dir()),
             metadata={"runtime_mode": "manual-python"},

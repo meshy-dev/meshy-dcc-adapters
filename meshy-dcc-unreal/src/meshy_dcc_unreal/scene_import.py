@@ -48,6 +48,7 @@ from meshy_dcc_core.asset_import import (
     ImportWarning,
     ImportWarningCode,
     MaterialMode,
+    check_imported_animations,
 )
 from meshy_dcc_core.skill import skill_error, skill_success
 
@@ -87,6 +88,8 @@ _GLB_JSON = 0x4E4F534A
 _MAX_GLTF_JSON_BYTES = 64 * 1024 * 1024
 _MAX_GLB_CHUNKS = 1000
 _MESH_CLASSES = ("StaticMesh", "SkeletalMesh")
+# What Unreal replaces with an underscore in an asset name.
+_NOT_ASSET = re.compile(r"""[\s"',/.:|&!~@#(){}\[\]=;^%$`\\*?<>]""")
 
 
 class SceneImportError(Exception):
@@ -419,7 +422,7 @@ class UnrealEditor:
             )
             options.set_editor_property("import_materials", True)
             options.set_editor_property("import_textures", True)
-            options.set_editor_property("import_animations", skeletal)
+            options.set_editor_property("import_animations", bool(fbx.get("animation")))
             if not skeletal:
                 options.get_editor_property("static_mesh_import_data").set_editor_property("combine_meshes", True)
             task.set_editor_property("options", options)
@@ -435,6 +438,18 @@ class UnrealEditor:
             if asset is not None:
                 found.append((asset.get_path_name(), asset.get_class().get_name()))
         return sorted(found)
+
+    def rename_assets(self, names: Dict[str, str]) -> None:
+        """Rename each asset (object path -> new name) within its folder."""
+        unreal = self.unreal
+        load = unreal.EditorAssetLibrary.load_asset
+        unreal.AssetToolsHelpers.get_asset_tools().rename_assets(
+            [unreal.AssetRenameData(load(path), path.rsplit("/", 1)[0], name) for path, name in names.items()]
+        )
+
+    def delete_assets(self, paths: Sequence[str]) -> None:
+        for path in paths:
+            self.unreal.EditorAssetLibrary.delete_asset(path)
 
     def delete_folder(self, folder: str) -> None:
         """Remove *folder* after a failed import; a failure here is logged, as the import error is the one to report."""
@@ -792,7 +807,8 @@ def _import(
 ) -> Dict[str, Any]:
     name = folder.rsplit("/", 1)[-1]
     animation = extra.get("animation") is True
-    fbx = {"skeletal": animation} if model_format == "fbx" else None
+    skeletal = extra.get("skeletal", animation) is True
+    fbx = {"skeletal": skeletal, "animation": skeletal and animation} if model_format == "fbx" else None
     try:
         editor.import_file(str(work_model), folder, name if fbx is not None else "", fbx)
         assets = editor.assets(folder)
@@ -801,7 +817,7 @@ def _import(
             editor.delete_folder(folder)
             if editor.folder_has_assets(folder):
                 raise RuntimeError(f"{folder} still holds what the skeletal import left there")
-            editor.import_file(str(work_model), folder, name, {"skeletal": False})
+            editor.import_file(str(work_model), folder, name, {"skeletal": False, "animation": False})
             assets = editor.assets(folder)
             if _meshes(assets):
                 warnings.append(
@@ -828,6 +844,10 @@ def _import(
             return failed(str(problem), problem.code, warnings, exc=problem)
         return failed(f"{model.name} has no mesh Unreal can import; nothing was imported", "nothing_imported", warnings)
 
+    imported_animations = _tidy_animations(editor, assets, (name, work_model.stem), extra)
+    animation_fields, animation_warnings = check_imported_animations(imported_animations, extra)
+    warnings.extend(animation_warnings)
+
     material = _material(editor, folder, name, textures, material_mode, has_images, warnings)
     try:
         editor.name_sources(folder, sources)
@@ -853,7 +873,7 @@ def _import(
         warnings.append(
             _warning(
                 ImportWarningCode.UNSUPPORTED_FEATURE,
-                "extra.animation false was ignored: Unreal imports the animation the file has",
+                "Unreal imported an animation although extra.animation is false, and it could not be removed",
             )
         )
     nodes, actors, level = _place(editor, meshes, label, folder, place, target, transform, warnings)
@@ -871,6 +891,7 @@ def _import(
             "animations": animations,
             "actors": actors,
             "level": level,
+            **animation_fields,
         },
     )
     where = f" and placed it in {level}" if actors else ""
@@ -883,6 +904,55 @@ def _import(
 
 def _meshes(assets: Sequence[Tuple[str, str]]) -> List[str]:
     return [path for path, kind in assets if kind in _MESH_CLASSES]
+
+
+def _leaf(path: str) -> str:
+    return path.rsplit(".", 1)[-1]
+
+
+def file_animations(assets: Sequence[str], prefixes: Sequence[str], requested: Sequence[str]) -> Dict[str, str]:
+    """The file's name for each AnimSequence asset name, where it can be told.
+
+    Unreal puts the model's name before an animation's: ``GolemWalk`` in 5.7,
+    ``Golem_Anim_Walk`` from the older FBX importer, plain ``Walk`` in 5.4. One
+    animation on its own is ``Golem_Anim`` in all of them.
+    """
+    if len(assets) == 1 and assets[0] in [f"{prefix}_Anim" for prefix in prefixes]:
+        return {assets[0]: requested[0]} if len(requested) == 1 else {}
+    known = {_NOT_ASSET.sub("_", name): name for name in requested}
+    best: Dict[str, str] = {}
+    for start in [f"{prefix}{joint}" for prefix in prefixes for joint in ("_Anim_", "", "_")] + [""]:
+        names = {asset: asset[len(start) :] for asset in assets if asset.startswith(start) and asset != start}
+        if requested:
+            names = {asset: known[name] for asset, name in names.items() if name in known}
+        if len(names) > len(best):
+            best = names
+    return best
+
+
+def _tidy_animations(
+    editor: UnrealEditor, assets: Sequence[Tuple[str, str]], prefixes: Sequence[str], extra: Dict[str, Any]
+) -> List[str]:
+    """Give the imported animations the file's names, or remove those not wanted; return the names."""
+    animations = [path for path, kind in assets if kind == "AnimSequence"]
+    unwanted = extra.get("animation") is False
+    requested = extra.get("animation_names")
+    names = file_animations(
+        [_leaf(path) for path in animations],
+        [_NOT_ASSET.sub("_", prefix) for prefix in prefixes],
+        requested if isinstance(requested, list) else [],
+    )
+    taken = {_leaf(path).lower() for path, _kind in assets}
+    renamed = {path: _NOT_ASSET.sub("_", names[_leaf(path)]) for path in animations if _leaf(path) in names}
+    renamed = {path: name for path, name in renamed.items() if name.lower() not in taken}
+    try:
+        if unwanted:
+            editor.delete_assets(animations)
+        elif renamed:
+            editor.rename_assets(renamed)
+    except Exception as exc:  # noqa: BLE001 - the animations are imported, under Unreal's names
+        _log.warning("Could not tidy up the imported animations: %s", type(exc).__name__)
+    return [] if unwanted else [names.get(_leaf(path), _leaf(path)) for path in animations]
 
 
 def _material(
