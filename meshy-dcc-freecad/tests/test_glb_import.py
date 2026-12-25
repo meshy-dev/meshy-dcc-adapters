@@ -5,13 +5,11 @@ import json
 import math
 import os
 import struct
-import sys
-import types
 from pathlib import Path
 
 import pytest
 
-from meshy_dcc_freecad import freecad_driver, glb
+from meshy_dcc_freecad import glb
 from meshy_dcc_freecad.bridge import BridgeError, FreecadBridge
 
 
@@ -83,9 +81,24 @@ def _accessor(index, **values):
     return lambda document: document["accessors"][index].update(values)
 
 
+def _required(*names):
+    return lambda document: document.update(extensionsRequired=list(names))
+
+
 def _sparse_skin(document):
     document["accessors"].append({"componentType": 5126, "sparse": {"count": 1}})
     document["skins"] = [{"joints": [0], "inverseBindMatrices": 2}]
+    document["nodes"][0]["skin"] = 0
+
+
+def _sparse_weights(document):
+    document["accessors"].append({"componentType": 5126, "count": 4, "sparse": {"count": 1}})
+    document["meshes"][0]["primitives"][0]["attributes"].update(JOINTS_0=2, WEIGHTS_0=2)
+
+
+def _sparse_weights_in_use(document):
+    _sparse_weights(document)
+    document["skins"] = [{"joints": [0]}]
     document["nodes"][0]["skin"] = 0
 
 
@@ -118,20 +131,20 @@ def _lines_in_a_child_node(document):
             ),
             "EXT_mesh_gpu_instancing",
         ),
-        (
-            lambda document: document.update(extensionsRequired=["EXT_meshopt_compression"]),
-            "EXT_meshopt_compression",
-        ),
+        (_required("EXT_meshopt_compression"), "EXT_meshopt_compression"),
         (_accessor(0, componentType=5122), "quantized"),
         (_accessor(0, sparse={"count": 1}), "sparse"),
         (_accessor(1, sparse={"count": 1}), "sparse"),
+        (_sparse_weights_in_use, "sparse geometry"),
         (_sparse_skin, "sparse"),
         (_node(scale=[1, 0, 1]), "scaled to zero"),
         (lambda document: document["buffers"][0].update(uri="other.bin"), "another file"),
-        (lambda document: document.pop("accessors"), "Cannot read"),
+        (_required("KHR_draco_mesh_compression"), "KHR_draco_mesh_compression"),
+        (_required("VENDOR_new_shapes"), "VENDOR_new_shapes"),
+        (lambda document: document.pop("accessors"), "damaged"),
     ],
 )
-def test_a_glb_freecad_would_import_only_in_part_is_refused(tmp_path, monkeypatch, edit, reason):
+def test_a_glb_that_cannot_be_read_as_meant_is_refused(tmp_path, monkeypatch, edit, reason):
     bridge = FreecadBridge(allowed_roots=[tmp_path])
     monkeypatch.setattr(bridge, "_mutate_document", lambda *args: pytest.fail("FreeCAD was called"))
     model = write_glb(tmp_path / "model.glb", edit)
@@ -143,13 +156,21 @@ def test_a_glb_freecad_would_import_only_in_part_is_refused(tmp_path, monkeypatc
 @pytest.mark.parametrize("content", [b"not a model", b"glTF", b"glTF" + bytes(12) + b"JSON{"])
 def test_a_file_that_is_not_a_glb_is_refused(tmp_path, content):
     (tmp_path / "model.glb").write_bytes(content)
-    with pytest.raises(BridgeError, match="Cannot read"):
+    with pytest.raises(BridgeError, match="damaged"):
         FreecadBridge(allowed_roots=[tmp_path]).import_geometry(
             str(tmp_path / "scene.FCStd"), str(tmp_path / "model.glb"), "Model"
         )
 
 
-@pytest.mark.parametrize("edit", [_primitive(mode=4), _lines_in_a_second_mesh])
+@pytest.mark.parametrize(
+    "edit",
+    [
+        _primitive(mode=4),
+        _lines_in_a_second_mesh,
+        _sparse_weights,  # nothing follows a skeleton, so they place nothing
+        _required("KHR_mesh_quantization", "EXT_texture_webp", "KHR_materials_unlit"),
+    ],
+)
 def test_a_glb_whose_scene_holds_only_triangles_is_accepted(tmp_path, monkeypatch, edit):
     bridge = FreecadBridge(allowed_roots=[tmp_path])
     monkeypatch.setattr(bridge, "_mutate_document", lambda *args: {"object": "Model"})
@@ -157,82 +178,19 @@ def test_a_glb_whose_scene_holds_only_triangles_is_accepted(tmp_path, monkeypatc
     assert bridge.import_geometry(str(tmp_path / "scene.FCStd"), str(model), "Model")
 
 
-class _Mesh(list):
-    def __init__(self, triangles):
-        super().__init__([tuple(p) for p in t] for t in triangles)
-        self.Facets = [types.SimpleNamespace(Area=glb.area([t])) for t in self]
-
-
-class _FakeFreeCAD:
-    """FreeCAD's glTF import as far as node placement goes.
-
-    Like the real one, it fits every node into a rigid placement with one scale factor, and
-    refuses to move a shape by it unless that factor is exactly 1. ``lost`` triangles are left out.
-    """
-
-    def __init__(self, monkeypatch, lost=0):
-        self.imports, self.lost = 0, lost
-        for name, attributes in {
-            "Import": {"insert": self.insert},
-            "Mesh": {"Mesh": _Mesh},
-            "Part": {"getShape": lambda obj: obj, "makeCompound": self.compound},
-        }.items():
-            monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(**attributes))
-
-    def newDocument(self, *args, **kwargs):
-        self.scratch = types.SimpleNamespace(Name="Scratch", Objects=[])
-        return self.scratch
-
-    def closeDocument(self, name):
-        pass
-
-    def insert(self, path, document):
-        self.imports += 1
-        content = Path(path).read_bytes()
-        gltf = json.loads(content[20 : 20 + struct.unpack_from("<I", content, 12)[0]])
-        for node in gltf["nodes"]:
-            x, y, z = node.get("scale", (1, 1, 1))
-            if max(abs(x - 1), abs(y - 1), abs(z - 1)) <= 1e-7:
-                x = y = z = 1  # treated as unscaled
-            if "matrix" in node:
-                m = node["matrix"]
-                x, y, z = (math.hypot(*m[i : i + 3]) for i in (0, 4, 8))
-            factor = math.copysign(abs(x * y * z) ** (1 / 3), x * y * z)
-            if abs(factor - 1) > 1e-14:
-                raise RuntimeError("Moving with scaling transformation is forbidden")
-        triangles = glb.read_surface(path)[0]
-        faces = [types.SimpleNamespace(corners=t) for t in triangles[: len(triangles) - self.lost]]
-        self.scratch.Objects = [
-            types.SimpleNamespace(
-                TypeId="Part::Feature", getParentGeoFeatureGroup=lambda: None, Faces=faces
-            )
-        ]
-
-    def compound(self, faces):
-        points = [p for face in faces for p in face.corners]
-        indices = [(i, i + 1, i + 2) for i in range(0, len(points), 3)]
-        return types.SimpleNamespace(tessellate=lambda deflection: (points, indices))
-
-
-def _read(monkeypatch, path, **options):
-    app = _FakeFreeCAD(monkeypatch, **options)
-    mesh, area = freecad_driver._read_glb_mesh(app, str(path))
-    return app, mesh, area
-
-
-def _box(mesh):
-    corners = list(zip(*(p for t in mesh for p in t)))
+def _box(triangles):
+    corners = list(zip(*(p for t in triangles for p in t)))
     return [round(min(c), 3) + 0 for c in corners], [round(max(c), 3) + 0 for c in corners]
 
 
-def _volume(mesh):
+def _volume(triangles):
     """Positive when the triangles face outwards."""
     return (
         sum(
             a[0] * (b[1] * c[2] - b[2] * c[1])
             - a[1] * (b[0] * c[2] - b[2] * c[0])
             + a[2] * (b[0] * c[1] - b[1] * c[0])
-            for a, b, c in mesh
+            for a, b, c in triangles
         )
         / 6
     )
@@ -280,9 +238,11 @@ def _nested(document):
 @pytest.mark.parametrize(
     ("edit", "low", "high", "volume"),
     [
+        (lambda document: None, [0, -1000, 0], [1000, 0, 1000], 1),
+        (_node(translation=[1, 2, 3]), [1000, -4000, 2000], [2000, -3000, 3000], 1),
         (_node(scale=[2, 2, 2]), [0, -2000, 0], [2000, 0, 2000], 8),
         (_node(scale=[2, 0.5, 3]), [0, -3000, 0], [2000, 0, 500], 3),
-        # Its volume stays 1, so FreeCAD drops the stretching without an error.
+        # Its volume stays 1: FreeCAD's importer drops this stretching without an error.
         (_node(scale=[2, 0.5, 1]), [0, -1000, 0], [2000, 0, 500], 1),
         (_node(scale=[-1, 1, 1]), [-1000, -1000, 0], [0, 0, 1000], 1),
         (_node(scale=[-2, -2, -2]), [-2000, 0, -2000], [0, 2000, 0], 8),
@@ -302,33 +262,16 @@ def _nested(document):
         (_nested, [1000, -2000, -6000], [3000, 0, 0], 24),
     ],
 )
-def test_a_scaled_node_lands_where_the_file_puts_it(tmp_path, monkeypatch, edit, low, high, volume):
-    app, mesh, area = _read(monkeypatch, write_glb(tmp_path / "model.glb", edit))
+def test_a_part_lands_where_the_file_puts_it(tmp_path, edit, low, high, volume):
+    triangles = glb.read_triangles(write_glb(tmp_path / "model.glb", edit))
 
-    assert len(mesh) == 4
-    assert _box(mesh) == (low, high)
-    assert _volume(mesh) == pytest.approx(volume * 1e9 / 6, rel=1e-5)
-    assert area == pytest.approx(glb.area(mesh))
-    assert app.imports == 0
-
-
-@pytest.mark.parametrize(
-    "edit",
-    [
-        lambda document: None,
-        _node(translation=[1, 2, 3], rotation=[0, math.sqrt(0.5), 0, math.sqrt(0.5)]),
-        _node(scale=[1, 1.00000001, 1]),
-        _node(matrix=[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1]),
-    ],
-)
-def test_a_glb_without_scaling_still_goes_through_freecads_import(tmp_path, monkeypatch, edit):
-    app, mesh, area = _read(monkeypatch, write_glb(tmp_path / "model.glb", edit))
-    assert app.imports == 1
-    assert len(mesh) == 4
+    assert len(triangles) == 4
+    assert _box(triangles) == (low, high)
+    assert _volume(triangles) == pytest.approx(volume * 1e9 / 6, rel=1e-5)
 
 
 @pytest.mark.parametrize("scale", [0.01, 1])
-def test_a_rigged_model_follows_its_skeleton_and_not_its_own_node(tmp_path, monkeypatch, scale):
+def test_a_rigged_model_follows_its_skeleton_and_not_its_own_node(tmp_path, scale):
     """A skeleton scaled to 0.01, which the joints undo, is the usual rigged download."""
     unit = 1 / scale
 
@@ -354,15 +297,14 @@ def test_a_rigged_model_follows_its_skeleton_and_not_its_own_node(tmp_path, monk
     data += struct.pack("<16f", 1, 0, 0, 0, 1, 0, 0, 0, 0.5, 0.5, 0, 0, 1, 0, 0, 0)
     path = _append(write_glb(tmp_path / "model.glb", edit), data)
 
-    app, mesh, area = _read(monkeypatch, path)
+    triangles = glb.read_triangles(path)
 
-    assert app.imports == 0
     # The top corner is held half by each joint: 1 m, plus half of the 1 m lift.
-    assert _box(mesh) == ([0, -1000, 0], [1000, 0, 1500])
-    assert _volume(mesh) == pytest.approx(1.5e9 / 6, rel=1e-5)
+    assert _box(triangles) == ([0, -1000, 0], [1000, 0, 1500])
+    assert _volume(triangles) == pytest.approx(1.5e9 / 6, rel=1e-5)
 
 
-def test_a_morph_target_in_use_shapes_the_model(tmp_path, monkeypatch):
+def test_a_morph_target_in_use_shapes_the_model(tmp_path):
     def edit(document):
         first = _attach(document, (5126, "VEC3", 4, 48))
         document["meshes"][0]["primitives"][0]["targets"] = [{"POSITION": first}]
@@ -370,11 +312,11 @@ def test_a_morph_target_in_use_shapes_the_model(tmp_path, monkeypatch):
 
     offsets = struct.pack("<12f", 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0)
     path = _append(write_glb(tmp_path / "model.glb", edit), offsets)
-    app, mesh, area = _read(monkeypatch, path)
-    assert _box(mesh) == ([0, -1000, 0], [3000, 0, 1000])
+    triangles = glb.read_triangles(path)
+    assert _box(triangles) == ([0, -1000, 0], [3000, 0, 1000])
 
 
-def test_a_buffer_inside_the_document_is_read(tmp_path, monkeypatch):
+def test_a_buffer_inside_the_document_is_read(tmp_path):
     path = write_glb(tmp_path / "plain.glb")
     content = path.read_bytes()
     data = content[28 + struct.unpack_from("<I", content, 12)[0] :]
@@ -383,39 +325,111 @@ def test_a_buffer_inside_the_document_is_read(tmp_path, monkeypatch):
         tmp_path / "model.glb", lambda document: document["buffers"][0].update(uri=uri)
     )
     glb.check(path)
-    app, mesh, area = _read(monkeypatch, path)
-    assert _box(mesh) == ([0, -1000, 0], [1000, 0, 1000])
+    triangles = glb.read_triangles(path)
+    assert _box(triangles) == ([0, -1000, 0], [1000, 0, 1000])
 
 
-def test_triangles_freecad_leaves_out_come_from_the_file(tmp_path, monkeypatch):
-    app, mesh, area = _read(monkeypatch, write_glb(tmp_path / "model.glb"), lost=1)
-    assert app.imports == 1
-    assert len(mesh) == 4
-    assert area == pytest.approx(glb.area(mesh))
+@pytest.mark.parametrize(("component", "layout"), [(5121, "B"), (5123, "H"), (5125, "I")])
+def test_every_index_width_is_read(tmp_path, component, layout):
+    def edit(document):
+        document["accessors"][1].update(bufferView=2, componentType=component)
+        document["bufferViews"].append(
+            {"buffer": 0, "byteOffset": 72, "byteLength": struct.calcsize("12" + layout)}
+        )
+
+    data = struct.pack("<12" + layout, 0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3)
+    path = _append(write_glb(tmp_path / "model.glb", edit), data)
+    assert glb.read_triangles(path) == glb.read_triangles(write_glb(tmp_path / "plain.glb"))
 
 
-def test_a_face_joined_from_coplanar_triangles_is_triangulated_again(monkeypatch):
-    """FreeCAD hands two triangles of one plane over as a single four-cornered face."""
-    corners = [(0, 0, 0), (1000, 0, 0), (1000, 2000, 0), (0, 2000, 0)]
-    face = types.SimpleNamespace(Vertexes=corners)
-    shape = types.SimpleNamespace(
-        Faces=[face], tessellate=lambda deflection: (corners, [(0, 1, 2), (0, 2, 3)])
+def test_vertices_without_indices_and_interleaved_with_normals_are_read(tmp_path):
+    def edit(document):
+        document["bufferViews"][0].update(byteOffset=72, byteLength=12 * 24, byteStride=24)
+        document["accessors"][0].update(count=12, byteOffset=12)
+        del document["meshes"][0]["primitives"][0]["indices"]
+
+    corners = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    order = [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]
+    data = b"".join(struct.pack("<6f", 9, 9, 9, *corners[n]) for n in order)
+    path = _append(write_glb(tmp_path / "model.glb", edit), data)
+    assert glb.read_triangles(path) == glb.read_triangles(write_glb(tmp_path / "plain.glb"))
+
+
+def test_a_file_without_geometry_is_empty_and_not_damaged(tmp_path):
+    def edit(document):
+        for name in ("buffers", "bufferViews", "accessors", "meshes"):
+            del document[name]
+        document["nodes"] = [{}]
+
+    path = write_glb(tmp_path / "model.glb", edit)
+    glb.check(path)
+    assert glb.read_triangles(path) == []
+
+
+def test_only_the_scene_the_file_opens_with_is_read(tmp_path):
+    def edit(document):
+        document["nodes"].append({"mesh": 0, "translation": [5, 0, 0]})
+        document["scenes"].append({"nodes": [1]})
+        document["scene"] = 1
+
+    triangles = glb.read_triangles(write_glb(tmp_path / "model.glb", edit))
+    assert len(triangles) == 4
+    assert _box(triangles) == ([5000, -1000, 0], [6000, 0, 1000])
+
+
+def test_a_triangle_without_surface_is_left_out_and_a_thin_one_is_not(tmp_path):
+    """FreeCAD drops a triangle with two corners at one point and keeps one drawn as a line."""
+
+    def edit(document):
+        document["accessors"][0].update(bufferView=2, count=9)
+        document["bufferViews"].append({"buffer": 0, "byteOffset": 72, "byteLength": 108})
+        del document["meshes"][0]["primitives"][0]["indices"]
+
+    whole = (0, 0, 0, 1, 0, 0, 0, 1, 0)
+    double = (0, 0, 0, 0, 0, 0, 0, 1, 0)
+    line = (0, 0, 0, 1, 0, 0, 2, 0, 0)
+    path = _append(
+        write_glb(tmp_path / "model.glb", edit), struct.pack("<27f", *whole, *double, *line)
     )
-    node = types.SimpleNamespace(TypeId="Part::Feature", getParentGeoFeatureGroup=lambda: None)
-    scratch = types.SimpleNamespace(Name="Scratch", Objects=[node])
-    app = types.SimpleNamespace(
-        newDocument=lambda *args, **kwargs: scratch, closeDocument=lambda name: None
-    )
-    for name, attributes in {
-        "Import": {"insert": lambda path, document: None},
-        "Mesh": {"Mesh": lambda triangles: triangles},
-        "Part": {"getShape": lambda obj: shape, "makeCompound": lambda faces: shape},
-    }.items():
-        monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(**attributes))
+    assert [glb.area([t]) for t in glb.read_triangles(path)] == [5e5, 0]
 
-    mesh = freecad_driver._import_glb_mesh(app, "model.glb")
 
-    assert mesh == [[corners[0], corners[1], corners[2]], [corners[0], corners[2], corners[3]]]
+def _patched(offset, layout, value):
+    """Overwrite one value in the binary chunk."""
+
+    def damage(path):
+        content = bytearray(path.read_bytes())
+        start = 28 + struct.unpack_from("<I", content, 12)[0]
+        struct.pack_into(layout, content, start + offset, value)
+        path.write_bytes(content)
+
+    return damage
+
+
+def _shortened(path):
+    path.write_bytes(path.read_bytes()[:-10])
+
+
+@pytest.mark.parametrize(
+    ("edit", "damage", "reason"),
+    [
+        (None, _patched(48, "<H", 4), "vertex 5 of 4"),
+        (None, _patched(0, "<f", math.nan), "not a finite number"),
+        (None, _patched(0, "<f", math.inf), "not a finite number"),
+        (None, _patched(0, "<f", 1e36), "not a finite number"),  # too large in millimetres
+        (None, _shortened, "bytes are there"),
+        (_accessor(0, count=5), None, "buffer"),  # runs into the next array
+        (_accessor(1, count=11), None, "whole triangles"),
+        (_accessor(1, count=9999), None, "buffer"),
+    ],
+)
+def test_damaged_data_is_an_error_that_says_so(tmp_path, edit, damage, reason):
+    path = write_glb(tmp_path / "model.glb", edit or (lambda document: None))
+    if damage:
+        damage(path)
+    glb.check(path)  # the document itself is fine
+    with pytest.raises(ValueError, match="is damaged .*" + reason):
+        glb.read_triangles(path)
 
 
 @pytest.mark.freecad
@@ -429,7 +443,7 @@ def test_real_glb_lands_as_a_mesh_in_millimetres(tmp_path):
 
     result = bridge.import_geometry(str(document), str(write_glb(tmp_path / "tetra.glb")), "Tetra")
 
-    assert "source.area" in result["verified"]
+    assert {"source.triangles", "source.area"} <= set(result["verified"])
     inspected = bridge.inspect_document(str(document))
     (tetra,) = [item for item in inspected["objects"] if item["name"] == "Tetra"]
     assert tetra["type_id"] == "Mesh::Feature"

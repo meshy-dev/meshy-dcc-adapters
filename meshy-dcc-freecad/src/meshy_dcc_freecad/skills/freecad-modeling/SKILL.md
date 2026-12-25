@@ -43,13 +43,12 @@ coordinates with no `Placement` to invert.
 Geometry import supports STEP, IGES, BREP, STL, OBJ and GLB; export supports
 STEP, IGES, BREP, STL, OBJ and 3MF. A GLB (the format Meshy models download in)
 lands as a `Mesh::Feature` converted from metres to millimetres and from
-glTF's Y-up to FreeCAD's Z-up, without materials or textures. FreeCAD joins
-triangles that lie in one plane, so flat parts can end up with fewer triangles
-than the file; the surface stays the same, and the reported `facets` is the
-count after the import. A GLB with scaled or mirrored parts, such as a rigged
-model, keeps every triangle of the file and lands in its rest pose. A GLB with points, lines, triangle strips or fans, or
-with compressed geometry (Draco, meshopt, quantized positions), is refused
-because FreeCAD would leave those parts out. The source file must sit inside the
+glTF's Y-up to FreeCAD's Z-up, with every triangle of the file and without
+materials or textures. Scaled, mirrored, rigged and morphed parts land at the
+size, place and pose the file opens in. Triangles with two corners at one point
+have no surface and are left out. A GLB with points, lines, triangle strips or
+fans, or with compressed geometry (Draco, meshopt, quantized positions), is
+refused with the reason. The source file must sit inside the
 allowed roots like any other input. Only the self-contained `.glb` form is accepted, not `.gltf`. Mesh export uses explicit bounded tessellation
 settings. No inline Python is accepted here — the typed tools accept arguments,
 never source text. The one escape hatch is `freecad-session`'s `run_script`,

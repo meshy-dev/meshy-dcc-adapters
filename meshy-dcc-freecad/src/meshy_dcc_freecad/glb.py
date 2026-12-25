@@ -8,8 +8,9 @@ import base64
 import json
 import math
 import struct
+from array import array
 
-# Primitive modes, by number. FreeCAD's glTF reader takes triangles only.
+# Primitive modes, by number. Only plain triangles are read.
 _MODES = (
     "points",
     "lines",
@@ -20,52 +21,65 @@ _MODES = (
     "a triangle fan",
 )
 _FORMATS = {5121: "B", 5123: "H", 5125: "I", 5126: "f"}
-_MALFORMED = (AttributeError, LookupError, TypeError, ValueError, struct.error)
+# Required extensions that leave the shape alone. Quantized positions, the part
+# of the first one that matters here, are refused on their own.
+_HARMLESS_EXTENSIONS = ("KHR_mesh_quantization", "KHR_lights_punctual", "KHR_xmp_json_ld")
+_MALFORMED = (
+    ArithmeticError,
+    AttributeError,
+    LookupError,
+    TypeError,
+    ValueError,
+    struct.error,
+)
 
 # Transforms are 3x4 matrices, row by row. This one turns glTF's metres and
 # Y-up into FreeCAD's millimetres and Z-up.
 _TO_FREECAD = (1000.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1000.0, 0.0, 0.0, 1000.0, 0.0, 0.0)
+# FreeCAD takes two points this close (mm) for one, and drops a triangle that
+# has both.
+_SAME_POINT = 1e-6
 
 
 def check(path):
-    """Raise ``ValueError`` for a GLB whose scene FreeCAD cannot read in full.
-
-    FreeCAD skips what it cannot read with no more than a console warning.
-    """
+    """Raise ``ValueError`` for a GLB that :func:`read_triangles` cannot read as it is meant."""
     with open(path, "rb") as stream:
         try:
             header = stream.read(20)
             unreadable = _unreadable(json.loads(stream.read(_json_size(header))))
         except _MALFORMED as exc:
-            raise ValueError("Cannot read the GLB file %s: %r" % (path, exc)) from exc
+            raise _damaged(path, exc) from exc
     if unreadable:
         raise ValueError(
-            "The GLB file holds %s, which FreeCAD cannot read; remove it, or export the model "
+            "The GLB file holds %s, which cannot be imported; remove it, or export the model "
             "again as plain, uncompressed triangles" % unreadable
         )
 
 
-def read_surface(path):
-    """Return the scene's triangles, their area, and whether FreeCAD can place every part.
+def read_triangles(path):
+    """Return the triangles of the scene the file opens with, in the pose it opens in.
 
-    Triangles are in millimetres, Z-up, in the pose the file opens in.
+    They are in millimetres and Z-up. A triangle with two corners at one point
+    has no surface and FreeCAD cannot hold it, so it is left out.
     """
     with open(path, "rb") as stream:
         content = stream.read()
     try:
         size = _json_size(content[:20])
         document = json.loads(content[20 : 20 + size])
+        length = struct.unpack_from("<I", content, 8)[0]
+        if length > len(content):
+            raise ValueError("only %d of its %d bytes are there" % (len(content), length))
         buffers = [
             base64.b64decode(buffer["uri"].partition(",")[2])
             if "uri" in buffer
-            else memoryview(content)[20 + size + 8 :]
-            for buffer in document["buffers"]
+            else content[20 + size + 8 :]
+            for buffer in document.get("buffers", ())
         ]
         nodes = list(_nodes(document))
-        placeable = all(flag for _index, node, _transform, flag in nodes if "mesh" in node)
-        transforms = {index: transform for index, _node, transform, _flag in nodes}
+        transforms = {index: transform for index, _node, transform in nodes}
         triangles = []
-        for _index, node, transform, _flag in nodes:
+        for _index, node, transform in nodes:
             if "mesh" not in node:
                 continue
             bones = _bones(document, buffers, node["skin"], transforms) if "skin" in node else None
@@ -77,10 +91,11 @@ def read_surface(path):
                 else:
                     mirrored = [_determinant(transform) < 0] * len(points)
                     points = _move(points, transform)
+                points = _single_precision(points)
                 triangles.extend(_triangles(document, buffers, primitive, points, mirrored))
     except _MALFORMED as exc:
-        raise ValueError("Cannot read the GLB file %s: %r" % (path, exc)) from exc
-    return triangles, area(triangles), placeable
+        raise _damaged(path, exc) from exc
+    return triangles
 
 
 def area(triangles):
@@ -92,20 +107,28 @@ def area(triangles):
     return math.fsum(total) / 2
 
 
+def _damaged(path, reason):
+    detail = reason if isinstance(reason, ValueError) else repr(reason)
+    return ValueError("The GLB file %s is damaged or not a GLB 2.0 file: %s" % (path, detail))
+
+
 def _json_size(header):
     if header[:4] != b"glTF" or header[16:] != b"JSON":
-        raise ValueError("not a GLB 2.0 file")
+        raise ValueError("no GLB header")
     return struct.unpack_from("<I", header, 12)[0]
 
 
 def _unreadable(document):
-    """What FreeCAD cannot read in the scene it imports, or ``None``."""
+    """What the default scene holds that cannot be read as it is meant, or ``None``."""
     for name in document.get("extensionsRequired", []):
-        if name in ("EXT_meshopt_compression", "KHR_meshopt_compression"):
+        # What a surface looks like does not matter; anything else may change the shape.
+        if "material" not in name and "texture" not in name and name not in _HARMLESS_EXTENSIONS:
             return name
-    if any(not buffer.get("uri", "data:").startswith("data:") for buffer in document["buffers"]):
+    if any(
+        not buffer.get("uri", "data:").startswith("data:") for buffer in document.get("buffers", ())
+    ):
         return "geometry stored in another file"
-    for _index, node, transform, _placeable in _nodes(document):
+    for _index, node, transform in _nodes(document):
         if "mesh" not in node:
             continue
         if "EXT_mesh_gpu_instancing" in node.get("extensions", {}):
@@ -118,61 +141,40 @@ def _unreadable(document):
                 return _MODES[mode]
             if "KHR_draco_mesh_compression" in primitive.get("extensions", {}):
                 return "KHR_draco_mesh_compression"
-            positions = [document["accessors"][primitive["attributes"]["POSITION"]]]
-            for _weight, index in _morphs(primitive, _morph_weights(document, node)):
-                positions.append(document["accessors"][index])
-            if any(accessor["componentType"] != 5126 for accessor in positions):
+            attributes = primitive["attributes"]
+            positions = [attributes["POSITION"]]
+            positions += [index for _, index in _morphs(primitive, _morph_weights(document, node))]
+            if any(document["accessors"][index]["componentType"] != 5126 for index in positions):
                 return "quantized vertex positions"
-            others = [
-                index
-                for name, index in primitive["attributes"].items()
-                if name.startswith(("JOINTS_", "WEIGHTS_"))
-            ]
+            used = list(positions)
             if "indices" in primitive:
-                others.append(primitive["indices"])
-            skin = document["skins"][node["skin"]] if "skin" in node else {}
-            if "inverseBindMatrices" in skin:
-                others.append(skin["inverseBindMatrices"])
-            if any("sparse" in item for item in positions) or any(
-                "sparse" in document["accessors"][index] for index in others
-            ):
+                used.append(primitive["indices"])
+            if "skin" in node:
+                used += [
+                    attributes[name] for name in attributes if name[:6] in ("JOINTS", "WEIGHT")
+                ]
+                skin = document["skins"][node["skin"]]
+                if "inverseBindMatrices" in skin:
+                    used.append(skin["inverseBindMatrices"])
+            if any("sparse" in document["accessors"][index] for index in used):
                 return "sparse geometry"
     return None
 
 
 def _nodes(document):
-    """Yield every node's index, the node, its transform, and whether FreeCAD can place it.
-
-    Like FreeCAD, this takes the default scene, or the first one when none is named.
-    """
+    """Yield the index, the node and its transform for every node of the default scene."""
     roots = document["scenes"][document.get("scene", 0)].get("nodes", [])
-    waiting = [(index, _TO_FREECAD, True) for index in reversed(roots)]
+    waiting = [(index, _TO_FREECAD) for index in reversed(roots)]
     seen = set()
     while waiting:
-        index, parent, placeable = waiting.pop()
+        index, parent = waiting.pop()
         if index in seen:
             continue
         seen.add(index)
         node = document["nodes"][index]
         transform = _multiply(parent, _local_transform(node))
-        placeable = placeable and _is_unscaled(node)
-        posed = "skin" in node or any(_morph_weights(document, node))
-        yield index, node, transform, placeable and not posed
-        for child in reversed(node.get("children", [])):
-            waiting.append((child, transform, placeable))
-
-
-def _is_unscaled(node):
-    """Whether FreeCAD can place a node as it is.
-
-    It moves a shape only by a transform whose scale factor is exactly 1. Its
-    reader takes a scale this close for 1, but works the factor out for a
-    matrix, where the rounding of any rotation is enough to miss 1.
-    """
-    if "matrix" in node:
-        m = node["matrix"]
-        return list(m[0:3]) + list(m[4:7]) + list(m[8:11]) == [1, 0, 0, 0, 1, 0, 0, 0, 1]
-    return all(abs(factor - 1) <= 1e-7 for factor in node.get("scale", ()))
+        yield index, node, transform
+        waiting.extend((child, transform) for child in reversed(node.get("children", [])))
 
 
 def _local_transform(node):
@@ -182,7 +184,7 @@ def _local_transform(node):
     x, y, z, w = node.get("rotation", (0, 0, 0, 1))
     sx, sy, sz = node.get("scale", (1, 1, 1))
     tx, ty, tz = node.get("translation", (0, 0, 0))
-    s = 2 / (x * x + y * y + z * z + w * w)
+    s = 2 / ((x * x + y * y + z * z + w * w) or 1)
     return (
         (1 - s * (y * y + z * z)) * sx,
         s * (x * y - z * w) * sy,
@@ -217,8 +219,6 @@ def _determinant(m):
 
 def _morph_weights(document, node):
     """The weights of the mesh's morph targets in the pose the file opens in."""
-    if "mesh" not in node:
-        return ()
     return node.get("weights", document["meshes"][node["mesh"]].get("weights", ()))
 
 
@@ -292,18 +292,42 @@ def _pose(document, buffers, primitive, points, bones):
     return posed, mirrored
 
 
+def _single_precision(points):
+    """Round the points the way FreeCAD's mesh stores them."""
+    flat = array("f", [value for point in points for value in point])
+    if not all(map(math.isfinite, flat)):
+        raise ValueError("a vertex position is not a finite number")
+    values = iter(flat)
+    return list(zip(values, values, values))
+
+
 def _triangles(document, buffers, primitive, points, mirrored):
     if "indices" in primitive:
         index = primitive["indices"]
         order = [n for (n,) in _values(document, buffers, index, _format(document, index))]
+        if order and max(order) >= len(points):
+            raise ValueError("a triangle uses vertex %d of %d" % (max(order) + 1, len(points)))
     else:
         order = range(len(points))
+    if len(order) % 3:
+        raise ValueError("%d corners do not make whole triangles" % len(order))
     corners = iter(order)
-    return [
+    triangles = []
+    for a, b, c in zip(corners, corners, corners):
+        p, q, r = points[a], points[b], points[c]
+        if _same_point(p, q) or _same_point(q, r) or _same_point(r, p):
+            continue
         # A mirrored triangle would face inwards.
-        (points[a], points[c], points[b]) if mirrored[a] else (points[a], points[b], points[c])
-        for a, b, c in zip(corners, corners, corners)
-    ]
+        triangles.append((p, r, q) if mirrored[a] else (p, q, r))
+    return triangles
+
+
+def _same_point(p, q):
+    return (
+        abs(p[0] - q[0]) < _SAME_POINT
+        and abs(p[1] - q[1]) < _SAME_POINT
+        and abs(p[2] - q[2]) < _SAME_POINT
+    )
 
 
 def _format(document, index):
@@ -313,8 +337,9 @@ def _format(document, index):
 def _values(document, buffers, index, layout):
     accessor = document["accessors"][index]
     view = document["bufferViews"][accessor["bufferView"]]
-    start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+    start = view.get("byteOffset", 0)
+    data = memoryview(buffers[view["buffer"]])[start : start + view["byteLength"]]
     item = struct.Struct("<" + layout)
-    stride = view.get("byteStride", item.size)
-    buffer = buffers[view["buffer"]]
-    return [item.unpack_from(buffer, start + n * stride) for n in range(accessor["count"])]
+    stride = view.get("byteStride") or item.size
+    offset = accessor.get("byteOffset", 0)
+    return [item.unpack_from(data, offset + n * stride) for n in range(accessor["count"])]

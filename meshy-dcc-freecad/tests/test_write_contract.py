@@ -1095,13 +1095,25 @@ def test_import_geometry_accepts_a_mesh_inside_the_source_envelope(host, tmp_pat
     assert "source.mesh_counts" in result["verified"]
 
 
-def test_import_geometry_refuses_when_a_glb_lost_surface(host, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("facets", "areas", "check", "expected", "actual"),
+    [
+        (1, [2.0], "source.triangles", 2, 1),
+        (2, [2.0, 1.0], "source.area", 4.0, 3.0),
+    ],
+)
+def test_import_geometry_refuses_a_glb_that_lost_a_part(
+    host, tmp_path, monkeypatch, facets, areas, check, expected, actual
+):
+    """The expected side is the file: FreeCAD's mesh agrees with itself here."""
     doc, path = _document(host, tmp_path)
     source = tmp_path / "model.glb"
     source.write_bytes(b"glTF")
-    landed = _Mesh()
-    landed.Facets = [types.SimpleNamespace(Area=0.5)] * 11
-    monkeypatch.setattr(freecad_driver, "_read_glb_mesh", lambda app, path: (_Mesh(), 6.0))
+    triangles = [((0, 0, 0), (2, 0, 0), (0, 2, 0)), ((0, 0, 1), (2, 0, 1), (0, 2, 1))]
+    monkeypatch.setattr(freecad_driver._glb_module(), "read_triangles", lambda path: triangles)
+    landed = _Mesh(facets=facets)
+    landed.Facets = [types.SimpleNamespace(Area=area) for area in areas]
+    host.mesh.Mesh = lambda triangles: landed
     _new_objects_land_with(doc, Mesh=landed)
 
     with pytest.raises(write_contract.WriteVerificationError) as excinfo:
@@ -1110,7 +1122,7 @@ def test_import_geometry_refuses_when_a_glb_lost_surface(host, tmp_path, monkeyp
         )
 
     error = _mismatch(excinfo)
-    assert (error.check, error.expected, error.actual) == ("source.area", 6.0, 5.5)
+    assert (error.check, error.expected, error.actual) == (check, expected, actual)
 
 
 def test_import_geometry_refuses_when_the_mesh_lost_facets(host, tmp_path):
