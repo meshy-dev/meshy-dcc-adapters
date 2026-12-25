@@ -11,7 +11,7 @@ metadata:
   meshy-dcc:
     dcc: touchdesigner
     layer: domain
-    version: "0.1.2"
+    version: "0.1.3"
     search-hint: >-
       Meshy import model glb gltf fbx usdz usd touchdesigner gltfinCOMP pbrMAT
       material texture basecolor normal roughness metallic readback

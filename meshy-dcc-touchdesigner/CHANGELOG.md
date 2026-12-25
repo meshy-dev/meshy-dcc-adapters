@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3 (Unreleased)
+
+- An animated model is taken as GLB only. The FBX importer in TouchDesigner gives every animation in a file the same length. An FBX without animation is imported as before.
+- Importing a model with several animations reports which ones arrived, and warns when some are missing.
+- Requires Meshy DCC Core 0.4.3.
+
 ## 0.1.2 (2026-12-25)
 
 - `dcc_diagnostics__screenshot` now returns `unsupported_on_host` at once instead of freezing TouchDesigner for good. Use `touchdesigner_scripting__capture_top` to save a TOP to a PNG.

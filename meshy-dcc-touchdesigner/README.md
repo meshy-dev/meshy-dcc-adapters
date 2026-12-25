@@ -39,8 +39,9 @@ bring a downloaded Meshy model into the open project:
 | `meshy_touchdesigner__inspect_model` | Reads back the Geometry COMPs and their SOP/POP meshes, each MAT's texture maps (`basecolormap`, `normalmap`, `roughnessmap`, `metallicmap`, ...) with the TOP and resolution they resolve to, and whether the material wiring is complete |
 
 The adapter declares `touchdesigner_scripting__import_model` in
-`capabilities.scene_import` with the formats `glb` and `fbx`. USDZ is not
-declared: in TouchDesigner 2025 the USD COMP builds a USDZ's geometry but
+`capabilities.scene_import` with the format `glb`. The tool also takes an FBX
+without animation; it is not declared because the FBX COMP gives every
+animation in a file the same length. USDZ is not declared: in TouchDesigner 2025 the USD COMP builds a USDZ's geometry but
 leaves out the textures packed in it. The standard request refuses loose USD
 layers (`.usd`, `.usda`, `.usdc`), whose sublayers and textures would not come
 with the copy into the project.

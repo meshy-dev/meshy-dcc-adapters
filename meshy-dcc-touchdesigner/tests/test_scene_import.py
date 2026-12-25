@@ -59,14 +59,17 @@ def _request(path: Path, fmt: str = "glb", **overrides):
             "extra": {"display_name": "Stone Golem"},
         },
         "material_mode": "as_authored",
-        "extra": {"animation": True},
+        "extra": {} if fmt == "fbx" else {"animation": True},
     }
     request.update(overrides)
     return request
 
 
-def _glb_model(folder: Path, name: str = "Stone_Golem.glb") -> Path:
-    return _glb(folder / name, {"asset": {"version": "2.0"}, "buffers": [{"byteLength": 4}]})
+def _glb_model(folder: Path, name: str = "Stone_Golem.glb", animations=()) -> Path:
+    document = {"asset": {"version": "2.0"}, "buffers": [{"byteLength": 4}]}
+    if animations:
+        document["animations"] = [{"name": animation} for animation in animations]
+    return _glb(folder / name, document)
 
 
 def _schema():
@@ -311,7 +314,7 @@ def test_a_project_without_a_folder_copies_into_the_adapter_folder(fake_td, down
 
 
 def test_options_touchdesigner_cannot_apply_are_reported(fake_td, download):
-    model = _glb_model(download)
+    model = _glb_model(download, animations=["Walking"])
     request = _request(
         model,
         material_mode="skip",
@@ -333,6 +336,76 @@ def test_options_touchdesigner_cannot_apply_are_reported(fake_td, download):
         "extra.animation false",
     ]
     assert all(set(warning) == {"code", "message"} for warning in warnings)
+
+
+def _animation_fields(result):
+    return {key: value for key, value in result["context"]["extra"].items() if "animation" in key}
+
+
+def test_the_animations_that_arrived_are_reported(fake_td, download):
+    names = ["Walking", "Running"]
+    fake_td.animations = names
+    model = _glb_model(download, animations=names)
+
+    result = _tool(SCRIPTING)(**_request(model, extra={"animation": True, "animation_names": names}))
+
+    assert result["context"]["warnings"] == []
+    assert _animation_fields(result) == {
+        "imported_animations": names,
+        "imported_animation_count": 2,
+        "expected_animation_count": 2,
+    }
+
+
+def test_a_missing_animation_is_reported_without_its_name(fake_td, download):
+    names = ["Walking", "Secret Dance"]
+    fake_td.animations = ["Walking"]
+    model = _glb_model(download, animations=names)
+
+    result = _tool(SCRIPTING)(**_request(model, extra={"animation": True, "animation_names": names}))
+
+    assert result["success"] is True
+    assert result["context"]["warnings"] == [
+        {"code": "missing_animations", "message": "1 of 2 animations were imported"}
+    ]
+
+
+def test_a_rig_without_animations_reports_none(fake_td, download):
+    # An entry the menu shows for no animation is not one from the file.
+    fake_td.animations = ["default"]
+
+    result = _tool(SCRIPTING)(**_request(_glb_model(download), extra={"animation": False, "animation_names": []}))
+
+    assert result["context"]["warnings"] == []
+    assert _animation_fields(result)["imported_animations"] == []
+
+
+def test_a_component_without_an_animation_menu_gets_no_check(fake_td, download):
+    fake_td.animations = None
+    model = _glb_model(download, animations=["Walking"])
+
+    result = _tool(SCRIPTING)(**_request(model, extra={"animation": True, "animation_names": ["Walking"]}))
+
+    assert result["context"]["warnings"] == []
+    assert _animation_fields(result) == {}
+
+
+def test_an_animated_fbx_is_refused_unless_there_is_a_glb(fake_td, project, download):
+    fbx = download / "Stone_Golem.fbx"
+    fbx.write_bytes(b"fbx")
+    request = _request(fbx, "fbx", extra={"animation": True})
+
+    result = _tool(SCRIPTING)(**request)
+
+    assert (result["success"], result["error"]) == (False, "unsupported_format")
+    assert "GLB" in result["context"]["error_message"]
+    assert not (project / "imports").exists()
+
+    request["descriptor"]["variants"].append({"local_path": str(_glb_model(download)), "format": "glb"})
+    result = _tool(SCRIPTING)(**request)
+
+    assert result["success"] is True
+    assert fake_td.op("/project1/Stone_Golem").OPType == "gltfinCOMP"
 
 
 def test_a_format_touchdesigner_cannot_import_fails_with_an_error_message(fake_td, download):
@@ -425,13 +498,17 @@ def test_a_local_link_to_a_network_share_is_never_followed(fake_td, project, dow
 
     real_is_dir, real_is_file, real_realpath = model_import.Path.is_dir, model_import.Path.is_file, os.path.realpath
     monkeypatch.setattr(
-        model_import.Path, "is_dir", lambda self: opened() if "remote" in str(self) or ".fbm" in str(self) else real_is_dir(self)
+        model_import.Path,
+        "is_dir",
+        lambda self: opened() if "remote" in str(self) or ".fbm" in str(self) else real_is_dir(self),
     )
     monkeypatch.setattr(
         model_import.Path, "is_file", lambda self: opened() if "remote" in str(self) else real_is_file(self)
     )
     monkeypatch.setattr(
-        model_import.os.path, "realpath", lambda path: opened() if "remote" in str(path) or ".fbm" in str(path) else real_realpath(path)
+        model_import.os.path,
+        "realpath",
+        lambda path: opened() if "remote" in str(path) or ".fbm" in str(path) else real_realpath(path),
     )
 
     result = _tool(SCRIPTING)(**request)
@@ -1002,8 +1079,9 @@ def test_scene_import_declaration():
         "version": 1,
         "skill": "touchdesigner-scripting",
         "tool": "touchdesigner_scripting__import_model",
-        "formats": ["glb", "fbx"],
+        "formats": ["glb"],
         "accepts_animation": True,
+        "accepts_multiple_animations": True,
         "max_file_size_mb": 1024,
         "supports_project_open_options": False,
     }

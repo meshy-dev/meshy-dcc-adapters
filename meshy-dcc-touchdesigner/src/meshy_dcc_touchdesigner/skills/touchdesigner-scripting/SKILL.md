@@ -5,7 +5,7 @@ metadata:
   meshy-dcc:
     dcc: touchdesigner
     layer: authoring
-    version: "0.1.2"
+    version: "0.1.3"
     tags: [touchdesigner, scripting, project, operator, node-graph]
     search-hint: "TouchDesigner inspect create connect operator TOP parameter save project capture"
     tools: tools.yaml
@@ -70,7 +70,12 @@ the copy in the adapter's own `imports` folder instead. The component goes in
 number added when the name is taken. The request takes `.glb`, `.gltf`,
 `.fbx` and `.usdz` variants; a loose `.usd`/`.usda`/`.usdc` layer is refused
 there (also behind a link with another name), since its sublayers and
-textures would not come with the copy. The result has `success`,
+textures would not come with the copy. With `extra.animation: true` only a
+GLB or glTF is taken: the FBX COMP gives every animation in a file the same
+length. Pick one with the component's Animation parameter. The result's
+`extra` lists the names in `imported_animations`, and those of
+`extra.animation_names` (the names in the file) that did not arrive are
+reported as `missing_animations`. The result has `success`,
 `imported_nodes` (the component path) and `warnings`. An import that builds
 no points or primitives fails and leaves nothing behind. The cook rate,
 real-time mode and root timeline are kept.
