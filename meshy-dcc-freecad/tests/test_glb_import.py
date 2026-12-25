@@ -169,6 +169,7 @@ def test_a_file_that_is_not_a_glb_is_refused(tmp_path, content):
         _lines_in_a_second_mesh,
         _sparse_weights,  # nothing follows a skeleton, so they place nothing
         _required("KHR_mesh_quantization", "EXT_texture_webp", "KHR_materials_unlit"),
+        _required("KHR_animation_pointer", "KHR_lights_punctual", "KHR_xmp_json_ld"),
     ],
 )
 def test_a_glb_whose_scene_holds_only_triangles_is_accepted(tmp_path, monkeypatch, edit):
@@ -304,6 +305,34 @@ def test_a_rigged_model_follows_its_skeleton_and_not_its_own_node(tmp_path, scal
     assert _volume(triangles) == pytest.approx(1.5e9 / 6, rel=1e-5)
 
 
+def test_the_corner_a_rigged_face_starts_with_does_not_turn_it_over(tmp_path):
+    """One corner follows a mirrored joint and two do not, whichever comes first."""
+
+    def edit(document):
+        first = _attach(
+            document, (5121, "VEC4", 4, 16), (5121, "VEC4", 4, 16), (5121, "SCALAR", 3, 3)
+        )
+        document["nodes"] = [
+            {"children": [1, 2, 3]},
+            {"mesh": 0, "skin": 0},
+            {},
+            {"scale": [-1, 1, 1]},
+        ]
+        document["skins"] = [{"joints": [2, 3]}]
+        primitive = document["meshes"][0]["primitives"][0]
+        primitive["attributes"].update(JOINTS_0=first, WEIGHTS_0=first + 1)
+        primitive["indices"] = first + 2
+
+    faces = set()
+    for order in ((1, 2, 3), (2, 3, 1), (3, 1, 2)):
+        joints = bytes([0] * 4 + [1, 0, 0, 0] + [0] * 8)
+        data = joints + bytes([255, 0, 0, 0] * 4) + bytes(order)
+        (face,) = glb.read_triangles(_append(write_glb(tmp_path / "model.glb", edit), data))
+        start = face.index(min(face))
+        faces.add(face[start:] + face[:start])
+    assert len(faces) == 1
+
+
 def test_a_morph_target_in_use_shapes_the_model(tmp_path):
     def edit(document):
         first = _attach(document, (5126, "VEC3", 4, 48))
@@ -394,6 +423,27 @@ def test_a_triangle_without_surface_is_left_out_and_a_thin_one_is_not(tmp_path):
     assert [glb.area([t]) for t in glb.read_triangles(path)] == [5e5, 0]
 
 
+def _short_morph(document):
+    document["accessors"].append({**document["accessors"][0], "count": 3})
+    document["meshes"][0]["primitives"][0]["targets"] = [{"POSITION": 2}]
+    document["meshes"][0]["weights"] = [1]
+
+
+def _short_weights(document):
+    _sparse_weights_in_use(document)
+    document["accessors"][2] = {
+        "bufferView": 0,
+        "componentType": 5121,
+        "count": 3,
+        "type": "VEC4",
+    }
+
+
+def _part_used_twice(document):
+    document["nodes"].append({"translation": [5, 0, 0], "children": [0]})
+    document["scenes"][0]["nodes"] = [0, 1]
+
+
 def _patched(offset, layout, value):
     """Overwrite one value in the binary chunk."""
 
@@ -421,6 +471,9 @@ def _shortened(path):
         (_accessor(0, count=5), None, "buffer"),  # runs into the next array
         (_accessor(1, count=11), None, "whole triangles"),
         (_accessor(1, count=9999), None, "buffer"),
+        (_accessor(0, type="VEC2"), None, "VEC2 instead of VEC3"),
+        (_short_morph, None, "3 values for 4 vertices"),
+        (_short_weights, None, "3 values for 4 vertices"),
     ],
 )
 def test_damaged_data_is_an_error_that_says_so(tmp_path, edit, damage, reason):
@@ -430,6 +483,18 @@ def test_damaged_data_is_an_error_that_says_so(tmp_path, edit, damage, reason):
     glb.check(path)  # the document itself is fine
     with pytest.raises(ValueError, match="is damaged .*" + reason):
         glb.read_triangles(path)
+
+
+@pytest.mark.parametrize(
+    ("edit", "reason"),
+    [
+        (_node(rotation=[0, 0, 0, 0]), "a rotation without a direction"),
+        (_part_used_twice, "node 0 is in the scene twice"),
+    ],
+)
+def test_a_damaged_scene_is_refused_before_freecad_starts(tmp_path, edit, reason):
+    with pytest.raises(ValueError, match="is damaged .*" + reason):
+        glb.check(write_glb(tmp_path / "model.glb", edit))
 
 
 @pytest.mark.freecad

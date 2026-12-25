@@ -21,9 +21,11 @@ _MODES = (
     "a triangle fan",
 )
 _FORMATS = {5121: "B", 5123: "H", 5125: "I", 5126: "f"}
-# Required extensions that leave the shape alone. Quantized positions, the part
-# of the first one that matters here, are refused on their own.
-_HARMLESS_EXTENSIONS = ("KHR_mesh_quantization", "KHR_lights_punctual", "KHR_xmp_json_ld")
+_TYPES = {1: "SCALAR", 3: "VEC3", 4: "VEC4", 16: "MAT4"}
+# Words in the names of required extensions that leave the shape alone. Quantized
+# positions, the part of KHR_mesh_quantization that matters here, are refused on
+# their own.
+_HARMLESS_EXTENSIONS = ("material", "texture", "light", "animation", "xmp", "quantization")
 _MALFORMED = (
     ArithmeticError,
     AttributeError,
@@ -121,8 +123,7 @@ def _json_size(header):
 def _unreadable(document):
     """What the default scene holds that cannot be read as it is meant, or ``None``."""
     for name in document.get("extensionsRequired", []):
-        # What a surface looks like does not matter; anything else may change the shape.
-        if "material" not in name and "texture" not in name and name not in _HARMLESS_EXTENSIONS:
+        if not any(word in name for word in _HARMLESS_EXTENSIONS):
             return name
     if any(
         not buffer.get("uri", "data:").startswith("data:") for buffer in document.get("buffers", ())
@@ -169,7 +170,7 @@ def _nodes(document):
     while waiting:
         index, parent = waiting.pop()
         if index in seen:
-            continue
+            raise ValueError("node %d is in the scene twice" % index)
         seen.add(index)
         node = document["nodes"][index]
         transform = _multiply(parent, _local_transform(node))
@@ -184,7 +185,10 @@ def _local_transform(node):
     x, y, z, w = node.get("rotation", (0, 0, 0, 1))
     sx, sy, sz = node.get("scale", (1, 1, 1))
     tx, ty, tz = node.get("translation", (0, 0, 0))
-    s = 2 / ((x * x + y * y + z * z + w * w) or 1)
+    length = x * x + y * y + z * z + w * w
+    if not length:
+        raise ValueError("a rotation without a direction")
+    s = 2 / length
     return (
         (1 - s * (y * y + z * z)) * sx,
         s * (x * y - z * w) * sy,
@@ -234,11 +238,18 @@ def _morphs(primitive, weights):
 def _points(document, buffers, primitive, weights):
     points = _values(document, buffers, primitive["attributes"]["POSITION"], "3f")
     for weight, index in _morphs(primitive, weights):
+        offsets = _per_vertex(points, _values(document, buffers, index, "3f"))
         points = [
             (x + weight * dx, y + weight * dy, z + weight * dz)
-            for (x, y, z), (dx, dy, dz) in zip(points, _values(document, buffers, index, "3f"))
+            for (x, y, z), (dx, dy, dz) in zip(points, offsets)
         ]
     return points
+
+
+def _per_vertex(points, values):
+    if len(values) != len(points):
+        raise ValueError("%d values for %d vertices" % (len(values), len(points)))
+    return values
 
 
 def _move(points, transform):
@@ -272,8 +283,12 @@ def _pose(document, buffers, primitive, points, bones):
         joints, weights = attributes["JOINTS_%d" % group], attributes["WEIGHTS_%d" % group]
         for found, names, shares in zip(
             influences,
-            _values(document, buffers, joints, "4" + _format(document, joints)),
-            _values(document, buffers, weights, "4" + _format(document, weights)),
+            _per_vertex(
+                points, _values(document, buffers, joints, "4" + _format(document, joints))
+            ),
+            _per_vertex(
+                points, _values(document, buffers, weights, "4" + _format(document, weights))
+            ),
         ):
             found.extend((share, name) for share, name in zip(shares, names) if share)
     blends = {}
@@ -317,8 +332,10 @@ def _triangles(document, buffers, primitive, points, mirrored):
         p, q, r = points[a], points[b], points[c]
         if _same_point(p, q) or _same_point(q, r) or _same_point(r, p):
             continue
-        # A mirrored triangle would face inwards.
-        triangles.append((p, r, q) if mirrored[a] else (p, q, r))
+        # A mirrored triangle would face inwards. The corners of a rigged one can
+        # disagree, so most of them decide, whichever comes first.
+        flip = mirrored[a] + mirrored[b] + mirrored[c] > 1
+        triangles.append((p, r, q) if flip else (p, q, r))
     return triangles
 
 
@@ -340,6 +357,9 @@ def _values(document, buffers, index, layout):
     start = view.get("byteOffset", 0)
     data = memoryview(buffers[view["buffer"]])[start : start + view["byteLength"]]
     item = struct.Struct("<" + layout)
+    expected = _TYPES[int(layout[:-1] or 1)]
+    if accessor["type"] != expected:
+        raise ValueError("an array holds %s instead of %s" % (accessor["type"], expected))
     stride = view.get("byteStride") or item.size
     offset = accessor.get("byteOffset", 0)
     return [item.unpack_from(data, offset + n * stride) for n in range(accessor["count"])]
