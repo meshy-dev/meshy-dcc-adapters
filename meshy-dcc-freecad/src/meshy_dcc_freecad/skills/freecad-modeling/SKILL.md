@@ -46,7 +46,8 @@ lands as a `Mesh::Feature` converted from metres to millimetres and from
 glTF's Y-up to FreeCAD's Z-up, without materials or textures. FreeCAD joins
 triangles that lie in one plane, so flat parts can end up with fewer triangles
 than the file; the surface stays the same, and the reported `facets` is the
-count after the import. A GLB with points, lines, triangle strips or fans, or
+count after the import. A GLB with scaled or mirrored parts keeps every triangle
+of the file. A GLB with points, lines, triangle strips or fans, or
 with compressed geometry (Draco, meshopt, quantized positions), is refused
 because FreeCAD would leave those parts out. The source file must sit inside the
 allowed roots like any other input. Only the self-contained `.glb` form is accepted, not `.gltf`. Mesh export uses explicit bounded tessellation

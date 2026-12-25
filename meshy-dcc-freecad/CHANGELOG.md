@@ -7,6 +7,9 @@
   those as "not a triangle"; flat parts can now have fewer triangles than the file, with the same surface.
 - A GLB with points, lines, triangle strips or fans, or with compressed geometry such as Draco, is refused
   with the reason before FreeCAD starts. FreeCAD would leave those parts out.
+- A GLB with scaled or mirrored parts imports at the right size. FreeCAD refused most of them with "Moving with
+  scaling transformation is forbidden" and brought some unevenly scaled ones in unscaled.
+- A triangle that touches no other is no longer left out, and the surface area is checked against the file itself.
 
 ## 0.1.4 (2026-12-15)
 
