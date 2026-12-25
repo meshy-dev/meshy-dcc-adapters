@@ -426,6 +426,8 @@ def test_addon_register_captures_and_reraises_server_start_failure(monkeypatch):
 
     import meshy_dcc_core
 
+    from meshy_dcc_blender._core_compat import MIN_CORE_VERSION
+
     monkeypatch.setattr(meshy_dcc_core, "capture_bootstrap_errors", capture_bootstrap_errors)
     monkeypatch.setattr(
         mod,
@@ -438,6 +440,7 @@ def test_addon_register_captures_and_reraises_server_start_failure(monkeypatch):
 
     assert captured[0][0] == "blender"
     assert captured[0][1]["phase"] == "startup"
+    assert captured[0][1]["min_core_version"] == MIN_CORE_VERSION
     assert captured[0][2].args == ("extension startup exploded",)
 
 

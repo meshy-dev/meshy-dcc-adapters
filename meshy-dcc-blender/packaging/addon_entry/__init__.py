@@ -784,7 +784,7 @@ def register() -> None:
         with capture_bootstrap_errors(
             "blender",
             adapter_version=__addon_version__,
-            min_core_version="0.2.0",
+            min_core_version=_addon_module("_core_compat").MIN_CORE_VERSION,
             phase="startup",
         ):
             srv = _start_server_with_host()

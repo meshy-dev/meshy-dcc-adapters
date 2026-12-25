@@ -1,7 +1,7 @@
 """Runtime readiness wiring for :class:`BlenderMcpServer`.
 
 Delegates probe lifecycle to core :class:`meshy_dcc_core.readiness.AdapterReadinessBinder`
-(0.17.32+) while retaining the Blender-specific dispatcher-probe pattern via
+while retaining the Blender-specific dispatcher-probe pattern via
 :func:`_default_probe_scheduler`.
 
 The probe itself (``process`` / ``dispatcher`` / ``dcc`` bits) lives in

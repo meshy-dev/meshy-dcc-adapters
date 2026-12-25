@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import logging
 import pathlib
 import re
+import sys
+from types import ModuleType
 
 import pytest
 
@@ -73,3 +76,13 @@ def test_preloaded_core_at_floor_is_accepted():
     from meshy_dcc_blender._core_compat import require_compatible_core
 
     require_compatible_core("0.4.3", module_path="/extension/site-packages/meshy_dcc_core")
+
+
+def test_core_without_semantic_search_names_the_minimum(monkeypatch, caplog):
+    from meshy_dcc_blender._core_compat import MIN_CORE_VERSION
+    from meshy_dcc_blender._semantic_index import BlenderSemanticIndex
+
+    monkeypatch.setitem(sys.modules, "meshy_dcc_core", ModuleType("meshy_dcc_core"))
+    with caplog.at_level(logging.INFO):
+        assert BlenderSemanticIndex.build() is None
+    assert f"needs meshy-dcc-core>={MIN_CORE_VERSION}." in caplog.text

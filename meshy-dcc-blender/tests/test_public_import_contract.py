@@ -241,6 +241,7 @@ def _install_gate_spies(monkeypatch, package: str) -> list[str]:
     for submodule in ("__version__", "_isolated_path", "_host_support", "_core_compat"):
         stub = ModuleType(f"{package}.{submodule}")
         stub.__version__ = "0.2.10"
+        stub.MIN_CORE_VERSION = "0.4.3"
         for gate_name in ("repair_sys_path", "require_supported_host", "require_compatible_core"):
             setattr(stub, gate_name, recorder(gate_name))
         monkeypatch.setitem(sys.modules, f"{package}.{submodule}", stub)
