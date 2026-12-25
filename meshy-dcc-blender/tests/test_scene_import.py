@@ -231,6 +231,12 @@ def test_a_missing_animation_is_reported_without_its_name(tmp_path):
     assert "Secret Dance" not in str(context)
 
 
+def test_names_that_are_not_text_do_not_fail_the_import(tmp_path):
+    _bpy, context = _import_animations(tmp_path, ".fbx", _fbx_actions("Walking"), animation_names=[1, None])
+
+    assert context["extra"]["imported_animations"] == ["Walking"]
+
+
 def test_animations_are_read_back_when_the_caller_names_none(tmp_path):
     _bpy, context = _import_animations(tmp_path, ".fbx", _fbx_actions("Walking"))
 

@@ -558,9 +558,8 @@ def import_to_scene(
     if not animate:
         _remove_animations(bpy, imported_names, actions_before)
     requested = hints.get("animation_names")
-    animations = _imported_animations(
-        bpy, imported_names, actions_before, suffix, requested if isinstance(requested, list) else []
-    )
+    requested = [name for name in requested if isinstance(name, str)] if isinstance(requested, list) else []
+    animations = _imported_animations(bpy, imported_names, actions_before, suffix, requested)
     animation_fields, animation_warnings = check_imported_animations(animations, hints)
     warnings.extend(animation_warnings)
 
