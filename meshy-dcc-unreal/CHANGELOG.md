@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.6 (Unreleased)
+## 0.1.6 (2026-12-25)
 
 - An FBX that is empty, cut short or not an FBX is reported as `model_unreadable` instead of `nothing_imported`.
 - A failed model import now returns a stable error code, with the exception name when Unreal raised one.

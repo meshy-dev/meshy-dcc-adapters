@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.2 (Unreleased)
+## 0.1.2 (2026-12-25)
 
 - A failed model import now returns a stable error code, with the exception name when SketchUp raised one.
 - Bundle Meshy DCC Core 0.4.2: with the background service installed, a gateway started by this connector no longer stops when idle.

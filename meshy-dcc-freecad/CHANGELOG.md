@@ -1,16 +1,21 @@
 # Changelog
 
-## Next (the release after 0.1.5)
+## 0.1.6 (Unreleased)
 
 - Linux x86_64 package, tested with the FreeCAD 1.1.4 AppImage and Debian's FreeCAD 1.0.
 - A FreeCAD AppImage works as the FreeCAD to use, and stopping a call ends everything the AppImage started.
-- A GLB with flat parts imports. FreeCAD joins triangles that lie in one plane, and the import refused
-  those as "not a triangle".
 - A Snap FreeCAD is refused with the reason: it cannot read the connector's files.
 
-## 0.1.5 (Unreleased)
+## 0.1.5 (2026-12-25)
 
 - Bundle Meshy DCC Core 0.4.2: with the background service installed, a gateway started by this connector no longer stops when idle.
+- A GLB imports with every triangle of the file. The import refused a model with flat parts as "not a triangle"
+  and one with scaled parts, such as a rigged model, with "Moving with scaling transformation is forbidden",
+  and could leave out triangles that touch no other.
+- Scaled, mirrored, rigged and morphed parts land at the size, place and pose the file opens in.
+- A GLB with points, lines, triangle strips or fans, or with compressed geometry such as Draco, is refused with
+  the reason before FreeCAD starts, and so is a damaged file. Parts of such a model could go missing.
+- Large GLB models import faster.
 
 ## 0.1.4 (2026-12-15)
 

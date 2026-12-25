@@ -30,9 +30,12 @@ versions are installed.
 
 The package runs its `setup-global` command, checks the ZBrush version
 and Maxon signature, and writes `launch-plans/zbrush.json` in the Core registry.
-Use Send To to launch ZBrush and import a model. Launching ZBrush from
-Send To on the Meshy website needs Meshy DCC Core 0.4.2 or later; on an earlier
-Core, start it with `meshy-dcc start-instance --dcc-type zbrush --project <folder>`
+Use Send To to launch ZBrush and import a model. Installing 0.1.6 or later from
+the Meshy DCC catalog needs Meshy DCC Core 0.4.2 or later, as does launching
+ZBrush from Send To on the Meshy website. On Core 0.4.1 or earlier that install
+is refused with a prompt to upgrade Core first; it does not fall back to a
+per-project install. An earlier version you already installed keeps working
+there: start it with `meshy-dcc start-instance --dcc-type zbrush --project <folder>`
 (add `--yes` in a non-interactive terminal) and then send the model. Existing
 project plans still work with `start-instance --project`.
 
@@ -85,9 +88,10 @@ refused, and ZBrush has no GLB importer. An OBJ face with more than four
 vertices would open a blocking Note, so the import refuses it first. ZBrush
 cannot report unsaved changes, so `meshy-dcc stop-instance` is refused unless
 the user agreed to `--discard-unsaved`; save with `zbrush-file` first. An agreed
-stop closes ZBrush like a user would and never force-quits it: on Windows it
-answers the "save changes?" question with "No", and when another window is open
-or ZBrush does not answer it reports `close_blocked` and leaves ZBrush open.
+stop closes ZBrush like a user would, never force-quits it, and succeeds only
+once ZBrush has exited: on Windows it answers the "save changes?" question with
+"No", and when another window is open or ZBrush has not exited in time it reports
+`close_blocked` and leaves ZBrush open.
 
 ## Environment variables
 

@@ -34,8 +34,7 @@ import time
 import zlib
 
 CATALOG = Path(__file__).with_name("linux_catalog.json")
-# The test model: a 1 x 2 x 3 box, 12 triangles, one 2 x 2 texture. Each side is
-# two triangles in one plane, which FreeCAD joins when it reads a GLB.
+# The test model: a 1 x 2 x 3 box, 12 triangles, one 2 x 2 texture.
 SIZE = (1.0, 2.0, 3.0)
 LOGS = ".local/share/meshy-dcc/log/"
 # Connectors that come with an uninstaller, and what it takes before the project.

@@ -21,7 +21,7 @@ from typing import Any, Iterable, Iterator, Mapping, Optional, Sequence, Tuple
 
 from meshy_dcc_core.skills_helper import check_dcc_cancelled
 
-from . import parts_library, raster, sketch_rules
+from . import glb, parts_library, raster, sketch_rules
 from .capabilities import DEFAULT_MAX_SCRIPT_TIMEOUT_SECS, build_capabilities
 from .presentation import (
     DEFAULT_RENDER_HEIGHT,
@@ -2379,6 +2379,11 @@ class FreecadBridge:
         timeout_secs: float = 600,
     ) -> dict[str, Any]:
         source = self._input_path(input_path, _IMPORT_SUFFIXES)
+        if source.suffix.lower() == ".glb":
+            try:
+                glb.check(source)
+            except ValueError as exc:
+                raise BridgeError(str(exc)) from exc
         return self._mutate_document(
             "model.import_geometry",
             document_path,
