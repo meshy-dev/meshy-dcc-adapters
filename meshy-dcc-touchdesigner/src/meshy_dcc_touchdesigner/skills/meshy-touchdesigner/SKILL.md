@@ -47,8 +47,9 @@ tool instead. `inspect_model` stays.
      every mesh's Geometry COMP has a material and every set map resolves to
      a TOP with a real resolution. `unresolved` names each map that does not.
 4. To look at a texture, `touchdesigner_scripting__capture_top` exports a TOP
-   (for example the base color map's `top`) to a PNG. Save the project with
-   `touchdesigner_scripting__save_project`.
+   (for example the base color map's `top`) to a PNG. There is no window
+   screenshot: `dcc_diagnostics__screenshot` returns `unsupported_on_host`.
+   Save the project with `touchdesigner_scripting__save_project`.
 
 ## Rules
 
