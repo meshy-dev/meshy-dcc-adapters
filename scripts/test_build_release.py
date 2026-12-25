@@ -25,6 +25,13 @@ def package(entries: dict[str, tuple[int, bytes]]) -> zipfile.ZipFile:
     return archive
 
 
+def write_wheel(path, *metadata):
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("meshy_dcc_core/__init__.py", "")
+        for number, text in enumerate(metadata):
+            archive.writestr(f"meshy_dcc_core-{number}.dist-info/METADATA", text)
+
+
 class Platforms(unittest.TestCase):
     def test_only_tested_hosts_get_a_linux_build(self):
         hosts = [path.name.removeprefix("meshy-dcc-") for path in build_release.ROOT.glob("meshy-dcc-*")]
@@ -34,7 +41,7 @@ class Platforms(unittest.TestCase):
         self.assertEqual(build_release.host_platforms("3dsmax"), ("windows-x64",))
         self.assertEqual(build_release.host_platforms("maya"), ("macos-arm64", "windows-x64"))
 
-    def build(self, wheels: list[str], *args: str) -> tuple[list[str], str]:
+    def build(self, wheels: list[str], *args: str, versions: dict[str, str] | None = None) -> tuple[list[str], str]:
         """Run main() for OpenUSD with the packaging replaced; return the sums' names and the output."""
 
         def packaging(command, **_):
@@ -46,9 +53,8 @@ class Platforms(unittest.TestCase):
             core, out = Path(folder, "core"), Path(folder, "out")
             core.mkdir()
             for wheel in wheels:
-                with zipfile.ZipFile(core / wheel, "w") as archive:
-                    version = wheel.split("-")[1]
-                    archive.writestr(f"meshy_dcc_core-{version}.dist-info/METADATA", f"Version: {version}\n\nText\n")
+                version = wheel.split("-")[1]
+                write_wheel(core / wheel, f"Version: {(versions or {}).get(wheel, version)}\n\nText\n")
             argv = ["build_release.py", "openusd", "--core-wheel-dir", str(core), "--out", str(out), *args]
             printed = io.StringIO()
             with (
@@ -91,6 +97,29 @@ class Platforms(unittest.TestCase):
                 built, _ = self.build([wheel], "--platform", "macos-arm64")
                 self.assertEqual(built, ["meshy-dcc-openusd-macos-arm64.zip"])
 
+    def test_the_version_inside_the_wheel_counts_not_the_one_in_its_name(self):
+        named_new = "meshy_dcc_core-9.9.9-cp38-abi3-macosx_11_0_arm64.whl"
+        named_old = "meshy_dcc_core-0.0.1-cp38-abi3-macosx_11_0_arm64.whl"
+        with mock.patch("build_release.minimum_core", return_value="0.4.3"):
+            with self.assertRaisesRegex(SystemExit, r"9\.9\.9-.* is 0\.4\.2$"):
+                self.build([named_new], "--platform", "macos-arm64", versions={named_new: "0.4.2"})
+            built, _ = self.build([named_old], "--platform", "macos-arm64", versions={named_old: "0.4.3"})
+        self.assertEqual(built, ["meshy-dcc-openusd-macos-arm64.zip"])
+
+    def test_nothing_is_built_when_a_later_platform_has_an_unusable_wheel(self):
+        good = "meshy_dcc_core-0.4.3-cp38-abi3-macosx_11_0_arm64.whl"
+        bad = "meshy_dcc_core-0.4.2-cp38-abi3-win_amd64.whl"
+        for wheels, reason in (([good, bad], "is 0.4.2"), ([good], "found 0")):
+            packaging = mock.Mock()
+            with (
+                self.subTest(reason),
+                mock.patch("build_release.minimum_core", return_value="0.4.3"),
+                mock.patch("build_release.build_args", packaging),
+                self.assertRaisesRegex(SystemExit, reason),
+            ):
+                self.build(wheels)
+            packaging.assert_not_called()
+
 
 class CoreVersion(unittest.TestCase):
     def test_versions_are_put_in_order(self):
@@ -109,7 +138,7 @@ class CoreVersion(unittest.TestCase):
             "0.10",
             "1.0.0",
         ]
-        self.assertEqual(sorted(reversed(ordered), key=build_release.version_key), ordered)
+        self.assertEqual(sorted(ordered[6:] + ordered[:6], key=build_release.version_key), ordered)
         self.assertEqual(build_release.version_key("0.5"), build_release.version_key("0.5.0+local.1"))
 
     def test_a_version_that_cannot_be_read_is_refused(self):
@@ -126,9 +155,58 @@ class CoreVersion(unittest.TestCase):
             pyproject = Path(folder, "pyproject.toml")
             pyproject.write_text('[project]\ndependencies = ["websockets>=12", "meshy-dcc-core >= 0.4.3, <0.5"]\n')
             self.assertEqual(build_release.minimum_core(Path(folder)), "0.4.3")
-            pyproject.write_text('[project]\ndependencies = ["meshy-dcc-core<0.5"]\n')
-            with self.assertRaisesRegex(SystemExit, "meshy-dcc-core>="):
-                build_release.minimum_core(Path(folder))
+            for dependency in ("meshy-dcc-core<0.5", "meshy-dcc-core<0.5; python_version>='3.11'"):
+                pyproject.write_text(f'[project]\ndependencies = ["{dependency}"]\n')
+                with self.subTest(dependency), self.assertRaisesRegex(SystemExit, "meshy-dcc-core>="):
+                    build_release.minimum_core(Path(folder))
+
+    def test_only_the_core_requirement_itself_is_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for dependencies in (
+                """["meshy-dcc-core>=0.4.3; python_version>='3.11'"]""",
+                """["meshy-dcc-core>=0.4.3 ; python_version>=3.11"]""",
+                """["meshy-dcc-core-stubs>=9", "meshy-dcc-core>=0.4.3"]""",
+                """["meshy-dcc-core.extra>=9", "meshy-dcc-core[cli]>=0.4.3"]""",
+            ):
+                Path(folder, "pyproject.toml").write_text(f"[project]\ndependencies = {dependencies}\n")
+                with self.subTest(dependencies):
+                    self.assertEqual(build_release.minimum_core(Path(folder)), "0.4.3")
+
+    def test_a_wheel_without_a_readable_version_is_named(self):
+        with tempfile.TemporaryDirectory() as folder:
+            wheel = Path(folder, "meshy_dcc_core-1-cp38-abi3-win_amd64.whl")
+
+            def check(problem, reason):
+                message = f"^cannot read the version of {wheel.name}: .*{reason}"
+                with self.subTest(problem), self.assertRaisesRegex(SystemExit, message):
+                    build_release.wheel_version(wheel)
+
+            check("missing", "No such file")
+            wheel.write_bytes(b"not a zip")
+            check("not a zip", "not a zip file")
+            write_wheel(wheel, "Version: 1\n")
+            wheel.write_bytes(wheel.read_bytes().replace(b"Version: 1", b"Version: 2"))
+            check("damaged", "CRC")
+            write_wheel(wheel)
+            check("no METADATA", "found 0")
+            write_wheel(wheel, "Version: 1\n", "Version: 1\n")
+            check("two METADATA", "found 2")
+            for metadata in ("Name: x\n", "Name: x\nVersion:  \n", "Name: x\n\nVersion: 9.9.9\n"):
+                write_wheel(wheel, metadata)
+                check(metadata, "no Version")
+            write_wheel(wheel, b"Version: 1\nSummary: \xff\n")
+            check("not UTF-8", "utf-8")
+            wheel.unlink()
+            wheel.mkdir()
+            check("a folder", "")
+
+    def test_the_version_is_read_from_the_header(self):
+        with tempfile.TemporaryDirectory() as folder:
+            wheel = Path(folder, "core.whl")
+            for metadata in ("Version: 0.4.3\n\nVersion: 9.9.9\n", "Name: x\r\nversion:0.4.3\r\n\r\nText\r\n"):
+                write_wheel(wheel, metadata)
+                with self.subTest(metadata):
+                    self.assertEqual(build_release.wheel_version(wheel), "0.4.3")
 
 
 class LinuxPackage(unittest.TestCase):

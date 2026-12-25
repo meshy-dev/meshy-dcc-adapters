@@ -23,6 +23,7 @@ four adapters that predate that interface are mapped below.
 from __future__ import annotations
 
 import argparse
+from email.parser import HeaderParser
 import hashlib
 import os
 from pathlib import Path
@@ -35,6 +36,7 @@ import tempfile
 import tomllib
 import urllib.request
 import zipfile
+import zlib
 
 import check_linux_package
 
@@ -91,15 +93,25 @@ def version_key(version: str) -> tuple:
 def minimum_core(adapter: Path) -> str:
     project = tomllib.loads((adapter / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     for dependency in project["dependencies"]:
-        if match := re.match(r"meshy-dcc-core\b.*>=\s*([^\s,;]+)", dependency):
+        # What follows ";" is a condition, not a Core version.
+        if match := re.match(r"meshy-dcc-core(?![\w.-]).*>=\s*([^\s,]+)", dependency.partition(";")[0]):
             return match[1]
     sys.exit(f"{adapter.name}/pyproject.toml has no meshy-dcc-core>= dependency")
 
 
 def wheel_version(wheel: Path) -> str:
-    with zipfile.ZipFile(wheel) as archive:
-        [metadata] = [name for name in archive.namelist() if re.fullmatch(r"[^/]+\.dist-info/METADATA", name)]
-        return re.search(r"^Version: *(\S+)", archive.read(metadata).decode(), re.MULTILINE)[1]
+    try:
+        with zipfile.ZipFile(wheel) as archive:
+            found = [name for name in archive.namelist() if re.fullmatch(r"[^/]+\.dist-info/METADATA", name)]
+            if len(found) != 1:
+                raise ValueError(f"expected one METADATA file, found {len(found)}")
+            metadata = archive.read(found[0]).decode()
+        version = (HeaderParser().parsestr(metadata)["Version"] or "").strip()
+        if not version:
+            raise ValueError("no Version in its METADATA")
+    except (OSError, EOFError, RuntimeError, ValueError, zipfile.BadZipFile, zlib.error) as error:
+        sys.exit(f"cannot read the version of {wheel.name}: {error}")
+    return version
 
 
 def pinned_python(platform: str, tmp: Path) -> Path:
@@ -160,6 +172,9 @@ def main() -> None:
         if args.platform not in platforms:
             sys.exit(f"{args.host} has no {args.platform} build")
         platforms = (args.platform,)
+    minimum = minimum_core(adapter)
+    # Every wheel is checked before the first package is built.
+    core_wheels = {}
     for platform in platforms:
         wheels = sorted(args.core_wheel_dir.glob(WHEEL_GLOB[platform]))
         if not wheels and platform == "linux-x64" and not args.platform:
@@ -167,14 +182,16 @@ def main() -> None:
             continue
         if len(wheels) != 1:
             sys.exit(f"expected one {WHEEL_GLOB[platform]} in {args.core_wheel_dir}, found {len(wheels)}")
-        minimum, version = minimum_core(adapter), wheel_version(wheels[0])
+        version = wheel_version(wheels[0])
         if version_key(version) < version_key(minimum):
             sys.exit(f"{args.host} needs Meshy DCC Core {minimum} or newer, {wheels[0].name} is {version}")
+        core_wheels[platform] = wheels[0]
+    for platform, wheel in core_wheels.items():
         with tempfile.TemporaryDirectory() as tmp_name:
             tmp = Path(tmp_name)
             staged = tmp / "out"
             staged.mkdir()
-            command = build_args(args.host, platform, wheels[0].resolve(), staged, tmp)
+            command = build_args(args.host, platform, wheel.resolve(), staged, tmp)
             subprocess.run(
                 ["uv", "run", "--python", "3.11", "--no-project", "python", *command],
                 cwd=adapter,
