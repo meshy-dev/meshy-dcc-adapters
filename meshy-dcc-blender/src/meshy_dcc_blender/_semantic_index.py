@@ -25,6 +25,7 @@ import logging
 from typing import Any, List, Optional, Sequence
 
 from . import _env
+from ._core_compat import MIN_CORE_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -109,8 +110,9 @@ class BlenderSemanticIndex:
         except Exception as exc:  # noqa: BLE001 — older core without the vector API
             logger.info(
                 "[blender] semantic index requested but meshy-dcc-core lacks "
-                "VectorSkillIndex (%s); needs meshy-dcc-core>=0.17.38.",
+                "VectorSkillIndex (%s); needs meshy-dcc-core>=%s.",
                 exc,
+                MIN_CORE_VERSION,
             )
             return None
         kind = embedder_kind or resolve_embedder_kind()
