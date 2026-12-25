@@ -53,6 +53,21 @@ not checked: TouchDesigner resolves the texture and layer paths inside them
 as it finds them, wherever they point. GLB from Meshy is the recommended
 format.
 
+## Keep the TouchDesigner window open
+
+By default TouchDesigner stops playing while its main window is minimized, and
+the connector stops responding with it: calls wait until they time out. Keep
+the window open (it may sit behind other windows), or turn off **Stop Playing
+when Minimized** under General in TouchDesigner's
+[Preferences](https://docs.derivative.ca/Preferences).
+
+## Screenshots
+
+Full-window screenshots are not supported in TouchDesigner:
+`dcc_diagnostics__screenshot` returns `unsupported_on_host` without capturing
+anything. To see an image, save one TOP to a PNG with
+`touchdesigner_scripting__capture_top`.
+
 ## Operator graph tools (`touchdesigner-scripting`)
 
 | Tool | Contract | Risk |

@@ -29,9 +29,12 @@ Choose **Send To ZBrush** and confirm the launch. Meshy DCC runs
 `ZBrush -script <package>/…/meshy_dcc_zbrush/plugin/mcp_socket_bridge.py`.
 Opening ZBrush yourself does not load the bridge.
 
-Launching ZBrush from Send To on the Meshy website needs Meshy DCC Core 0.4.2 or
-later. On Core 0.4.1 or earlier the package still installs and works when you
-start it yourself (see Existing projects below); then send the model.
+Installing 0.1.6 or later from the Meshy DCC catalog needs Meshy DCC Core 0.4.2
+or later, as does launching ZBrush from Send To on the Meshy website. On Core
+0.4.1 or earlier that install is refused with a prompt to upgrade Core first; it
+does not fall back to a per-project install. An earlier version you already
+installed keeps working there: start it yourself (see Existing projects below),
+then send the model.
 
 The package installer checks the Maxon signature and requires ZBrush 2026.1
 or newer. It writes `launch-plans/zbrush.json` under the Core registry.
@@ -98,15 +101,16 @@ meshy-dcc stop-instance --operation-id <id> --discard-unsaved  # only after the 
 
 Save first with `zbrush_file__save_project` or `zbrush_file__save_tool`. An
 agreed stop closes the ZBrush that `start-instance` launched the way a user
-would, and discards what is not saved without writing any file. On Windows it
-answers ZBrush's "save changes?" question with "No" by control ID, so the UI
-language does not matter. On macOS it asks ZBrush to quit and waits ten
-seconds; a save sheet there has to be answered in ZBrush. ZBrush is never
-force-quit: when a window other than that question is open, or ZBrush does not
-answer, the stop fails with
-`close_blocked` and ZBrush stays open. Deal with what it shows in ZBrush, then
-stop again. A force-quit leaves ZBrush's abnormal-exit notice, which blocks the
-next launch.
+would, and discards what is not saved without writing any file. It succeeds only
+once ZBrush has exited. On Windows it waits up to 20 seconds and answers
+ZBrush's "save changes?" question with "No" whenever it appears in that time, by
+control ID, so the UI language does not matter. On macOS it asks ZBrush to quit
+and waits ten seconds; a save sheet there has to be answered in ZBrush. ZBrush
+is never force-quit: when a window other than that question is open, or ZBrush
+has not exited in time, the stop fails with `close_blocked` and ZBrush stays
+open. Deal with any other window in ZBrush, then stop again; on Windows the next
+stop answers a save question the last one left open. A force-quit leaves
+ZBrush's abnormal-exit notice, which blocks the next launch.
 
 ## Troubleshooting
 

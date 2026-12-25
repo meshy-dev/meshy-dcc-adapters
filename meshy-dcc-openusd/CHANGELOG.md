@@ -1,10 +1,10 @@
 # Changelog
 
-## Next (the release after 0.1.4)
+## 0.1.5 (Unreleased)
 
 - Linux x86_64 package, tested on Ubuntu 22.04 and started on Rocky Linux 8.
 
-## 0.1.4 (Unreleased)
+## 0.1.4 (2026-12-25)
 
 - Bundle Meshy DCC Core 0.4.2: with the background service installed, a gateway started by this connector no longer stops when idle.
 

@@ -14,6 +14,7 @@ from typing import Optional
 
 from meshy_dcc_zbrush import start_server, stop_server
 from meshy_dcc_zbrush.__version__ import __version__
+from meshy_dcc_zbrush._safe_stop import wait_for_stop_answer
 
 LIFECYCLE_OPERATIONS = {"install", "status", "verify", "uninstall", "upgrade"}
 
@@ -155,6 +156,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         threading.Thread(target=_watch_host, args=(args.watch_pid, stopped), daemon=True).start()
     try:
         stopped.wait()
+        wait_for_stop_answer()
     finally:
         stop_server()
     return 0

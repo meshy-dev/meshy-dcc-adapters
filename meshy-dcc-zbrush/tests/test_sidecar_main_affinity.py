@@ -445,6 +445,89 @@ def test_sidecar_exits_promptly_when_the_watched_host_exits(tmp_path: Path, host
         bridge.close()
 
 
+# Starts the real sidecar CLI with a close that ends only after the watched
+# process is gone, as Windows reports it while it is still tearing ZBrush down.
+_SLOW_STOP_SIDECAR = r"""
+import os
+import sys
+import time
+from pathlib import Path
+
+from meshy_dcc_core.host import safe_stop as core_safe_stop
+from meshy_dcc_zbrush import _safe_stop
+
+scratch = Path({scratch!r})
+os.environ[_safe_stop.START_OPERATION_ENV] = "op-1"
+serve, handle = core_safe_stop.serve_safe_stop, _safe_stop.handle_stop_request
+
+
+def record_url(handler):
+    url = serve(handler)
+    (scratch / "url.tmp").write_text(url)
+    (scratch / "url.tmp").replace(scratch / "url")
+    return url
+
+
+def slow_close(pid):
+    (scratch / "closing").touch()
+    time.sleep(3)
+    return True
+
+
+core_safe_stop.serve_safe_stop = record_url
+# Without a gateway the sidecar is not registered and has no instance ID.
+_safe_stop.handle_stop_request = lambda body, _instance_id, pid: handle(body, "abc", pid, slow_close)
+
+from meshy_dcc_zbrush.cli import main
+
+sys.exit(main(sys.argv[1:]))
+"""
+
+
+def _wait_for(path: Path) -> None:
+    deadline = time.monotonic() + 15
+    while not path.exists():
+        assert time.monotonic() < deadline, f"{path.name} did not appear"
+        time.sleep(0.05)
+
+
+def test_sidecar_answers_a_running_stop_before_it_follows_its_host(
+    tmp_path: Path, host_process: subprocess.Popen
+) -> None:
+    bridge = _FakeBridge({"ping": {"ok": True, "busy": False, "active_method": None}})
+    boot = _SLOW_STOP_SIDECAR.format(scratch=str(tmp_path))
+    process, _mcp_port, log_path = _start_sidecar(
+        tmp_path, socket_port=bridge.port, watch_pid=host_process.pid, boot=boot
+    )
+    answer: Dict[str, Any] = {}
+    try:
+        _wait_for(tmp_path / "url")
+        body = json.dumps({"instance_id": "abc", "discard_unsaved": True}).encode("utf-8")
+        request = urllib.request.Request(
+            (tmp_path / "url").read_text(), data=body, headers={"Content-Type": "application/json"}
+        )
+
+        def stop() -> None:
+            try:
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=30) as reply:
+                    answer["reply"] = (reply.status, json.loads(reply.read()))
+            except Exception as exc:  # noqa: BLE001 - reported by the assertion below
+                answer["reply"] = repr(exc)
+
+        stopping = threading.Thread(target=stop, daemon=True)
+        stopping.start()
+        _wait_for(tmp_path / "closing")
+        host_process.kill()
+        host_process.wait(timeout=10)
+        stopping.join(timeout=30)
+
+        assert answer.get("reply") == (202, {"stopping": True}), log_path.read_text(errors="replace")[-3000:]
+        assert process.wait(timeout=_EXIT_TIMEOUT_SEC) == 0
+    finally:
+        _stop(process)
+        bridge.close()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal delivery")
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM], ids=["SIGINT", "SIGTERM"])
 def test_sidecar_exits_promptly_on_a_stop_signal(tmp_path: Path, host_process: subprocess.Popen, signum: int) -> None:

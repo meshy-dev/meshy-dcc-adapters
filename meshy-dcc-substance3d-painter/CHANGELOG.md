@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.5 (Unreleased)
+## 0.1.5 (2026-12-25)
 
 - A damaged FBX, a model without a mesh and, on Painter 12.0.2 and newer, a model with a mesh that has no UV coordinates are refused with the reason before a project is created or closed.
 - When Painter logs that it could not load a mesh, the import fails within seconds and closes the project it created.

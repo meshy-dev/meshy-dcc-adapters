@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.5 (Unreleased)
+## 0.1.5 (2026-12-25)
 
 - A damaged FBX or OBJ is reported as a failed import with Unity's own error when Unity logs one (Unity 2022.2 and newer).
 - A failed model import now returns a stable error code, with the exception name when Unity raised one.

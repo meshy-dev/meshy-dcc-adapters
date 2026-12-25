@@ -2,6 +2,7 @@
 
 import signal
 import sys
+import threading
 from unittest.mock import Mock
 
 import pytest
@@ -15,16 +16,35 @@ _PROMPT = 0x20
 _YES_NO_CANCEL = {6, 7, 2}
 
 
-class FakeWin32:
-    """A scripted Win32 surface; it has no way to terminate a process."""
+_CLOSE = (_MAIN, _safe_stop._WM_CLOSE, 0)
+_NO = (_PROMPT, _safe_stop._WM_COMMAND, 7)
+_SAVE_PROMPT = (_PROMPT, _MAIN, "#32770")
 
-    def __init__(self, windows=None, exits_on=None, prompt=None):
+
+@pytest.fixture(autouse=True)
+def _fresh_sidecar(monkeypatch):
+    monkeypatch.setattr(_safe_stop, "_asked_to_close", set())
+    monkeypatch.setattr(_safe_stop, "_stop_served", threading.Event())
+
+
+class FakeWin32:
+    """A ZBrush on a fake clock; it has no way to terminate a process.
+
+    ``prompts`` are ``(seconds after the close request, window)``. A prompt stays
+    open until it was answered ``answers_needed`` times. ZBrush exits
+    ``exit_delay`` seconds after the close request, or after the last answer.
+    """
+
+    def __init__(self, windows=None, prompts=(), exit_delay=2.0, answers_needed=1):
         self.top = windows if windows is not None else [(_MAIN, 0, "ZBrush")]
-        self.prompt = prompt
-        self.exits_on = exits_on or (lambda api: False)
+        self.prompts = list(prompts)
+        self.exit_delay = exit_delay
+        self.answers_needed = answers_needed
+        self.buttons = {_PROMPT: _YES_NO_CANCEL}
         self.posted = []
-        self.buttons = {}
         self.now = 0.0
+        self.close_asked_at = None
+        self.answered_at = {}
         self.closed_handles = []
         self.responds = True
 
@@ -35,23 +55,29 @@ class FakeWin32:
     def exited(self, handle, timeout_ms):
         assert handle == 0x777
         self.now += timeout_ms / 1000
-        return self.exits_on(self)
+        if self.exit_delay is None or self.close_asked_at is None or len(self.answered_at) < len(self.prompts):
+            return False
+        return self.now >= max([self.close_asked_at, *self.answered_at.values()]) + self.exit_delay
 
     def close_handle(self, handle):
         self.closed_handles.append(handle)
 
     def windows(self, pid):
         assert pid == _HOST
-        shown = list(self.top)
-        if self.prompt and any(message == _safe_stop._WM_CLOSE for _hwnd, message, _w in self.posted):
-            shown.append(self.prompt)
-        return shown
+        if self.close_asked_at is None:
+            return list(self.top)
+        since = self.now - self.close_asked_at
+        return self.top + [w for delay, w in self.prompts if since >= delay and w[0] not in self.answered_at]
 
     def button_ids(self, hwnd):
         return self.buttons.get(hwnd, set())
 
     def post(self, hwnd, message, wparam=0):
         self.posted.append((hwnd, message, wparam))
+        if message == _safe_stop._WM_CLOSE:
+            self.close_asked_at = self.now
+        elif self.posted.count((hwnd, message, wparam)) >= self.answers_needed:
+            self.answered_at[hwnd] = self.now
 
     def responsive(self, hwnd, timeout_ms):
         assert hwnd == _MAIN
@@ -61,66 +87,146 @@ class FakeWin32:
         return self.now
 
 
-def _run(api, settle_s=0.8):
-    return _safe_stop._close_windows(_HOST, api=api, clock=api.clock, settle_s=settle_s)
+def _run(api):
+    closed = _safe_stop._close_windows(_HOST, api=api, clock=api.clock)
+    assert api.closed_handles.pop() == 0x777
+    return closed
 
 
-def _answered_no(api):
-    return (_PROMPT, _safe_stop._WM_COMMAND, 7) in api.posted
-
-
-def test_closes_a_window_that_needs_no_answer():
-    api = FakeWin32(exits_on=lambda a: (_MAIN, _safe_stop._WM_CLOSE, 0) in a.posted)
+def test_reports_the_stop_only_once_zbrush_is_gone():
+    api = FakeWin32(exit_delay=6.0)
 
     assert _run(api) is True
 
-    assert api.posted == [(_MAIN, _safe_stop._WM_CLOSE, 0)]
-    assert api.closed_handles == [0x777]
+    assert api.now >= 6.0
+    assert api.posted == [_CLOSE]
 
 
-def test_a_close_nobody_objects_to_counts_as_under_way_after_the_settle_time():
-    api = FakeWin32()
-
-    assert _run(api, settle_s=0.8) is True
-
-    # The sidecar that reports the stop is gone shortly after the close starts,
-    # so the report must not wait for the process to exit.
-    assert 0.8 <= api.now < 1.2
-    assert api.posted == [(_MAIN, _safe_stop._WM_CLOSE, 0)]
-    assert api.closed_handles == [0x777]
-
-
-def test_answers_the_save_prompt_with_no():
-    api = FakeWin32(prompt=(_PROMPT, _MAIN, "#32770"))
-    api.buttons[_PROMPT] = _YES_NO_CANCEL
-
-    assert _run(api) is True
-
-    assert api.posted == [(_MAIN, _safe_stop._WM_CLOSE, 0), (_PROMPT, _safe_stop._WM_COMMAND, 7)]
-    assert api.closed_handles == [0x777]
-
-
-def test_answers_the_prompt_once_and_reports_after_the_settle_time():
-    api = FakeWin32(prompt=(_PROMPT, _MAIN, "#32770"))
-    api.buttons[_PROMPT] = _YES_NO_CANCEL
-
-    assert _run(api, settle_s=0.8) is True
-
-    assert api.posted.count((_PROMPT, _safe_stop._WM_COMMAND, 7)) == 1
-    assert api.now < 1.5
-
-
-def test_a_second_window_after_the_answer_is_left_to_the_user():
-    api = FakeWin32(prompt=(_PROMPT, _MAIN, "#32770"))
-    api.buttons[_PROMPT] = _YES_NO_CANCEL
-    api.buttons[0x21] = {1}
-    windows = api.windows
-    api.windows = lambda pid: windows(pid) + ([(0x21, _MAIN, "#32770")] if _answered_no(api) else [])
+def test_a_zbrush_that_never_exits_is_blocked_within_the_callers_limit():
+    api = FakeWin32(exit_delay=None)
 
     assert _run(api) is False
 
-    assert api.posted.count((0x21, _safe_stop._WM_COMMAND, 7)) == 0
-    assert api.closed_handles == [0x777]
+    # The CLI gives the stop request 30 s; a later answer would be lost.
+    assert 20.0 <= api.now < 25.0
+    assert api.posted == [_CLOSE]
+
+
+@pytest.mark.parametrize("delay", [0.0, 3.0, 12.0], ids=["at-once", "after-seconds", "late"])
+def test_answers_the_save_prompt_with_no_whenever_it_appears(delay):
+    api = FakeWin32(prompts=[(delay, _SAVE_PROMPT)])
+
+    assert _run(api) is True
+
+    assert api.posted == [_CLOSE, _NO]
+    assert api.now >= delay + api.exit_delay
+
+
+def test_answers_a_second_save_prompt():
+    api = FakeWin32(prompts=[(0.0, _SAVE_PROMPT), (2.0, (0x21, _MAIN, "#32770"))])
+    api.buttons[0x21] = _YES_NO_CANCEL
+
+    assert _run(api) is True
+
+    assert api.posted == [_CLOSE, _NO, (0x21, _safe_stop._WM_COMMAND, 7)]
+
+
+def test_answers_again_when_the_prompt_stays_open():
+    api = FakeWin32(prompts=[(0.0, _SAVE_PROMPT)], answers_needed=3)
+
+    assert _run(api) is True
+
+    assert api.posted == [_CLOSE, _NO, _NO, _NO]
+
+
+def test_a_prompt_that_closes_while_it_is_answered_is_not_an_error():
+    api = FakeWin32(prompts=[(0.0, _SAVE_PROMPT)])
+    post = api.post
+
+    def post_to_a_closing_prompt(hwnd, message, wparam=0):
+        post(hwnd, message, wparam)
+        if hwnd == _PROMPT:
+            raise OSError("invalid window handle")
+
+    api.post = post_to_a_closing_prompt
+
+    assert _run(api) is True
+
+
+def test_a_prompt_that_loses_its_buttons_while_it_closes_is_not_an_unknown_window():
+    api = FakeWin32(prompts=[(0.0, _SAVE_PROMPT)], answers_needed=2)
+    api.button_ids = Mock(side_effect=[_YES_NO_CANCEL, set(), *[_YES_NO_CANCEL] * 20])
+
+    assert _run(api) is True
+
+
+def test_a_prompt_that_ignores_every_answer_is_blocked():
+    api = FakeWin32(prompts=[(0.0, _SAVE_PROMPT)], answers_needed=1000)
+
+    assert _run(api) is False
+
+
+def test_the_next_stop_answers_the_prompt_the_last_one_left_open():
+    api = FakeWin32(prompts=[(25.0, _SAVE_PROMPT)])
+    assert _run(api) is False
+    assert api.posted == [_CLOSE]
+    api.now = 60.0
+
+    assert _run(api) is True
+
+    # The close request is still pending behind the prompt, so it is not repeated.
+    assert api.posted == [_CLOSE, _NO]
+
+
+def test_the_next_stop_leaves_another_window_alone():
+    api = FakeWin32(prompts=[(25.0, _SAVE_PROMPT)])
+    assert _run(api) is False
+    api.now = 60.0
+    api.top.append((0x40, _MAIN, "#32770"))
+    api.buttons[0x40] = {1}
+
+    assert _run(api) is False
+
+    assert api.posted == [_CLOSE]
+
+
+def test_the_next_stop_asks_again_when_the_user_cancelled_the_prompt():
+    api = FakeWin32(exit_delay=None)
+    assert _run(api) is False
+    api.exit_delay = 2.0
+
+    assert _run(api) is True
+
+    assert api.posted == [_CLOSE, _CLOSE]
+
+
+def test_the_next_stop_waits_for_a_zbrush_that_already_lost_its_windows():
+    api = FakeWin32(exit_delay=22.0)
+    assert _run(api) is False
+    api.top.clear()
+
+    assert _run(api) is True
+
+    assert api.posted == [_CLOSE]
+
+
+def test_a_second_window_after_the_answer_is_left_to_the_user():
+    api = FakeWin32(prompts=[(0.0, _SAVE_PROMPT), (1.0, (0x21, _MAIN, "#32770"))])
+    api.buttons[0x21] = {1}
+
+    assert _run(api) is False
+
+    assert api.posted == [_CLOSE, _NO]
+    assert api.now < 5.0
+
+
+def test_nothing_is_answered_while_another_window_is_open():
+    api = FakeWin32(prompts=[(0.0, _SAVE_PROMPT), (0.0, (0x21, _MAIN, "#32770"))])
+    api.buttons[0x21] = {1}
+
+    assert _run(api) is False
+
+    assert api.posted == [_CLOSE]
 
 
 @pytest.mark.parametrize(
@@ -128,40 +234,40 @@ def test_a_second_window_after_the_answer_is_left_to_the_user():
     [
         pytest.param((_PROMPT, 0, "#32770"), _YES_NO_CANCEL, id="not-owned-by-the-main-window"),
         pytest.param((_PROMPT, 0x99, "#32770"), _YES_NO_CANCEL, id="owned-by-another-window"),
-        pytest.param((_PROMPT, _MAIN, "#32770"), {1}, id="only-an-ok-button"),
-        pytest.param((_PROMPT, _MAIN, "#32770"), {6, 7}, id="yes-no-only"),
-        pytest.param((_PROMPT, _MAIN, "#32770"), {6, 7, 2, 1}, id="extra-button"),
+        pytest.param(_SAVE_PROMPT, {1}, id="only-an-ok-button"),
+        pytest.param(_SAVE_PROMPT, {6, 7}, id="yes-no-only"),
+        pytest.param(_SAVE_PROMPT, {6, 7, 2, 1}, id="extra-button"),
     ],
 )
 def test_an_unknown_dialog_is_left_alone_and_reported_as_blocking(prompt, buttons):
-    api = FakeWin32(prompt=prompt)
+    api = FakeWin32(prompts=[(0.0, prompt)])
     api.buttons[_PROMPT] = buttons
 
     assert _run(api) is False
 
-    assert api.posted == [(_MAIN, _safe_stop._WM_CLOSE, 0)]
-    assert api.closed_handles == [0x777]
-    assert not hasattr(api, "terminate_process")
+    assert api.posted == [_CLOSE]
+    assert api.now < 5.0
 
 
 def test_a_window_that_is_not_a_dialog_does_not_block_the_close():
-    api = FakeWin32(prompt=(_PROMPT, _MAIN, "Tooltip"))
+    api = FakeWin32()
+    api.top.append((0x50, _MAIN, "Tooltip"))
 
     assert _run(api) is True
 
 
 @pytest.mark.parametrize("owner", [0, _MAIN], ids=["unowned", "owned-by-the-main-window"])
-def test_a_dialog_that_is_already_open_is_left_to_the_user_before_any_close(owner):
+@pytest.mark.parametrize("buttons", [{2}, _YES_NO_CANCEL], ids=["notice", "yes-no-cancel"])
+def test_a_dialog_that_is_already_open_is_left_to_the_user_before_any_close(owner, buttons):
     notice = 0x40
     api = FakeWin32(windows=[(notice, owner, "#32770"), (_MAIN, 0, "ZBrush")])
-    api.buttons[notice] = {2}
+    api.buttons[notice] = buttons
 
     assert _run(api) is False
 
     # Closing the main window under an open dialog would tear ZBrush's windows
-    # down around it, so nothing is posted.
+    # down around it, and a question no stop caused may not be about closing.
     assert api.posted == []
-    assert api.closed_handles == [0x777]
 
 
 def test_a_window_that_does_not_answer_is_not_sent_a_close():
@@ -173,7 +279,6 @@ def test_a_window_that_does_not_answer_is_not_sent_a_close():
     # A close queued behind a stalled call would be answered long after the
     # report, with nobody left to deal with the save prompt.
     assert api.posted == []
-    assert api.closed_handles == [0x777]
 
 
 def test_a_host_without_a_window_is_not_closed():
@@ -182,7 +287,6 @@ def test_a_host_without_a_window_is_not_closed():
     assert _run(api) is False
 
     assert api.posted == []
-    assert api.closed_handles == [0x777]
 
 
 def test_releases_the_process_handle_when_posting_fails():
@@ -231,6 +335,18 @@ def test_host_refusing_the_close_is_reported():
     status, result = _safe_stop.handle_stop_request(_REQUEST, "abc", _HOST, Mock(side_effect=OSError("denied")))
 
     assert (status, result["reason"], result["detail"]) == (409, "host_refused", "denied")
+
+
+def test_a_stop_during_another_stop_does_not_close_twice():
+    replies = []
+
+    def close(pid):
+        replies.append(_safe_stop.handle_stop_request(_REQUEST, "abc", pid, Mock(side_effect=pytest.fail)))
+        return True
+
+    assert _safe_stop.handle_stop_request(_REQUEST, "abc", _HOST, close) == (202, {"stopping": True})
+
+    assert [(status, reply["reason"]) for status, reply in replies] == [(409, "close_blocked")]
 
 
 def test_close_picks_the_platform_path(monkeypatch):
