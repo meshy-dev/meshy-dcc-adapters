@@ -10,12 +10,15 @@ compares the project with what was there before. Everything, HOME included,
 lives in a temporary directory. For Linux CI: Core's gateway takes its default
 port, so do not run this where Meshy DCC Core is in use. --app is the
 real application, which the connector must find by itself; an AppImage is put
-into ~/Applications first. Blender needs a display (Xvfb will do).
+into ~/Applications first. Blender and Godot need a display (Xvfb will do).
+Unity is the exception: its editor needs a licence to start, so --app only has
+to be found, and its compiler builds the connector's editor package.
 """
 
 from __future__ import annotations
 
 import argparse
+import difflib
 import functools
 import hashlib
 import http.server
@@ -34,6 +37,8 @@ CATALOG = Path(__file__).with_name("linux_catalog.json")
 # The test model: a 1 x 2 x 3 box, 12 triangles, one 2 x 2 texture.
 SIZE = (1.0, 2.0, 3.0)
 LOGS = ".local/share/meshy-dcc/log/"
+# Connectors that come with an uninstaller, and what it takes before the project.
+UNINSTALLERS = {"godot": [], "unity": ["--project"]}
 
 
 def expect(what: str, actual, expected) -> None:
@@ -327,12 +332,19 @@ class Session:
 
     def remove(self) -> None:
         """What the removal guide says for a per-project connector."""
-        shutil.rmtree(self.project / ".meshy-dcc")
+        if self.host in UNINSTALLERS:
+            command = [str(self.package / f"bin/meshy-dcc-{self.host}-sidecar"), "uninstall", *UNINSTALLERS[self.host]]
+            subprocess.run([*command, str(self.project), "--yes", "--json"], env=self.env, check=True)
+            # Unity's keeps the folder and its .gitignore, which the guide says to delete.
+            left = sorted(files(self.project / ".meshy-dcc"))
+            expect("the uninstaller leaves in .meshy-dcc", left, [".gitignore"] if self.host == "unity" else [])
+        shutil.rmtree(self.project / ".meshy-dcc", ignore_errors=self.host == "godot")
         shutil.rmtree(self.package.parents[1])
         for record in (self.data / "installs").glob(f"{self.host}*.json"):
             record.unlink()
         # Core keeps its own log folder, and makes an empty folder for the user's skills.
-        left = [name for name in files(self.home) if self.host in name and not name.startswith(LOGS)]
+        # Godot and Unity keep settings of their own there, under their own names.
+        left = [name for name in files(self.home) if self.host in name and "meshy" in name and not name.startswith(LOGS)]
         expect("connector files left at home", left, [])
 
 
@@ -489,7 +501,233 @@ def openscad(session: Session) -> None:
     expect("and what was made", made, ["on_base.png", "on_base.scad", "on_base.stl"])
 
 
-HOSTS = {"blender": blender, "freecad": freecad, "openscad": openscad, "openusd": openusd}
+# As Godot's project manager writes it.
+GODOT_PROJECT = """; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
+
+config_version=5
+
+[application]
+
+config/name="The user's game"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("VERSION")
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+"""
+GODOT_READ = """extends SceneTree
+
+func _initialize() -> void:
+	var root: Node = load("res://main.tscn").instantiate()
+	var found := []
+	for item in root.find_children("*", "MeshInstance3D", true, false):
+		var triangles := 0
+		for surface in item.mesh.get_surface_count():
+			triangles += item.mesh.surface_get_arrays(surface)[Mesh.ARRAY_INDEX].size() / 3
+		var size: Vector3 = item.mesh.get_aabb().size
+		var texture: Texture2D = item.mesh.surface_get_material(0).albedo_texture
+		found.append([triangles, [size.x, size.y, size.z], [texture.get_width(), texture.get_height()]])
+	root.free()
+	FileAccess.open(OS.get_environment("RESULT"), FileAccess.WRITE).store_string(JSON.stringify(found))
+	quit()
+"""
+
+
+def godot_settings(text: str) -> dict[str, list[str]]:
+    """The settings of a project.godot by section, without comments and empty sections."""
+    sections: dict[str, list[str]] = {}
+    name = ""
+    for line in text.splitlines():
+        if line.startswith("["):
+            name = line
+        elif line and not line.startswith(";"):
+            sections.setdefault(name, []).append(line)
+    return sections
+
+
+def godot(session: Session) -> None:
+    models = session.work / "models"
+    models.mkdir()
+    model = write_glb(models)
+    (models / "broken.glb").write_bytes(b"not a model")
+    # A GLB on the outside: only Godot's own importer can tell that its mesh data is missing.
+    (models / "damaged.glb").write_bytes(model.read_bytes().replace(b'"bufferView": 0', b'"bufferView": 9'))
+    project_file = session.project / "project.godot"
+    version = subprocess.run([str(session.app), "--version"], check=True, capture_output=True, text=True).stdout
+    project_file.write_text(GODOT_PROJECT.replace("VERSION", ".".join(version.split(".")[:2])))
+    (session.project / "main.tscn").write_text('[gd_scene format=3]\n\n[node name="Main" type="Node3D"]\n')
+    (session.project / "mine.gd").write_text("extends Node\n")
+    # The user has worked in this project before: Godot has written its own files.
+    opened = [str(session.app), "--headless", "--editor", "--quit", "--path", str(session.project)]
+    subprocess.run(opened, env=session.env, check=True, timeout=180)
+
+    def mine() -> dict[str, str]:
+        return {name: digest for name, digest in files(session.project).items() if not name.startswith(".godot/")}
+
+    before, project_text = mine(), project_file.read_text()
+    session.install("--project", str(session.project))
+    session.check_extracted()
+    session.start()
+    session.wait_for_import()
+    session.load("godot-scene-management")
+    session.load("godot-scene")
+    session.load("meshy-godot")
+    session.call("godot_scene_management__open_scene", path="res://main.tscn")
+
+    def imported(path: Path, fails: bool = False) -> dict:
+        """Import through Core, and see that the answer does not wait for a timeout."""
+        began = time.monotonic()
+        report = session.cli(
+            "import", "--instance-id", session.instance, "--path", str(path), "--output", "json", fails=fails
+        )  # fmt: skip
+        print(json.dumps(report)[:1000])
+        expect(f"{path.name} is answered within 60 s", time.monotonic() - began < 60, True)
+        return report
+
+    for name in ("broken.glb", "damaged.glb"):
+        expect(f"{name} fails", imported(models / name, True)["error"]["details"]["reason"], "import_failed")
+    expect("neither leaves a file", list(session.project.glob("assets/imports/*")), [])
+    done = imported(model)
+    expect("the import", (done["status"], done["readback"]["imported_nodes"]), ("ok", ["model"]))
+    found = session.call("meshy_godot__inspect_model", node_path="model")["context"]
+    print(json.dumps(found))
+    stop = ("stop-instance", "--dcc-type", "godot", "--instance-id", session.instance, "--output", "json")
+    refused = session.cli(*stop, fails=True)["error"]["details"]["reason"]
+    expect("a stop with an unsaved scene", refused, "unsaved_changes")
+    session.call("godot_scene__save_scene")
+    dirty = session.call("meshy_godot__session")["context"]["dirty"]
+    expect("saved, or Godot is too old to say", dirty in (False, None), True)
+    session.stop("godot_scene__inspect_scene", asks="unsaved_changes" if dirty is None else "")
+
+    session.remove()
+    changed = sorted(name for name, digest in before.items() if mine().get(name) != digest)
+    print("".join(difflib.unified_diff(project_text.splitlines(True), project_file.read_text().splitlines(True))))
+    # The scene has the model in it now, and project.godot keeps an empty [autoload] section.
+    expect("the user's files stay", set(changed) <= {"main.tscn", "project.godot"}, True)
+    expect("so do the project's settings", godot_settings(project_file.read_text()), godot_settings(project_text))
+    made = sorted(mine().keys() - before.keys())
+    expect("and what was imported", all(name.startswith("assets/imports/model/") for name in made), True)
+    print(made)
+    left = [name for name in files(session.project) if "meshy" in name]
+    expect("connector files left in the project", left, [])
+    script = session.work / "read.gd"
+    script.write_text(GODOT_READ)
+    reopened = session.app_json("--headless", "--path", str(session.project), "--script", str(script))
+    expect("Godot reopens the scene without the connector: triangles, size, texture", reopened,
+           [[12, list(SIZE), [2, 2]]])  # fmt: skip
+
+
+def compile_editor_package(package: Path, data: Path, version: str, work: Path) -> None:
+    """Compile the editor package with the compiler and libraries in the data folder of a Unity 6 Editor."""
+    [compiler] = data.rglob("DotNetSdk/sdk/*/Roslyn/bincore/csc.dll")
+    libraries = [*data.rglob("Managed/UnityEngine/*.dll"), *data.rglob("UnityReferenceAssemblies/unity-4.8-api/*.dll"),
+                 *data.rglob("UnityReferenceAssemblies/unity-4.8-api/Facades/*.dll")]  # fmt: skip
+    major, minor = (int(part) for part in version.split(".")[:2])
+    versions = [f"{y}_{m}" for y, last in ((2018, 4), (2019, 4), (2020, 3), (2021, 3), (2022, 3), (2023, 3))
+                for m in range(1, last + 1)] + [f"6000_{m}" for m in range(minor + 1)]  # fmt: skip
+    expect("the editor is a Unity 6", major, 6000)
+    defines = ["UNITY_EDITOR", "UNITY_EDITOR_LINUX", "UNITY_6000", *(f"UNITY_{v}_OR_NEWER" for v in versions)]
+    sources = sorted((package / "Editor").glob("*.cs"))
+    library = work / "MeshyDcc.Unity.Editor.dll"
+    answers = work / "compile.rsp"
+    lines = ["-target:library", "-nostdlib+", "-langversion:9.0", f'-out:"{library}"', f"-define:{';'.join(defines)}"]
+    answers.write_text("\n".join([*lines, *(f'-r:"{x}"' for x in libraries), *(f'"{x}"' for x in sources)]))
+    command = [str(compiler.parents[4] / "dotnet"), str(compiler), "-noconfig", f"@{answers}"]
+    run = subprocess.run(command, capture_output=True, text=True)
+    errors = [line for line in run.stdout.splitlines() if ": error " in line or line.startswith("error ")]
+    expect(f"{len(sources)} C# files compile", (run.returncode, errors[:20]), (0, []))
+
+
+def unity(session: Session) -> None:
+    editor = session.app.resolve()
+    version = editor.parents[1].name
+    models = session.work / "models"
+    models.mkdir()
+    (models / "broken.fbx").write_bytes(b"not a model")
+    for name, text in {
+        "Assets/Mine.cs": "public class Mine {}\n",
+        "Packages/manifest.json": '{"dependencies": {}}\n',
+        "ProjectSettings/ProjectVersion.txt": f"m_EditorVersion: {version}\n",
+    }.items():
+        (session.project / name).parent.mkdir(exist_ok=True)
+        (session.project / name).write_text(text)
+    before = files(session.project)
+
+    def recorded() -> str:
+        return json.loads((session.project / ".meshy-dcc/launch-plan.json").read_text())["executable"]
+
+    # Where Unity Hub puts editors, then the folder set in the Hub instead.
+    default = session.home / "Unity/Hub/Editor"
+    default.mkdir(parents=True)
+    (default / version).symlink_to(editor.parents[1])
+    session.install("--project", str(session.project))
+    session.check_extracted()
+    expect("the editor in the Hub's default folder", recorded(), str(editor))
+    (session.project / ".meshy-dcc/launch-plan.json").unlink()
+    (default / version).unlink()
+    hub = session.home / ".config/unityhub"
+    hub.mkdir(parents=True)
+    (hub / "secondaryInstallPath.json").write_text(json.dumps(str(editor.parents[2])))
+    session.install("--project", str(session.project))
+    expect("the editor in the folder set in the Hub", recorded(), str(editor))
+    package = session.project / "Packages/ai.meshy.dcc"
+    compile_editor_package(package, editor.parent / "Data", version, session.work)
+
+    # What the editor package runs when Unity opens the project; a sleeping process stands for Unity.
+    host = subprocess.Popen(["sleep", "600"])
+    pid_file = session.work / "sidecar.pid"
+    options = ["--bridge-port", "13852", "--watch-pid", str(host.pid), "--pid-file", str(pid_file)]
+    launcher = str(session.package / "bin/meshy-dcc-unity-sidecar")
+    sidecar = subprocess.Popen([launcher, *options], env=session.env | {"MESHY_DCC_UNITY_VERSION": version})
+    try:
+        # Core lists the sidecar until its first check finds no Unity behind it, a few
+        # seconds later; read the registry, where it stays, and wait for that check.
+        session.cli("list", "--output", "json")  # starts Core's gateway, which checks
+        registry = session.home / ".meshy-dcc/registry/services.json"
+        deadline = time.monotonic() + 60
+        while True:
+            rows = json.loads(registry.read_text()) if registry.is_file() else []
+            row = next((row for row in rows if row["dcc_type"] == "unity"), {})
+            if row.get("status") == "booting" and "scene_import" in json.dumps(row):
+                break
+            if time.monotonic() > deadline:
+                raise SystemExit(f"FAILED the sidecar's registry entry: {row}")
+            time.sleep(0.5)
+        print("ok   the sidecar declares that it can import, and Core sees that Unity is not there")
+        session.instance = row["instance_id"]
+        session.short = session.instance.replace("-", "")[:8]
+        began = time.monotonic()
+        failed = session.cli("import", "--instance-id", session.instance, "--path", str(models / "broken.fbx"),
+                             "--output", "json", fails=True)  # fmt: skip
+        expect("an import without Unity", failed["error"]["details"]["reason"], "instance_not_found")
+        expect("an import without Unity is answered at once", time.monotonic() - began < 30, True)
+    finally:
+        host.kill()
+        host.wait()
+    expect("the sidecar ends with Unity", sidecar.wait(timeout=30), 0)
+    expect("and removes its pid file", pid_file.exists(), False)
+    report = session.cli("call", f"unity.{session.short}.unity_diagnostics__ping", "--output", "json", fails=True)
+    expect("calling the stopped connector", report["error"]["details"]["reason"], "instance_offline")
+
+    session.remove()
+    expect("the project is as it was", files(session.project), before)
+
+
+HOSTS = {
+    "blender": blender,
+    "freecad": freecad,
+    "godot": godot,
+    "openscad": openscad,
+    "openusd": openusd,
+    "unity": unity,
+}
 
 
 def main() -> None:

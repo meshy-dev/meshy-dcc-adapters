@@ -1,5 +1,6 @@
 import importlib
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -523,3 +524,43 @@ def test_install_addon_copies_packaged_plugin(tmp_path: Path):
 def test_install_addon_requires_godot_project(tmp_path: Path):
     with pytest.raises(ValueError, match="project.godot"):
         install_addon(tmp_path)
+
+
+def test_linux_godot_is_found_where_downloads_and_steam_put_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(install_module.sys, "platform", "linux")
+    monkeypatch.setattr(install_module, "LINUX_FOLDERS", ("~/Applications", "~/Downloads"))
+    monkeypatch.delenv(install_module.GODOT_EXECUTABLE_ENV, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(install_module.shutil, "which", lambda _name: None)
+
+    def program(name: str) -> Path:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"")
+        path.chmod(0o755)
+        return path
+
+    assert install_module._discover_godot() is None
+    steam = program(install_module.STEAM_GODOT[2:])
+    assert install_module._discover_godot() == steam
+    program("Applications/Godot_v4.4-stable_linux.x86_64")
+    newest = program("Downloads/godot/Godot_v4.10-stable_mono_linux.x86_64")
+    program("Applications/Godot_v4.8-stable_linux.arm64")
+    if os.name != "nt":  # where every file counts as executable
+        program("Downloads/Godot_v4.11-stable_linux.x86_64").chmod(0o644)
+    assert install_module._discover_godot() == newest
+
+
+@pytest.mark.parametrize("sandbox", ["Snap", "Flatpak"])
+def test_sandboxed_godot_is_refused_with_the_reason(tmp_path, monkeypatch, sandbox):
+    folder = tmp_path / ("flatpak/app/bin" if sandbox == "Flatpak" else "usr/bin")
+    folder.mkdir(parents=True)
+    program = folder / "snap"
+    program.write_bytes(b"")
+    if sandbox == "Snap":
+        monkeypatch.setattr(install_module, "SNAP", program.resolve())
+    link = tmp_path / "godot"
+    link.symlink_to(program)
+    with pytest.raises(ValueError, match=f"the {sandbox} build of Godot is not supported"):
+        install_module._probe_godot(link)

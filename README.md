@@ -24,10 +24,10 @@ inside one app. Install them with `meshy-dcc install --dcc-type <app>` or from
 | [`meshy-dcc-touchdesigner/`](meshy-dcc-touchdesigner/) | TouchDesigner | 2025 with Python 3.11 |
 | [`meshy-dcc-sketchup/`](meshy-dcc-sketchup/) | SketchUp | 2021 and newer |
 
-On macOS (Apple Silicon) and Windows x64. The Blender, FreeCAD, OpenSCAD and
-OpenUSD connectors also have a Linux x86_64 package (glibc 2.28 or newer); each
-one's `install.md` says what was tested there. `meshy-dcc-c4d/` (Cinema 4D) is not
-released yet.
+On macOS (Apple Silicon) and Windows x64. The Blender, FreeCAD, Godot, OpenSCAD,
+OpenUSD and Unity connectors also have a Linux x86_64 package (glibc 2.28 or
+newer); each one's `install.md` says what was tested there. `meshy-dcc-c4d/`
+(Cinema 4D) is not released yet.
 
 Each directory is a self-contained project with its own README, CHANGELOG,
 tests, packaging and version, built against the `meshy_dcc_core` wheel from

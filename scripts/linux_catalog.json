@@ -64,6 +64,44 @@
       }
     },
     {
+      "name": "meshy-dcc-godot",
+      "description": "Godot connector, Linux test entry",
+      "dcc": ["godot"],
+      "tags": ["adapter", "meshy", "godot"],
+      "maintainer": "Meshy",
+      "policy": {"installation": "available"},
+      "install": {
+        "type": "host-package",
+        "platforms": {
+          "linux-x86_64": {
+            "dcc_paths": [
+              "/usr/bin/godot4",
+              "/usr/bin/godot",
+              "/usr/local/bin/godot4",
+              "/usr/local/bin/godot",
+              "~/.local/bin/godot4",
+              "~/.local/bin/godot",
+              "~/Applications/Godot_v4*_linux.x86_64",
+              "~/Applications/*/Godot_v4*_linux.x86_64",
+              "~/Downloads/Godot_v4*_linux.x86_64",
+              "~/Downloads/*/Godot_v4*_linux.x86_64",
+              "~/.local/bin/Godot_v4*_linux.x86_64",
+              "~/.local/bin/*/Godot_v4*_linux.x86_64",
+              "/opt/Godot_v4*_linux.x86_64",
+              "/opt/*/Godot_v4*_linux.x86_64",
+              "~/.local/share/Steam/steamapps/common/Godot Engine/godot.x11.opt.tools.64"
+            ]
+          }
+        },
+        "host": {
+          "extract": true,
+          "project_steps": [
+            ["{package_dir}/bin/meshy-dcc-godot-sidecar", "install", "{project}", "--dcc-path", "{dcc_path}", "--sidecar", "{package_dir}/bin/meshy-dcc-godot-sidecar", "--files-only", "--yes", "--json"]
+          ]
+        }
+      }
+    },
+    {
       "name": "meshy-dcc-openscad",
       "description": "OpenSCAD connector, Linux test entry",
       "dcc": ["openscad"],
@@ -105,6 +143,30 @@
           "extract": true,
           "project_steps": [
             ["{package_dir}/bin/meshy-dcc-openusd", "install-project", "{project}", "--sidecar", "{package_dir}/bin/meshy-dcc-openusd"]
+          ]
+        }
+      }
+    },
+    {
+      "name": "meshy-dcc-unity",
+      "description": "Unity connector, Linux test entry",
+      "dcc": ["unity"],
+      "tags": ["adapter", "meshy", "unity"],
+      "maintainer": "Meshy",
+      "policy": {"installation": "available"},
+      "install": {
+        "type": "host-package",
+        "platforms": {
+          "linux-x86_64": {
+            "dcc_paths": [
+              "~/Unity/Hub/Editor/*/Editor/Unity"
+            ]
+          }
+        },
+        "host": {
+          "extract": true,
+          "project_steps": [
+            ["{package_dir}/bin/meshy-dcc-unity-sidecar", "install", "--project", "{project}", "--sidecar", "{package_dir}/bin/meshy-dcc-unity-sidecar", "--files-only", "--yes", "--json"]
           ]
         }
       }

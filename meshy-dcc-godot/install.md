@@ -19,7 +19,42 @@ for any other installation. Common paths include:
 
 - Windows: `C:\Program Files\Godot\Godot_v4.x-stable_win64.exe`
 - macOS: `/Applications/Godot.app/Contents/MacOS/Godot`
-- Linux: `/usr/bin/godot4`, `/usr/local/bin/godot`, or an operator-managed AppImage
+- Linux: see [Linux](#linux)
+
+## Linux
+
+The package needs glibc 2.28 or newer, x86_64 only. `meshy-dcc install --dcc-type
+godot --project <project>` looks for Godot in these places; pass `--dcc-path` for
+anything else, or when more than one is found:
+
+- `godot4` or `godot` in `/usr/bin`, `/usr/local/bin` or `~/.local/bin`
+- `Godot_v4*_linux.x86_64`, as downloaded from godotengine.org (.NET builds too),
+  in `~/Applications`, `~/Downloads`, `~/.local/bin` or `/opt`, or one folder below
+- Steam: `~/.local/share/Steam/steamapps/common/Godot Engine/godot.x11.opt.tools.64`
+
+Tested on Ubuntu 22.04 with the official 4.4 and 4.8 downloads, on a virtual
+display with the Compatibility renderer: install, start, importing a textured GLB
+and reading it back (triangles, size, texture), the errors for files that are not
+a usable model and for a stopped editor, saving, stop, removal, and reopening the
+scene without the connector. Godot 4.4 cannot tell the connector whether work is
+unsaved (4.7 is the first that can), so stopping it always takes
+`--discard-unsaved`. On Rocky Linux 8 only the package itself was started,
+without Godot. Steam's Godot, distribution packages, .NET builds, the Forward+ and
+Mobile renderers and a desktop session are not tested.
+
+The Snap and the Flatpak are refused: they run Godot in a sandbox, apart from the
+connector. Use one of the builds above.
+
+To remove the connector, close Godot, then run the uninstaller for each project
+and delete the package and its records:
+
+```bash
+cd ~/.local/share/meshy-dcc    # $XDG_DATA_HOME/meshy-dcc when that is set
+adapters/meshy-dcc-godot/<version>/meshy-dcc-godot-linux-x64/bin/meshy-dcc-godot-sidecar uninstall <project> --yes --json
+rm -r adapters/meshy-dcc-godot installs/godot*.json
+```
+
+Imported models and scenes stay in the project.
 
 ## Agent quick path
 
