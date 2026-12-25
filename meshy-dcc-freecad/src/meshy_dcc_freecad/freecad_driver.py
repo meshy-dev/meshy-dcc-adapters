@@ -19,9 +19,9 @@ _SIBLING_MODULES = {}
 # import branch would be a contract violation rather than a supported path.
 _IMPORT_MESH_SUFFIXES = ("stl", "obj")
 
-# GLB (binary glTF, what Meshy exports) is read through FreeCAD's Import module,
-# which converts metres to millimetres and builds one face per triangle, and
-# lands as a Mesh::Feature: geometry only, materials and textures are dropped.
+# GLB (binary glTF, what Meshy exports) lands as a Mesh::Feature: geometry only,
+# materials and textures are dropped. glb.py reads it: FreeCAD's own importer
+# refuses scaled parts, ignores skins and leaves out triangles without neighbours.
 # Only the self-contained binary form: a .gltf names side files by URI, which
 # could pull data from outside the allowed roots.
 _IMPORT_GLB_SUFFIX = "glb"
@@ -104,6 +104,11 @@ def _contract_module():
 def _sketch_module():
     """Load the typed sketch rules that ship next to this driver."""
     return _load_sibling_module("sketch_rules.py", "meshy_dcc_freecad_sketch_rules")
+
+
+def _glb_module():
+    """Load the GLB reader that ships next to this driver."""
+    return _load_sibling_module("glb.py", "meshy_dcc_freecad_glb")
 
 
 def _host_version():
@@ -2025,33 +2030,6 @@ def model_boolean_operation(params):
         _close_document(App, doc)
 
 
-def _read_glb_mesh(app, path):
-    """Read a GLB's triangles into a mesh, returning it with the source triangle count."""
-    import Import
-    import Mesh
-    import Part
-
-    scratch = app.newDocument("MeshyGlbImport", hidden=True, temp=True)
-    try:
-        Import.insert(path, scratch.Name)
-        shapes = [
-            Part.getShape(obj)
-            for obj in scratch.Objects
-            if obj.TypeId in ("App::Part", "Part::Feature")
-            and obj.getParentGeoFeatureGroup() is None
-        ]
-        faces = [face for shape in shapes for face in shape.Faces]
-        if not faces:
-            raise ValueError("The GLB file holds no triangles")
-        if any(len(face.Vertexes) != 3 for face in faces):
-            raise ValueError("The GLB file holds a primitive that is not a triangle")
-        points, triangles = Part.makeCompound(faces).tessellate(0.01)
-    finally:
-        _close_document(app, scratch)
-    mesh = Mesh.Mesh([[points[a], points[b], points[c]] for a, b, c in triangles])
-    return mesh, len(faces)
-
-
 def model_import_geometry(params):
     import FreeCAD as App
 
@@ -2087,7 +2065,8 @@ def model_import_geometry(params):
             # Read and reject the source before creating an object for it, so a
             # failed import leaves no half-initialised object behind.
             if is_glb:
-                mesh, source_triangles = _read_glb_mesh(App, input_path)
+                triangles = _glb_module().read_triangles(input_path)
+                mesh = Mesh.Mesh([list(triangle) for triangle in triangles])
             else:
                 mesh = Mesh.Mesh(input_path)
             if not getattr(mesh, "CountPoints", 0):
@@ -2149,12 +2128,22 @@ def model_import_geometry(params):
             )
             if is_glb:
                 read_back.check(
-                    facets == source_triangles,
+                    facets == len(triangles),
                     "source.triangles",
-                    source_triangles,
+                    len(triangles),
                     facets,
                     "The imported mesh holds a different triangle count than the "
                     "GLB file, so part of the model was dropped.",
+                )
+                read_back.numbers(
+                    "source.area",
+                    _glb_module().area(triangles),
+                    # Not mesh.Area: FreeCAD adds that up in single precision, which
+                    # is off by more than the tolerance on a dense mesh.
+                    math.fsum(facet.Area for facet in mesh.Facets),
+                    "The imported mesh covers a different surface area than the "
+                    "GLB file, so it is not the model that was read.",
+                    rel_tolerance=1e-3,
                 )
             landed_box = getattr(mesh, "BoundBox", None)
             if source_box is not None:

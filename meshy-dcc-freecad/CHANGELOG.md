@@ -3,6 +3,13 @@
 ## 0.1.5 (Unreleased)
 
 - Bundle Meshy DCC Core 0.4.2: with the background service installed, a gateway started by this connector no longer stops when idle.
+- A GLB imports with every triangle of the file. The import refused a model with flat parts as "not a triangle"
+  and one with scaled parts, such as a rigged model, with "Moving with scaling transformation is forbidden",
+  and could leave out triangles that touch no other.
+- Scaled, mirrored, rigged and morphed parts land at the size, place and pose the file opens in.
+- A GLB with points, lines, triangle strips or fans, or with compressed geometry such as Draco, is refused with
+  the reason before FreeCAD starts, and so is a damaged file. Parts of such a model could go missing.
+- Large GLB models import faster.
 
 ## 0.1.4 (2026-12-15)
 
