@@ -37,6 +37,7 @@ class FakeGodot:
         self.never_import = False
         self.fail_import = None
         self.result_name = None
+        self.animations = []
 
     def _file(self, res_path: str) -> Path:
         assert res_path.startswith("res://")
@@ -98,6 +99,7 @@ class FakeGodot:
                 "vertex_count": 507,
                 "triangle_count": 968,
             },
+            "animations": self.animations,
             "saved": False,
         }
 
@@ -250,6 +252,7 @@ def test_declaration_names_the_godot_scene_import_tool():
         "tool": "godot_scene__import_model",
         "formats": ["glb"],
         "accepts_animation": True,
+        "accepts_multiple_animations": True,
         "max_file_size_mb": 256,
         "supports_project_open_options": False,
     }
@@ -316,7 +319,12 @@ def test_one_call_copies_scans_waits_and_instances(godot, project, download):
     assert methods[1] == "meshy.prepare_asset"
     assert methods[-1] == "meshy.import_model"
     assert methods.count("meshy.session") >= 3  # waited while the editor scanned
-    assert godot.calls[-1][1] == {"path": asset, "name": "Stone Golem", "unique_name": True}
+    assert godot.calls[-1][1] == {
+        "path": asset,
+        "name": "Stone Golem",
+        "unique_name": True,
+        "animation": True,
+    }
     assert (project / "assets/imports/Stone Golem/Stone_Golem.glb").read_bytes() == glb.read_bytes()
 
 
@@ -491,14 +499,127 @@ def test_unused_request_options_come_back_as_warnings(godot, download):
     texture = download / "texture_0.png"
     texture.write_bytes(b"png")
     request = _request(glb, placement={"translate": [1, 2, 3]}, material_mode="default_gray")
-    request["extra"] = {"animation": False}
     request["descriptor"]["extra"]["textures"] = {"base_color": str(texture)}
 
     result = _tool(SCENE)(**request)
 
     assert result["success"] is True
     codes = [warning["code"] for warning in result["context"]["warnings"]]
-    assert codes == ["unsupported_feature"] * 4
+    assert codes == ["unsupported_feature"] * 3
+
+
+def _import_animations(godot, download, names, **extra):
+    godot.animations = names
+    result = _tool(SCENE)(**_request(_glb(download), extra=extra))
+    assert result["success"] is True, result
+    context = result["context"]
+    fields = {key: value for key, value in context["extra"].items() if "animation" in key}
+    return fields, context["warnings"]
+
+
+def test_the_animations_in_the_scene_are_reported(godot, download):
+    fields, warnings = _import_animations(
+        godot, download, ["Running", "Walking"], animation_names=["Walking", "Running"]
+    )
+
+    assert fields == {
+        "imported_animations": ["Running", "Walking"],
+        "imported_animation_count": 2,
+        "expected_animation_count": 2,
+    }
+    assert warnings == []
+
+
+def test_a_missing_animation_is_reported_without_its_name(godot, download):
+    fields, warnings = _import_animations(
+        godot, download, ["Walking"], animation_names=["Walking", "Secret Dance"]
+    )
+
+    assert (fields["imported_animation_count"], fields["expected_animation_count"]) == (1, 2)
+    assert [warning["code"] for warning in warnings] == ["missing_animations"]
+    assert "Secret Dance" not in str(warnings)
+
+
+def test_animations_are_reported_when_the_caller_names_none(godot, download):
+    fields, warnings = _import_animations(godot, download, ["RESET", "Walking"])
+
+    assert fields == {"imported_animations": ["Walking"], "imported_animation_count": 1}
+    assert warnings == []
+
+
+@pytest.mark.parametrize(
+    "in_godot, in_file, reported",
+    [
+        # Replaced characters, and an ending that turns looping on.
+        (
+            ["a_b", "Walk", "Run2"],
+            ["a/b", "Walk_loop", "Run-cycle2"],
+            ["a/b", "Walk_loop", "Run-cycle2"],
+        ),
+        (["Walk", "Walk_loop"], ["Walk", "Walk_loop"], ["Walk", "Walk_loop"]),
+        # Nothing tells which one became which, but both are there.
+        (["a_b", "a_b2"], ["a/b", "a:b"], ["a_b", "a_b2"]),
+    ],
+)
+def test_names_godot_changed_do_not_count_as_missing(godot, download, in_godot, in_file, reported):
+    fields, warnings = _import_animations(godot, download, in_godot, animation_names=in_file)
+
+    assert fields["imported_animations"] == reported
+    assert fields["imported_animation_count"] == len(in_file)
+    assert warnings == []
+
+
+def test_an_unclear_name_does_not_hide_a_missing_animation(godot, download):
+    fields, warnings = _import_animations(
+        godot, download, ["a_b", "Other"], animation_names=["a/b", "a:b", "Walk"]
+    )
+
+    assert fields["imported_animation_count"] == 1
+    assert [warning["message"] for warning in warnings] == ["1 of 3 animations were imported"]
+
+
+def test_a_number_in_the_files_own_name_is_not_a_changed_name(godot, download):
+    fields, warnings = _import_animations(godot, download, ["Walk1"], animation_names=["Walk2"])
+
+    assert fields["imported_animation_count"] == 0
+    assert [warning["code"] for warning in warnings] == ["missing_animations"]
+
+
+def test_names_that_are_not_text_do_not_fail_the_import(godot, download):
+    fields, _warnings = _import_animations(godot, download, ["Walk"], animation_names=[1, None])
+
+    assert fields["imported_animations"] == ["Walk"]
+
+
+def test_an_addon_that_reports_no_animations_gets_no_check(godot, download):
+    fields, warnings = _import_animations(godot, download, None, animation_names=["Walking"])
+
+    assert fields == {}
+    assert warnings == []
+
+
+def test_the_editor_is_told_to_leave_the_animation_out(godot, download):
+    _import_animations(godot, download, [], animation=False)
+
+    assert godot.calls[-1][1]["animation"] is False
+
+
+@pytest.mark.parametrize("request_extra", [{}, {"skeletal": True, "animation_names": []}])
+def test_animation_the_project_keeps_is_reported(godot, download, request_extra):
+    fields, warnings = _import_animations(
+        godot, download, ["rest"], animation=False, **request_extra
+    )
+
+    assert fields["imported_animations"] == ["rest"]
+    assert [warning["code"] for warning in warnings] == ["unsupported_feature"]
+
+
+def test_a_rig_without_animations_gets_no_warning(godot, download):
+    _fields, warnings = _import_animations(
+        godot, download, [], skeletal=True, animation=False, animation_names=[]
+    )
+
+    assert warnings == []
 
 
 def test_other_formats_are_refused(godot, download):

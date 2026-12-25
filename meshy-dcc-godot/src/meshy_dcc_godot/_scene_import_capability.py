@@ -23,6 +23,7 @@ SCENE_IMPORT_CAPABILITY: Dict[str, Any] = {
     # declared and callers send glb.
     "formats": ["glb"],
     "accepts_animation": True,
+    "accepts_multiple_animations": True,
     # The editor imports the file on its main thread within one 120 s call.
     "max_file_size_mb": 256,
     "supports_project_open_options": False,
