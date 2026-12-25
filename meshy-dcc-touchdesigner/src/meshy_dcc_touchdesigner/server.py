@@ -38,6 +38,7 @@ from meshy_dcc_touchdesigner.__version__ import __version__
 from meshy_dcc_touchdesigner._host_info import touchdesigner_release
 from meshy_dcc_touchdesigner._safe_stop import attach_safe_stop
 from meshy_dcc_touchdesigner._scene_import_capability import publish_scene_import
+from meshy_dcc_touchdesigner._window_screenshot import replace_window_screenshot
 from meshy_dcc_touchdesigner.host import TouchDesignerInlineCallableDispatcher
 
 logger = logging.getLogger(__name__)
@@ -217,6 +218,7 @@ class TouchDesignerMcpServer(DccServerBase):
             )
 
         super().__init__(options=options.to_core_options())
+        replace_window_screenshot(self._server)
         self._readiness = AdapterReadinessBinder(self)
 
         self._extra_skill_paths: List[str] = list(options.extra_skill_paths or [])

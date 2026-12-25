@@ -35,6 +35,11 @@ from a background thread.
    `save_project`; both return artifact hashes.
 7. Use `delete_operator` only for explicitly named non-root nodes.
 
+## Screenshots
+
+There is no window screenshot in TouchDesigner: `dcc_diagnostics__screenshot`
+returns `unsupported_on_host`. Use `capture_top` to see what a TOP shows.
+
 ## Importing a model
 
 `import_model {"path": "/absolute/path/model.glb"}` creates TouchDesigner's
