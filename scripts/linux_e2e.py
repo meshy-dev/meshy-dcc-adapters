@@ -687,15 +687,26 @@ def unity(session: Session) -> None:
     launcher = str(session.package / "bin/meshy-dcc-unity-sidecar")
     sidecar = subprocess.Popen([launcher, *options], env=session.env | {"MESHY_DCC_UNITY_VERSION": version})
     try:
-        session.wait_for_import()
-        listed = session.cli("list", "--output", "json")
-        [row] = [row for row in listed["instances"] if row["dcc_type"] == "unity"]
+        # Core lists the sidecar until its first check finds no Unity behind it, a few
+        # seconds later; read the registry, where it stays, and wait for that check.
+        session.cli("list", "--output", "json")  # starts Core's gateway, which checks
+        registry = session.home / ".meshy-dcc/registry/services.json"
+        deadline = time.monotonic() + 60
+        while True:
+            rows = json.loads(registry.read_text()) if registry.is_file() else []
+            row = next((row for row in rows if row["dcc_type"] == "unity"), {})
+            if row.get("status") == "booting" and "scene_import" in json.dumps(row):
+                break
+            if time.monotonic() > deadline:
+                raise SystemExit(f"FAILED the sidecar's registry entry: {row}")
+            time.sleep(0.5)
+        print("ok   the sidecar declares that it can import, and Core sees that Unity is not there")
         session.instance = row["instance_id"]
         session.short = session.instance.replace("-", "")[:8]
         began = time.monotonic()
         failed = session.cli("import", "--instance-id", session.instance, "--path", str(models / "broken.fbx"),
                              "--output", "json", fails=True)  # fmt: skip
-        expect("an import without Unity", failed["error"]["code"], "UNAVAILABLE")
+        expect("an import without Unity", failed["error"]["details"]["reason"], "instance_not_found")
         expect("an import without Unity is answered at once", time.monotonic() - began < 30, True)
     finally:
         host.kill()
