@@ -401,7 +401,10 @@ def test_an_animated_fbx_is_refused_unless_there_is_a_glb(fake_td, project, down
     assert "GLB" in result["context"]["error_message"]
     assert not (project / "imports").exists()
 
-    request["descriptor"]["variants"].append({"local_path": str(_glb_model(download)), "format": "glb"})
+    # A USDZ is no better: nothing checks its animations.
+    usdz = {"local_path": str(download / "Stone_Golem.usdz"), "format": "usdz", "preferred": True}
+    glb = {"local_path": str(_glb_model(download)), "format": "glb"}
+    request["descriptor"]["variants"] = [usdz, *request["descriptor"]["variants"], glb]
     result = _tool(SCRIPTING)(**request)
 
     assert result["success"] is True

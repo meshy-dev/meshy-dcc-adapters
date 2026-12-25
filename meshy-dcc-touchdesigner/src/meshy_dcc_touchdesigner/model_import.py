@@ -145,9 +145,9 @@ def _importable(variant: AssetFileVariant) -> bool:
 
 
 def _pick_variant(variants: List[AssetFileVariant], animated: bool) -> Optional[AssetFileVariant]:
-    """The preferred importable variant, else the first importable one; never an FBX when *animated*."""
+    """The preferred importable variant, else the first importable one; a GLB or glTF when *animated*."""
     if animated:
-        variants = [variant for variant in variants if Path(variant.local_path).suffix.lower() != ".fbx"]
+        variants = [variant for variant in variants if Path(variant.local_path).suffix.lower() in (".glb", ".gltf")]
     for variant in variants:
         if variant.preferred and _importable(variant):
             return variant
@@ -583,7 +583,7 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     variant = _pick_variant(list(desc.variants), extra.get("animation") is True)
     if variant is None and _pick_variant(list(desc.variants), False) is not None:
         return _failed(
-            "TouchDesigner gives all animations in an FBX the same length; send an animated model as GLB",
+            "An animated model must be a GLB; TouchDesigner gives all animations in an FBX the same length",
             "unsupported_format",
         )
     if variant is None:
@@ -602,7 +602,7 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         model_format, op_type = IMPORTERS[model.suffix.lower()]
         _check_model(model)
         file_animations = _gltf_document(model).get("animations") or [] if op_type == "gltfinCOMP" else []
-        if extra.get("animation") is False and (file_animations or model_format == "fbx"):
+        if extra.get("animation") is False and (file_animations or op_type != "gltfinCOMP"):
             warnings.append(
                 ImportWarning(
                     code=ImportWarningCode.UNSUPPORTED_FEATURE,
