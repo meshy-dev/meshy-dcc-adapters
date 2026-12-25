@@ -412,6 +412,7 @@ def _check_animations(
     """
     requested = extra.get("animation_names")
     requested = requested if isinstance(requested, list) else []
+    requested = [name for name in requested if isinstance(name, str)]
     # RESET is a pose Godot can add itself.
     names = [name for name in names if name != "RESET" or name in requested]
     lost = [name for name in requested if name not in names]

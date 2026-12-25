@@ -585,6 +585,12 @@ def test_a_number_in_the_files_own_name_is_not_a_changed_name(godot, download):
     assert [warning["code"] for warning in warnings] == ["missing_animations"]
 
 
+def test_names_that_are_not_text_do_not_fail_the_import(godot, download):
+    fields, _warnings = _import_animations(godot, download, ["Walk"], animation_names=[1, None])
+
+    assert fields["imported_animations"] == ["Walk"]
+
+
 def test_an_addon_that_reports_no_animations_gets_no_check(godot, download):
     fields, warnings = _import_animations(godot, download, None, animation_names=["Walking"])
 
