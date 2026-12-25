@@ -3,7 +3,7 @@
 ## 0.1.7 (Unreleased)
 
 - A rigged FBX without animations is imported as a skeletal mesh. It became a static mesh and lost its skeleton.
-- Animations get the names they have in the file, such as `Walking` instead of `HeroWalking`.
+- Animations get the names they have in the file, such as `Walking` instead of `HeroWalking`, when the caller sends them.
 - Importing a model with several animations reports which ones arrived, and warns when some are missing.
 - With `extra.animation: false`, an animation the file has is not kept.
 - Requires Meshy DCC Core 0.4.3.

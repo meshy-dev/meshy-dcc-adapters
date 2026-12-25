@@ -911,20 +911,19 @@ def _leaf(path: str) -> str:
 
 
 def file_animations(assets: Sequence[str], prefixes: Sequence[str], requested: Sequence[str]) -> Dict[str, str]:
-    """The file's name for each AnimSequence asset name, where it can be told.
+    """The file's name for each AnimSequence asset name, among those *requested*.
 
     Unreal puts the model's name before an animation's: ``GolemWalk`` in 5.7,
     ``Golem_Anim_Walk`` from the older FBX importer, plain ``Walk`` in 5.4. One
     animation on its own is ``Golem_Anim`` in all of them.
     """
-    if len(assets) == 1 and assets[0] in [f"{prefix}_Anim" for prefix in prefixes]:
-        return {assets[0]: requested[0]} if len(requested) == 1 else {}
+    if len(assets) == len(requested) == 1 and assets[0] in [f"{prefix}_Anim" for prefix in prefixes]:
+        return {assets[0]: requested[0]}
     known = {_NOT_ASSET.sub("_", name): name for name in requested}
     best: Dict[str, str] = {}
     for start in [f"{prefix}{joint}" for prefix in prefixes for joint in ("_Anim_", "", "_")] + [""]:
-        names = {asset: asset[len(start) :] for asset in assets if asset.startswith(start) and asset != start}
-        if requested:
-            names = {asset: known[name] for asset, name in names.items() if name in known}
+        names = {asset: asset[len(start) :] for asset in assets if asset.startswith(start)}
+        names = {asset: known[name] for asset, name in names.items() if name in known}
         if len(names) > len(best):
             best = names
     return best
@@ -940,7 +939,7 @@ def _tidy_animations(
     names = file_animations(
         [_leaf(path) for path in animations],
         [_NOT_ASSET.sub("_", prefix) for prefix in prefixes],
-        requested if isinstance(requested, list) else [],
+        [name for name in requested if isinstance(name, str)] if isinstance(requested, list) else [],
     )
     taken = {_leaf(path).lower() for path, _kind in assets}
     renamed = {path: _NOT_ASSET.sub("_", names[_leaf(path)]) for path in animations if _leaf(path) in names}

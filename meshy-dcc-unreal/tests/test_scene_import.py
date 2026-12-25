@@ -457,6 +457,14 @@ def test_a_missing_animation_is_reported_without_its_name(downloads):
     assert "Secret" not in str(result)
 
 
+def test_names_that_are_not_text_do_not_fail_the_import(downloads):
+    model = _ascii_fbx(downloads / "rig.fbx")
+
+    result = scene_import.import_to_scene(_request(model, animation=True, animation_names=[1, None]), FakeEditor())
+
+    assert result["success"] is True
+
+
 def test_a_failed_rename_keeps_the_animations_and_logs_no_name(downloads, caplog):
     editor = FakeEditor()
     editor.animations = ["Walk", "Secret"]
@@ -504,8 +512,7 @@ def test_an_asset_is_renamed_within_its_folder():
         (["GolemRun", "GolemGolemRun"], ["Run", "GolemRun"], ["Run", "GolemRun"]),  # 5.7
         (["Golem_Anim_Run", "Golem_Anim_Walk"], ["Run", "Walk"], ["Run", "Walk"]),  # older FBX importer
         (["Golem", "GolemRun"], ["Golem", "GolemRun"], ["Golem", "GolemRun"]),  # 5.4, no prefix
-        (["GolemRun", "GolemWalk"], [], ["Run", "Walk"]),
-        (["Run", "Walk"], [], ["Run", "Walk"]),
+        (["GolemRun", "GolemWalk"], [], [None, None]),  # "Golem" may be part of the names
         (["Golem_Anim"], ["Run"], ["Run"]),  # one animation on its own loses its name
         (["Golem_Anim"], ["Run", "Walk"], [None]),
         (["Golem_Anim"], [], [None]),
