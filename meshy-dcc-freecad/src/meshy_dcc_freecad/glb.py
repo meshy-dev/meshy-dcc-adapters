@@ -68,16 +68,15 @@ def read_surface(path):
         for _index, node, transform, _flag in nodes:
             if "mesh" not in node:
                 continue
-            bones = None
-            if "skin" in node and not placeable:
-                bones = _bones(document, buffers, node["skin"], transforms)
+            bones = _bones(document, buffers, node["skin"], transforms) if "skin" in node else None
             weights = _morph_weights(document, node)
             for primitive in document["meshes"][node["mesh"]]["primitives"]:
                 points = _points(document, buffers, primitive, weights)
                 if bones:
                     points, mirrored = _pose(document, buffers, primitive, points, bones)
                 else:
-                    points, mirrored = _move(points, transform), _determinant(transform) < 0
+                    mirrored = [_determinant(transform) < 0] * len(points)
+                    points = _move(points, transform)
                 triangles.extend(_triangles(document, buffers, primitive, points, mirrored))
     except _MALFORMED as exc:
         raise ValueError("Cannot read the GLB file %s: %r" % (path, exc)) from exc
@@ -124,10 +123,20 @@ def _unreadable(document):
                 positions.append(document["accessors"][index])
             if any(accessor["componentType"] != 5126 for accessor in positions):
                 return "quantized vertex positions"
-            if any("sparse" in accessor for accessor in positions) or (
-                "indices" in primitive and "sparse" in document["accessors"][primitive["indices"]]
+            others = [
+                index
+                for name, index in primitive["attributes"].items()
+                if name.startswith(("JOINTS_", "WEIGHTS_"))
+            ]
+            if "indices" in primitive:
+                others.append(primitive["indices"])
+            skin = document["skins"][node["skin"]] if "skin" in node else {}
+            if "inverseBindMatrices" in skin:
+                others.append(skin["inverseBindMatrices"])
+            if any("sparse" in item for item in positions) or any(
+                "sparse" in document["accessors"][index] for index in others
             ):
-                return "sparse vertex positions or triangles"
+                return "sparse geometry"
     return None
 
 
@@ -147,7 +156,8 @@ def _nodes(document):
         node = document["nodes"][index]
         transform = _multiply(parent, _local_transform(node))
         placeable = placeable and _is_unscaled(node)
-        yield index, node, transform, placeable and not any(_morph_weights(document, node))
+        posed = "skin" in node or any(_morph_weights(document, node))
+        yield index, node, transform, placeable and not posed
         for child in reversed(node.get("children", [])):
             waiting.append((child, transform, placeable))
 
@@ -267,26 +277,33 @@ def _pose(document, buffers, primitive, points, bones):
         ):
             found.extend((share, name) for share, name in zip(shares, names) if share)
     blends = {}
-    posed = []
+    posed, mirrored = [], []
     for point, found in zip(points, influences):
         key = tuple(found) or ((1, 0),)  # no weights: follow the first joint
         if key not in blends:
             total = sum(share for share, _name in key)
-            blends[key] = tuple(
+            blend = tuple(
                 sum(share * bones[name][n] for share, name in key) / total for n in range(12)
             )
-        posed.extend(_move([point], blends[key]))
-    return posed, any(_determinant(bone) < 0 for bone in bones)
+            blends[key] = blend, _determinant(blend) < 0
+        blend, flipped = blends[key]
+        posed.extend(_move([point], blend))
+        mirrored.append(flipped)
+    return posed, mirrored
 
 
 def _triangles(document, buffers, primitive, points, mirrored):
     if "indices" in primitive:
         index = primitive["indices"]
-        points = [points[n] for (n,) in _values(document, buffers, index, _format(document, index))]
-    corners = iter(points)
-    if mirrored:  # it would face inwards
-        return [(p, r, q) for p, q, r in zip(corners, corners, corners)]
-    return list(zip(corners, corners, corners))
+        order = [n for (n,) in _values(document, buffers, index, _format(document, index))]
+    else:
+        order = range(len(points))
+    corners = iter(order)
+    return [
+        # A mirrored triangle would face inwards.
+        (points[a], points[c], points[b]) if mirrored[a] else (points[a], points[b], points[c])
+        for a, b, c in zip(corners, corners, corners)
+    ]
 
 
 def _format(document, index):

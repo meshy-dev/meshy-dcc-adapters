@@ -83,6 +83,12 @@ def _accessor(index, **values):
     return lambda document: document["accessors"][index].update(values)
 
 
+def _sparse_skin(document):
+    document["accessors"].append({"componentType": 5126, "sparse": {"count": 1}})
+    document["skins"] = [{"joints": [0], "inverseBindMatrices": 2}]
+    document["nodes"][0]["skin"] = 0
+
+
 def _lines_in_a_second_mesh(document):
     document["meshes"].append({"primitives": [{"attributes": {"POSITION": 0}, "mode": 1}]})
 
@@ -119,6 +125,7 @@ def _lines_in_a_child_node(document):
         (_accessor(0, componentType=5122), "quantized"),
         (_accessor(0, sparse={"count": 1}), "sparse"),
         (_accessor(1, sparse={"count": 1}), "sparse"),
+        (_sparse_skin, "sparse"),
         (_node(scale=[1, 0, 1]), "scaled to zero"),
         (lambda document: document["buffers"][0].update(uri="other.bin"), "another file"),
         (lambda document: document.pop("accessors"), "Cannot read"),
@@ -320,27 +327,29 @@ def test_a_glb_without_scaling_still_goes_through_freecads_import(tmp_path, monk
     assert len(mesh) == 4
 
 
-def test_a_rigged_model_follows_its_skeleton_and_not_its_own_node(tmp_path, monkeypatch):
-    """A skeleton scaled to 0.01, which the joints undo: the usual rigged download."""
+@pytest.mark.parametrize("scale", [0.01, 1])
+def test_a_rigged_model_follows_its_skeleton_and_not_its_own_node(tmp_path, monkeypatch, scale):
+    """A skeleton scaled to 0.01, which the joints undo, is the usual rigged download."""
+    unit = 1 / scale
 
     def edit(document):
         first = _attach(
-            document, (5126, "MAT4", 2, 128), (5121, "VEC4", 4, 16), (5126, "VEC4", 4, 64)
+            document, (5126, "MAT4", 3, 192), (5121, "VEC4", 4, 16), (5126, "VEC4", 4, 64)
         )
         document["nodes"] = [
-            {"children": [1, 2], "scale": [0.01] * 3},
+            {"children": [1, 2], "scale": [scale] * 3},
             {"mesh": 0, "skin": 0},
-            {"translation": [0, 0, 0], "children": [3]},
-            {"translation": [0, 100, 0]},
+            {"children": [3, 4]},
+            {"translation": [0, unit, 0]},
+            {"scale": [-1, 1, 1]},  # mirrored, but holds no part of the mesh
         ]
-        document["skins"] = [{"joints": [2, 3], "inverseBindMatrices": first}]
+        document["skins"] = [{"joints": [2, 3, 4], "inverseBindMatrices": first}]
         document["meshes"][0]["primitives"][0]["attributes"].update(
             JOINTS_0=first + 1, WEIGHTS_0=first + 2
         )
 
-    scaled = [100, 0, 0, 0, 0, 100, 0, 0, 0, 0, 100, 0, 0, 0, 0, 1]
-    moved = scaled[:12] + [0, 0, 0, 1]  # the second joint sits 1 m up, so it lifts its corner
-    data = struct.pack("<32f", *scaled, *moved)
+    # Every joint binds at the origin; the second one sits 1 m up, so it lifts its corner.
+    data = struct.pack("<16f", unit, 0, 0, 0, 0, unit, 0, 0, 0, 0, unit, 0, 0, 0, 0, 1) * 3
     data += struct.pack("<16B", 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0)
     data += struct.pack("<16f", 1, 0, 0, 0, 1, 0, 0, 0, 0.5, 0.5, 0, 0, 1, 0, 0, 0)
     path = _append(write_glb(tmp_path / "model.glb", edit), data)
