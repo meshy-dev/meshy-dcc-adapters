@@ -2,6 +2,7 @@
 
 ## 0.1.2 (Unreleased)
 
+- `dcc_diagnostics__screenshot` now returns `unsupported_on_host` at once instead of freezing TouchDesigner for good. Use `touchdesigner_scripting__capture_top` to save a TOP to a PNG.
 - A failed model import now returns a stable error code, with the exception name when TouchDesigner raised one.
 - Bundle Meshy DCC Core 0.4.2: with the background service installed, a gateway started by this connector no longer stops when idle.
 
