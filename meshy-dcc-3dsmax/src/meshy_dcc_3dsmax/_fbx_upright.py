@@ -35,6 +35,8 @@ from meshy_dcc_3dsmax._fbx_time import (
 )
 
 Vector = Tuple[float, ...]
+Props = Dict[str, List[Any]]
+Curve = Tuple[float, bool]  # Its value at time zero, and whether it changes at all.
 Matrix = List[Vector]  # Three rows, applied to column vectors.
 
 _IDENTITY: Matrix = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]
@@ -47,23 +49,25 @@ _AGREEMENT = 0.9
 _CHECKED_KINDS = {"Mesh", "Null", "LimbNode", "Limb", "Root"}
 #: Past the last key of any take, where a controller holds its last value.
 _LATE_FRAME = 100000
+#: Animation keys read per curve; more than nine hours at 30 fps.
+_MAX_KEYS = 1000000
 #: FBX rotation orders: the axes in the order they are applied.
 _ROTATION_ORDERS = {1: (0, 2, 1), 2: (1, 2, 0), 3: (1, 0, 2), 4: (2, 0, 1), 5: (2, 1, 0)}
 
 
 class _Model:
-    def __init__(self, name: str, kind: str, props: Dict[str, List[Any]]) -> None:
+    def __init__(self, name: str, kind: str, props: Props) -> None:
         self.name, self.kind, self.props = name, kind, props
         self.parent = 0
 
 
 class FbxScene:
-    """The nodes of an FBX file, with their rotations at rest and at time zero of every take."""
+    """The nodes of an FBX file, with the properties that differ from rest at time zero of every take."""
 
-    def __init__(self, up: Vector, models: Dict[int, _Model], poses: List[Dict[int, Vector]], top_moves: bool) -> None:
+    def __init__(self, up: Vector, models: Dict[int, _Model], poses: List[Dict[int, Props]], top_moves: bool) -> None:
         self.up, self.models, self.poses, self.top_moves = up, models, poses, top_moves
 
-    def rotations(self, pose: Dict[int, Vector]) -> Dict[int, Matrix]:
+    def rotations(self, pose: Dict[int, Props]) -> Dict[int, Matrix]:
         """World rotation of every node, mirrored where the node's scale is negative."""
         world: Dict[int, Matrix] = {0: _IDENTITY}
         for start in self.models:
@@ -75,7 +79,7 @@ class FbxScene:
                 node = self.models[node].parent
             for node in reversed(chain):
                 model = self.models[node]
-                world[node] = _multiply(world[model.parent], _local_rotation(model, pose.get(node)))
+                world[node] = _multiply(world[model.parent], _local_rotation(dict(model.props, **pose.get(node, {}))))
         return world
 
 
@@ -96,10 +100,10 @@ def read_fbx_scene(file_path: Any) -> Optional[FbxScene]:
 
 
 def _read_scene(handle: Any, wide: bool) -> Optional[FbxScene]:
-    settings: Dict[str, List[Any]] = {}
+    settings: Props = {}
     models: Dict[int, _Model] = {}
-    curve_nodes: Dict[int, Dict[str, List[Any]]] = {}
-    curves: Dict[int, Tuple[Sequence[int], Sequence[float]]] = {}
+    curve_nodes: Dict[int, Props] = {}
+    curves: Dict[int, Curve] = {}
     takes: List[int] = []
     links: List[List[Any]] = []
     for section, (end, count) in _iter_nodes(handle, wide):
@@ -137,12 +141,12 @@ def _read_scene(handle: Any, wide: bool) -> Optional[FbxScene]:
 
 def _read_poses(
     models: Dict[int, _Model],
-    curve_nodes: Dict[int, Dict[str, List[Any]]],
-    curves: Dict[int, Tuple[Sequence[int], Sequence[float]]],
+    curve_nodes: Dict[int, Props],
+    curves: Dict[int, Curve],
     takes: List[int],
     links: List[List[Any]],
-) -> Tuple[List[Dict[int, Vector]], bool]:
-    """Node rotations at rest and at time zero of each take, and whether any top node moves in a take."""
+) -> Tuple[List[Dict[int, Props]], bool]:
+    """The rest pose, the pose at time zero of each take, and whether any top node moves in a take."""
     layer_take = {link[1]: link[2] for link in links if link[2] in takes}
     node_take: Dict[int, int] = {}
     targets: List[Tuple[int, int, str]] = []
@@ -155,30 +159,30 @@ def _read_poses(
             targets.append((child, parent, link[3]))
         elif child in curves and parent in curve_nodes and len(link) > 3 and link[3] in ("d|X", "d|Y", "d|Z"):
             channels.setdefault(parent, {})["XYZ".index(link[3][-1])] = child
-    poses: Dict[int, Dict[int, Vector]] = {take: {} for take in takes}
+    poses: Dict[int, Dict[int, Props]] = {take: {} for take in takes}
     top_moves = False
     for curve_node, model_id, prop in targets:
         if curve_node not in node_take or prop not in ("Lcl Translation", "Lcl Rotation", "Lcl Scaling"):
             continue
         keyed = channels.get(curve_node, {})
         if models[model_id].parent == 0:
-            top_moves = top_moves or any(_varies(curves[curve][1]) for curve in keyed.values())
-        if prop == "Lcl Rotation":
-            angles = list(_vector(models[model_id].props, prop))
+            top_moves = top_moves or any(curves[curve][1] for curve in keyed.values())
+        if prop != "Lcl Translation":
+            values = list(_vector(models[model_id].props, prop, (1.0,) * 3 if prop == "Lcl Scaling" else (0.0,) * 3))
             for axis in range(3):
                 fixed = curve_nodes[curve_node].get("d|" + "XYZ"[axis])
                 if axis in keyed:
-                    angles[axis] = _value_at_zero(*curves[keyed[axis]])
+                    values[axis] = curves[keyed[axis]][0]
                 elif fixed:
-                    angles[axis] = float(fixed[-1])
+                    values[axis] = float(fixed[-1])
             # With several layers, the first one is the base.
-            poses[node_take[curve_node]].setdefault(model_id, tuple(angles))
+            poses[node_take[curve_node]].setdefault(model_id, {}).setdefault(prop, values)
     return [{}] + [poses[take] for take in takes], top_moves
 
 
-def _property_table(handle: Any, wide: bool, end: int) -> Dict[str, List[Any]]:
+def _property_table(handle: Any, wide: bool, end: int) -> Props:
     """The values of a node's ``Properties70`` entries by name."""
-    table: Dict[str, List[Any]] = {}
+    table: Props = {}
     for name, (node_end, count) in _iter_nodes(handle, wide, end):
         if name != "Properties70":
             continue
@@ -190,7 +194,7 @@ def _property_table(handle: Any, wide: bool, end: int) -> Dict[str, List[Any]]:
     return table
 
 
-def _read_curve(handle: Any, wide: bool, end: int) -> Tuple[Sequence[int], Sequence[float]]:
+def _read_curve(handle: Any, wide: bool, end: int) -> Curve:
     times: Sequence[Any] = ()
     values: Sequence[Any] = ()
     for name, _header in _iter_nodes(handle, wide, end):
@@ -200,27 +204,37 @@ def _read_curve(handle: Any, wide: bool, end: int) -> Tuple[Sequence[int], Seque
             values = _read_array(handle)
     if not times or len(times) != len(values):
         raise _FbxReadError("animation curve without matching times and values")
-    return times, values
+    return _value_at_zero(times, values), _differ(min(values), max(values))
 
 
 def _read_array(handle: Any) -> Sequence[Any]:
     code = handle.read(1).decode("ascii")
     count, encoding, size = struct.unpack("<III", handle.read(12))
+    layout = "<{}{}".format(count, {"l": "q"}.get(code, code))
+    if count > _MAX_KEYS:
+        raise _FbxReadError("{} values in one animation curve".format(count))
     data = handle.read(size)
-    return struct.unpack("<{}{}".format(count, {"l": "q"}.get(code, code)), zlib.decompress(data) if encoding else data)
+    if encoding:
+        # A damaged or hostile file may unpack to far more than it declares.
+        data = zlib.decompressobj().decompress(data, struct.calcsize(layout) + 1)
+    if len(data) != struct.calcsize(layout):
+        raise _FbxReadError("animation curve of another length than declared")
+    return struct.unpack(layout, data)
 
 
 def _value_at_zero(times: Sequence[int], values: Sequence[float]) -> float:
+    """The value at time zero, or NaN when only the interpolation between two keys would tell.
+
+    NaN spreads to every node below, and nodes without a known rotation are not used as evidence.
+    """
     after = next((i for i, time in enumerate(times) if time >= 0), len(times) - 1)
-    if after == 0 or times[after] <= 0:
+    if after == 0 or times[after] <= 0 or not _differ(values[after - 1], values[after]):
         return values[after]
-    share = -times[after - 1] / float(times[after] - times[after - 1])
-    return values[after - 1] + share * (values[after] - values[after - 1])
+    return math.nan
 
 
-def _varies(values: Sequence[float]) -> bool:
-    low, high = min(values), max(values)
-    return high - low > 1e-4 * max(1.0, abs(low), abs(high))
+def _differ(a: float, b: float) -> bool:
+    return abs(a - b) > 1e-4 * max(1.0, abs(a), abs(b))
 
 
 # ── rotations ──────────────────────────────────────────────────────────────
@@ -242,14 +256,12 @@ def _euler(angles: Sequence[float], order: int = 0) -> Matrix:
     return result
 
 
-def _vector(props: Dict[str, List[Any]], name: str, default: Vector = (0.0, 0.0, 0.0)) -> Vector:
+def _vector(props: Props, name: str, default: Vector = (0.0, 0.0, 0.0)) -> Vector:
     return tuple(float(value) for value in props.get(name, default)[:3])
 
 
-def _local_rotation(model: _Model, angles: Optional[Vector]) -> Matrix:
-    props = model.props
-    if angles is None:
-        angles = _vector(props, "Lcl Rotation")
+def _local_rotation(props: Props) -> Matrix:
+    angles = _vector(props, "Lcl Rotation")
     if props.get("RotationActive", [0])[-1]:
         # FBX applies the rotation order and the pre- and post-rotation only when this is set.
         rotation = _euler(angles, int(props.get("RotationOrder", [0])[-1]))
@@ -258,7 +270,7 @@ def _local_rotation(model: _Model, angles: Optional[Vector]) -> Matrix:
         rotation = _multiply(rotation, undone)
     else:
         rotation = _euler(angles)
-    signs = [math.copysign(1.0, value) for value in _vector(props, "Lcl Scaling", (1.0, 1.0, 1.0))]
+    signs = [math.copysign(1.0, value) if value == value else value for value in _vector(props, "Lcl Scaling", (1.0, 1.0, 1.0))]
     return [tuple(value * sign for value, sign in zip(row, signs)) for row in rotation]
 
 
@@ -329,6 +341,8 @@ def _file_up_in_scene(nodes: Sequence[Any], scene: FbxScene, animated: bool) -> 
             agreed.append(found)
     # A moving node on its own agrees with itself in any pose; only the right pose gives a clean axis.
     clean = [up for up in agreed if _same(up, _SCENE_UP) or _same(up, _LYING_UP)]
+    if clean and not all(_same(up, clean[0]) for up in clean):
+        return None  # Which take 3ds Max imported decides, and the nodes do not say.
     return next(iter(clean + agreed), None)
 
 
@@ -341,7 +355,7 @@ def _carried(rotation: Matrix, rows: Sequence[Vector], up: Vector) -> Optional[V
         if length < 1e-9:
             return None
         result = [total + share * value / length for total, value in zip(result, row)]
-    return tuple(result)
+    return None if any(math.isnan(value) for value in result) else tuple(result)
 
 
 def _same(a: Vector, b: Vector) -> bool:

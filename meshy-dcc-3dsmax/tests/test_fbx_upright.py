@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 from test_fbx_time import _double_property, _FbxWriter, _int_property, _long_property, _property_entry, _string_property
 
-from meshy_dcc_3dsmax import _executor
+from meshy_dcc_3dsmax import _executor, _fbx_upright
 
 SKILLS = Path(__file__).resolve().parents[1] / "src" / "meshy_dcc_3dsmax" / "skills"
 SCRIPT = str(SKILLS / "3dsmax-import-to-scene" / "action_import_to_scene.py")
@@ -34,11 +34,12 @@ TO_Y_UP = [(1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (0.0, 1.0, 0.0)]
 
 
 class Model:
-    def __init__(self, name, parent=None, kind="LimbNode", t=(0, 0, 0), r=(0, 0, 0), s=(1, 1, 1), pre=None, takes=()):
+    def __init__(self, name, parent=None, kind="LimbNode", t=(0, 0, 0), r=(0, 0, 0), s=(1, 1, 1), pre=None, takes=(), take_scale=None):
         self.name, self.parent, self.kind, self.pre = name, parent, kind, pre
         self.t, self.r, self.s = t, r, s
         #: One list of (frame, (rx, ry, rz)) keys per take.
         self.takes = takes
+        self.take_scale = take_scale  # A scale every take holds throughout, unlike the one at rest.
 
 
 def _array(code, fmt, values):
@@ -95,6 +96,16 @@ def _write_fbx(path, models, up=1, takes=0):
 
                     simple("AnimationCurve", curves + 1 + axis, keys)
                     links.append(("OP", curves + 1 + axis, curves, "d|" + "XYZ"[axis]))
+                if model.take_scale:
+                    held = {"d|" + "XYZ"[axis]: float(v) for axis, v in enumerate(model.take_scale)}
+
+                    def scale(held=held):
+                        for key, value in held.items():
+                            _property_entry(writer, key, _double_property(value))
+
+                    simple("AnimationCurveNode", curves + 5, lambda: writer.node("Properties70", children=scale))
+                    links.append(("OO", curves + 5, 2000 + take, None))
+                    links.append(("OP", curves + 5, ids[model.name], "Lcl Scaling"))
 
     def connections():
         for kind, child, parent, prop in links:
@@ -153,11 +164,12 @@ class Node:
 
     def _local(self, frame):
         model = self.model
-        angles = model.r
+        angles, scale = model.r, model.s
         if model.takes and self.take is not None:
+            scale = model.take_scale or scale
             keys = model.takes[self.take]
             angles = [a for f, a in keys if f <= max(frame, keys[0][0])][-1]
-        linear = _times([tuple(v * model.s[i] for v in row) for i, row in enumerate(IDENTITY)], _euler(angles))
+        linear = _times([tuple(v * scale[i] for v in row) for i, row in enumerate(IDENTITY)], _euler(angles))
         return _times(linear, _euler(model.pre)) if model.pre else linear
 
     def world(self, frame):
@@ -387,6 +399,38 @@ def test_a_moving_top_node_does_not_matter_without_animation(host, load):
     _assert_upright(host)
 
 
+def test_a_take_that_mirrors_the_top_node_is_turned(host, load):
+    result = load([Model("Crate", kind="Mesh", takes=[[(0, (0, 0, 0))]], take_scale=(1, -1, 1))], takes=1)
+
+    assert _orientation_warnings(result) == []
+    _assert_upright(host)
+
+
+def test_a_pose_between_two_keys_is_no_evidence(host, load):
+    # Held at 90 degrees until frame 10; blending the keys would read this lying model as upright.
+    result = load([Model("Hips", takes=[WAVE, [(-10, (90, 0, 0)), (10, (-90, 0, 0))]])], takes=2)
+
+    (message,) = _orientation_warnings(result)
+    assert "Could not confirm" in message
+
+
+def test_takes_that_disagree_about_the_direction_are_no_evidence(host, load):
+    # The scene plays the second take, lying; read with the first one, the same node looks upright.
+    result = load([Model("Hips", takes=[[(0, (-90, 0, 0)), (9, (0, 0, 0))], [(0, (0, 0, 0)), (9, (9, 0, 0))]])], takes=2)
+
+    (message,) = _orientation_warnings(result)
+    assert "Could not confirm" in message
+
+
+def test_a_curve_that_unpacks_to_more_than_it_declares_is_not_read(tmp_path):
+    data = zlib.compress(b"\0" * 5_000_000)
+    for count in (1, 2**31):
+        path = tmp_path / "curve"
+        path.write_bytes(b"d" + struct.pack("<III", count, 1, len(data)) + data)
+        with path.open("rb") as handle, pytest.raises(_fbx_upright._FbxReadError):
+            _fbx_upright._read_array(handle)
+
+
 def test_a_model_that_cannot_be_turned_is_reported(host, load):
     result = load([Model("Hips", takes=[WAVE, STEP])], takes=2)
 
@@ -485,10 +529,11 @@ def test_a_scaled_system_unit_keeps_the_users_unit_setting(host, load):
     assert host.during["ConvertUnit"] == "mm"
 
 
-def test_selection_and_time_slider_stay(host, load):
+@pytest.mark.parametrize("timeline_mode", ["off", "source", "union"])
+def test_selection_and_time_slider_stay(host, load, timeline_mode):
     user_box = host.objects[0]
 
-    load(*SHAPES["several-takes"])
+    load(*SHAPES["several-takes"], extra={"timeline_mode": timeline_mode})
 
     assert host.selection == [user_box]
     assert host.sliderTime == 12.0

@@ -135,10 +135,10 @@ def _import_to_scene(
         # Also when the importer raises after it changed the frame rate.
         if _timeline_mode(request_obj) == "off":
             restored = _restore_timeline(runtime, timeline_before)
-            if format_name == "fbx" and _slider_frame(runtime) != slider_before:
+        if format_name == "fbx":
+            if _slider_frame(runtime) != slider_before:
                 with contextlib.suppress(Exception):  # Moving the slider must not fail a finished import.
                     runtime.sliderTime = slider_before
-        if format_name == "fbx":
             _restore_selection(runtime, selected)
     warnings.extend(restored)
     data = dispatch_result.get("data")
