@@ -38,7 +38,7 @@ jobs:
       - name: Meshy DCC Core for Linux
         env:
           GH_TOKEN: ${{ github.token }}
-          CORE_RUN: "51771787564"
+          CORE_RUN: "51821585056"
         run: |
           mkdir -p core
           if gh release download --repo meshy-dev/meshy-dcc-core --dir core \
@@ -50,8 +50,8 @@ jobs:
           gh run download "$CORE_RUN" --repo meshy-dev/meshy-dcc-core --name release-linux-x86_64 --dir artifact
           mv artifact/out/* core/
           shasum -a 256 -c <<'SUMS'
-          de22c41af3ba1a48240e5e134d4189ea531669ad27f891009a98f4565c764d42  core/meshy-dcc
-          db1664164d37e84955cf0940ce34a08912f7375ab1ee99613135fbece893a31f  core/meshy_dcc_core-0.4.3-cp38-abi3-manylinux_2_28_x86_64.whl
+          25b26c26e177ee9acfce1087726b6c0a6bcdf3f4d49daaa3f0309d3add5a9490  core/meshy-dcc
+          e2d44d87de880a8d7d54e9bcb8db25fd329d87f27124ec31dd240a16783d5fb3  core/meshy_dcc_core-0.4.3-cp38-abi3-manylinux_2_28_x86_64.whl
           SUMS
 
       - name: Build

@@ -214,7 +214,7 @@ def loads_public_report(value):
 DCC_TYPE = "blender"
 COMMAND = "meshy-dcc-blender"
 MIN_BLENDER_VERSION = (4, 5)
-MIN_CORE_VERSION = "0.2.0"
+MIN_CORE_VERSION = "0.4.3"
 STARTUP_SCRIPT_NAME = "meshy_dcc_blender_startup.py"
 DEFAULT_RECEIPT_PATH = Path.home() / ".meshy-dcc" / "receipts" / "blender.json"
 LIFECYCLE_COMMANDS = ("install", "status", "verify", "uninstall", "upgrade")
