@@ -392,6 +392,13 @@ def test_a_file_whose_top_node_moves_is_converted_by_3ds_max(host, load):
     _assert_upright(host, 10)
 
 
+def test_a_rest_pose_unlike_the_take_does_not_count(host, load):
+    result = load([Model("Hips", r=(90, 0, 0), takes=[[(0, (0, 0, 0)), (10, (40, 0, 0))]])], takes=1)
+
+    assert _orientation_warnings(result) == []
+    _assert_upright(host)
+
+
 def test_a_moving_top_node_does_not_matter_without_animation(host, load):
     result = load([Model("Hips", takes=[WAVE, STEP])], takes=2, extra={"animation": False})
 

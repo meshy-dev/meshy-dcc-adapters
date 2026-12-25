@@ -323,8 +323,9 @@ def _file_up_in_scene(nodes: Sequence[Any], scene: FbxScene, animated: bool) -> 
     pairs = sorted(_matching_nodes(nodes, scene), key=lambda pair: scene.models[pair[0]].parent != 0)
     with _at_frame(0):
         placed = [(model_id, _rows(node)) for model_id, node in pairs]
-    # 3ds Max plays the last take; without animation the nodes are at rest.
-    for pose in reversed(scene.poses) if animated else scene.poses[:1]:
+    # With animation the nodes follow a take, the last one so far as measured; without it they are at rest.
+    takes = scene.poses[1:] if animated else []
+    for pose in reversed(takes or scene.poses[:1]):
         rotations = scene.rotations(pose)
         top, all_nodes = [], []
         for model_id, rows in placed:
