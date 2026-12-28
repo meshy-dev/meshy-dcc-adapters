@@ -437,6 +437,7 @@ def test_a_bones_only_copy_that_does_not_work_is_replaced_by_the_whole_take(host
     assert "animation_problems" not in result["data"]["extra"]
     assert result["data"]["extra"]["imported_animations"] == NAMES
     assert result["data"]["warnings"] == []
+    assert host.sceneMaterials == ["the user's", ours(host)["Body"].material]
 
 
 # ── names ──────────────────────────────────────────────────────────────────
@@ -471,6 +472,22 @@ def test_odd_names_come_back_as_the_file_has_them(host, send):
     assert host.AnimLayerManager.names()[3:] == ["Action", "x" * 64, "Walk_2"]
 
 
+def test_only_layers_that_have_to_change_are_switched(host, send):
+    # Each time 3ds Max goes through every layer of every bone: with 30 animations that adds up to minutes.
+    manager, writes = host.AnimLayerManager, []
+    mute = manager.setLayerMute
+    manager.setLayerMute = lambda index, muted: writes.append((index, manager.getLayerMute(index), muted)) or mute(index, muted)
+    names = ["Take {}".format(number) for number in range(12)]
+
+    result = send(host, rig([WAVE, STEP, SPIN] * 4), names)
+    imported, writes[:] = list(writes), []
+
+    assert result["data"]["extra"]["imported_animations"] == names
+    assert all(before != after for _index, before, after in imported) and len(imported) <= 2 * len(names)
+    assert switch(animation="Take 7")["success"]
+    assert [muted for _index, _before, muted in writes] == [True, False]
+
+
 def test_two_animations_of_the_same_name_both_arrive(host, send):
     result = send(host, names=["Run", "Run", "Jump"])
 
@@ -488,7 +505,7 @@ def test_what_the_user_had_stays_as_it_was(host, send):
 
     after = host.state()
     for key in before:
-        if key in ("nodes", "layers"):
+        if key in ("nodes", "layers", "materials"):
             assert after[key][: len(before[key])] == before[key]
         elif key == "muted":
             assert {name: after[key][name] for name in before[key]} == before[key]

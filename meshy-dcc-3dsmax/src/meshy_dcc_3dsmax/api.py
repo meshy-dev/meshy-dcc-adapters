@@ -126,7 +126,8 @@ def with_max(func: Callable) -> Callable:
         try:
             return func(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001
-            logger.error("Error in %s: %s", func.__name__, exc)
+            # 3ds Max quotes names from the scene in its errors. The result has the text, the log only the kind.
+            logger.error("Error in %s: %s", func.__name__, type(exc).__name__)
             return max_from_exception(exc)
 
     return wrapper

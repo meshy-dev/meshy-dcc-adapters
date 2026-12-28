@@ -110,8 +110,14 @@ its undo history when it imports a file. To remove the model, delete
 The scene does not depend on the imported file afterwards, so the caller may
 delete it: every texture a new bitmap reads, including what the FBX importer
 extracts into a `.fbm` folder, is copied into
-`<project>/sceneassets/images/<asset_id>/` and the bitmap repointed. A texture
-that cannot be copied is reported as `missing_textures`.
+`<project>/sceneassets/images/<asset_id>/` and the bitmap repointed. 3ds Max
+opens an image by the ending of its name, so a copy gets the ending of what the
+file really is: JPEG data named `skin.png` becomes `skin.jpg`. A texture that
+cannot be copied is reported as `missing_textures`.
+
+The bones of an FBX come in as dummies. They are shown as small boxes, 2% of the
+model's height, without the lines between them. Other nodes in the scene keep
+their display.
 
 With `material_mode: as_authored`, the textures in `descriptor.extra.textures`
 (`base_color`, `metallic`, `roughness`, `normal`, `emission`, `height`) become

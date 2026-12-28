@@ -4,10 +4,13 @@
 - The first layer of every node is called "Base Layer".
 - ``addLayer`` works its way down from every node it is given that lacks the layer, so passing a whole skeleton gives
   a bone as many copies as it has ancestors in the list, itself included. Passing the top nodes gives every bone one.
+- ``sceneMaterials`` keeps the material of a deleted node until it is updated.
 - The importer reads the last take of the file it is given, and leaves names alone that the scene already has.
 
-Not measured, so a guess: ``deleteLayerNodes`` takes one copy off each node it is given, and a layer that no node has
-any more is gone from the scene.
+- ``deleteLayerNodes`` takes the layer off each node it is given, and it is gone from the scene once no node has it.
+  Deleting the nodes themselves leaves it in the scene.
+
+Not measured, so a guess: ``deleteLayerNodes`` takes off one copy at a time.
 """
 
 from __future__ import annotations
@@ -34,6 +37,8 @@ def read_models(path):
     second = NEW_SECOND if new_clock else SECOND
     links = [fbx._values(record) for root in fbx._root(b"Connections") for record in fbx._below(root)]
     stacks = [object_id for object_id, record in values.items() if record.name == b"AnimationStack"]
+    # A take without a name comes in without its animation.
+    named = bool(stacks) and bool(fbx._values(values[stacks[-1]], 2)[1].split(b"\0")[0].strip())
 
     def below(parent, name, prop=None):
         found = [link[1] for link in links if link[2] == parent and (prop is None or link[3:] == [prop])]
@@ -51,7 +56,7 @@ def read_models(path):
         _id, name, kind = fbx._values(record, 3)
         shapes = below(object_id, b"Geometry")
         keys = []
-        for layer in below(stacks[-1], b"AnimationLayer") if stacks else ():
+        for layer in below(stacks[-1], b"AnimationLayer") if named else ():
             for node in set(below(layer, b"AnimationCurveNode")) & set(below(object_id, b"AnimationCurveNode", b"Lcl Rotation")):
                 tracks = []
                 for axis in (b"d|X", b"d|Y", b"d|Z"):
@@ -140,8 +145,7 @@ class Manager:
         self.weird = lambda *_: False  # Another way for addLayer to behave: does the whole call when it returns true.
 
     def names(self):
-        used = {name for node in self.runtime.objects if getattr(node, "layers", None) for name, _ in node.layers[0]}
-        return [name for name in self.order if name in used]
+        return list(self.order)
 
     def getLayerCount(self):  # noqa: N802 - pymxs naming.
         return len(self.names())
@@ -161,12 +165,13 @@ class Manager:
                 node.layers = [[(BASE, controller)] for controller in own]
         self._know(BASE)
 
+    def _used(self, name):
+        return any(name == known for node in self.runtime.objects for known, _ in (getattr(node, "layers", None) or [[]])[0])
+
     def _know(self, name):
-        if name not in self.names():
-            self.order = [known for known in self.order if known != name] + [name]
-            self.muted.pop(name, None)
-        elif name not in self.order:
+        if name not in self.order:
             self.order.append(name)
+            self.muted.pop(name, None)
 
     def give(self, node, name):
         for track in node.layers:
@@ -174,11 +179,11 @@ class Manager:
 
     def addLayer(self, name, nodes, _same_type):  # noqa: N802 - pymxs naming.
         assert name
-        if name not in self.names():
-            self.order = [known for known in self.order if known != name] + [name]
-            self.muted.pop(name, None)
         if self.weird(self, name, nodes):
+            if self._used(name):
+                self._know(name)
             return
+        self._know(name)
         lacking = [node for node in nodes if all(known != name for known, _ in node.layers[0])]
         for node in lacking:
             for other in self.runtime.objects:
@@ -198,6 +203,8 @@ class Manager:
                 place = next((i for i, (known, _) in enumerate(track) if known == name), None)
                 if place is not None:
                     del track[place]
+        if not self._used(name):
+            self.order.remove(name)
 
     def deleteLayer(self, index):  # noqa: N802 - pymxs naming.
         raise AssertionError("no node should be left with {}".format(self._name(index)))
@@ -238,6 +245,7 @@ class LayerMax(_Max):
         super().__init__()
         self.AnimLayerManager, self.LayerManager = Manager(self), Collections()
         self.known, self.imported, self.calls, self.fail_at = {}, [], [], None
+        self.sceneMaterials = ["the user's"]
         self.quietly_static = lambda path: False  # Whether the importer drops the animation of this file.
         for target, names in (
             (self, ("execute", "importFile", "delete", "setUserProp", "select", "classOf")),
@@ -281,15 +289,13 @@ class LayerMax(_Max):
             automatic=self.automatic,
             time=(self.sliderTime, self.frameRate, self.animationRange.start, self.animationRange.end),
             collections=list(self.LayerManager.known),
+            materials=list(self.sceneMaterials),
         )
 
     # ── what pymxs offers ──
 
     def Array(self, *items):  # noqa: N802 - pymxs naming.
         return list(items)
-
-    def classOf(self, thing):  # noqa: N802 - pymxs naming.
-        return thing
 
     def getDir(self, _which):  # noqa: N802 - pymxs naming.
         return self.images
@@ -306,6 +312,10 @@ class LayerMax(_Max):
 
     def isValidNode(self, node):  # noqa: N802 - pymxs naming.
         return node in self.objects
+
+    def updateSceneMaterialLib(self):  # noqa: N802 - pymxs naming.
+        used = [node.material for node in self.objects]
+        self.sceneMaterials = [known for known in self.sceneMaterials if known == "the user's" or known in used]
 
     def delete(self, node):
         self.objects.remove(node)
@@ -359,6 +369,10 @@ class LayerMax(_Max):
         for place in range(first, len(self.objects)):
             plain = self.objects[place]
             node = LayerNode(self, plain.model, plain.handle, plain.parent, plain.take, plain.turn)
+            node.still = plain.still
+            if found[node.name]["kind"] == "Mesh":
+                node.material = "{} of {}".format(node.name, path)
+                self.sceneMaterials.append(node.material)
             node.modifiers = ["Skin"] if found[node.name]["skinned"] and self.params["Skin"] else []
             for other in self.objects[place + 1 :]:
                 if other.parent is plain:

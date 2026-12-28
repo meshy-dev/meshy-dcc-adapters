@@ -52,7 +52,7 @@ from meshy_dcc_3dsmax._animation_layers import (
     scene_layers,
     top_nodes,
 )
-from meshy_dcc_3dsmax._display_utils import assign_nodes_to_layer
+from meshy_dcc_3dsmax._display_utils import assign_nodes_to_layer, make_bones_small
 from meshy_dcc_3dsmax._fbx_time import _frame_value, _set_scene_timeline, apply_source_timeline, scene_time_settings
 from meshy_dcc_3dsmax._fbx_upright import (
     fbx_moves,
@@ -214,8 +214,10 @@ class _SceneBefore:
         nodes = _new_scene_nodes(runtime, self.nodes)
         with contextlib.suppress(Exception):
             remove_new_layers(runtime, self.animation_layers, nodes)
-        # Their materials go with them.
         delete_nodes(runtime, nodes)
+        with contextlib.suppress(Exception):
+            # The scene keeps listing the materials of deleted nodes until it is told to look again.
+            runtime.updateSceneMaterialLib()
         with contextlib.suppress(Exception):
             if self.collection:
                 runtime.LayerManager.deleteLayerByName(self.collection)
@@ -334,6 +336,12 @@ def _import_variant(
             top_nodes(imported_nodes) if layered else imported_nodes,
         )
     )
+    if format_name == "fbx":
+        try:
+            make_bones_small(runtime, imported_nodes)
+        except Exception as exc:  # noqa: BLE001 - the nodes are already in the scene
+            message = "The display of the bones could not be changed ({})".format(_exception_name(exc))
+            warnings.append(ImportWarning(code=ImportWarningCode.UNSUPPORTED_FEATURE, message=message))
     folder: List[str] = []
 
     def target_dir() -> str:
@@ -466,6 +474,8 @@ def _add_layers(
         rig.layers = []
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+        with contextlib.suppress(Exception):  # A take that was imported whole brought materials along.
+            runtime.updateSceneMaterialLib()
         _restore_slider(runtime, slider)
         _restore_selection(runtime, selected)
     if not rig.layers:
@@ -1028,12 +1038,36 @@ def _texture_dir(runtime: Any, asset_id: str) -> str:
     return os.path.join(images, re.sub(r"[^A-Za-z0-9_.-]", "_", asset_id))
 
 
+#: How image files begin, with the endings they may have.
+_IMAGE_TYPES = (
+    (b"\x89PNG\r\n\x1a\n", (".png",)),
+    (b"\xff\xd8\xff", (".jpg", ".jpeg", ".jpe")),
+    (b"GIF8", (".gif",)),
+    (b"II*\0", (".tif", ".tiff")),
+    (b"MM\0*", (".tif", ".tiff")),
+    (b"\x76\x2f\x31\x01", (".exr",)),
+    (b"BM", (".bmp",)),
+)
+_IMAGE_ENDINGS = {ending for _start, endings in _IMAGE_TYPES for ending in endings}
+
+
+def _image_name(source: str) -> Tuple[str, str]:
+    """The name of the image *source* and the ending it should have: 3ds Max opens nothing when that is wrong."""
+    stem, suffix = os.path.splitext(os.path.basename(source))
+    with open(source, "rb") as image:
+        start = image.read(8)
+    for signature, endings in _IMAGE_TYPES:
+        if start.startswith(signature) and suffix.lower() not in endings:
+            return (stem if suffix.lower() in _IMAGE_ENDINGS else stem + suffix), endings[0]
+    return stem, suffix
+
+
 def _copy_out(source: str, target_dir: str) -> str:
     """Copy *source* into *target_dir*, reusing an identical copy, and return the copy's path."""
     if not os.path.isfile(source):
         raise FileNotFoundError("no file at {}".format(source))
     os.makedirs(target_dir, exist_ok=True)
-    stem, suffix = os.path.splitext(os.path.basename(source))
+    stem, suffix = _image_name(source)
     target = os.path.join(target_dir, stem + suffix)
     index = 1
     while os.path.exists(target):

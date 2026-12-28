@@ -16,6 +16,7 @@ As measured in 3ds Max 2027:
   layer once for every ancestor in the list as well, so only the topmost nodes
   are passed, and the result is counted on every bone.
 - A layer with an empty name breaks the controllers that have it.
+- The importer leaves out the animation of a take without a name.
 
 This file needs only 3ds Max and the standard library, so that a plugin without
 the rest of this package can take it along. Animation names are chosen by
@@ -272,7 +273,9 @@ class LayeredRig:
         except ValueError:
             raise LayerError("an animation layer of the model is gone") from None
         for place, index in enumerate(places):
-            manager.setLayerMute(index, place != number)
+            # Only what changes: a write takes longer the more layers there are, a second with 30 of them.
+            if bool(manager.getLayerMute(index)) != (place != number):
+                manager.setLayerMute(index, place != number)
         # New keys go into the active layer.
         manager.setLayerActiveNodes(places[number], _array(self.runtime, self.nodes))
         if any(bool(manager.getLayerMute(index)) != (place != number) for place, index in enumerate(places)):
@@ -477,6 +480,9 @@ class _Record(NamedTuple):
     end: int
 
 
+#: A take called "Take".
+_TAKE_NAME = b"Take\x00\x01AnimStack"
+
 #: A change to one record: ``None`` leaves it out, otherwise its properties and how to change each record below.
 _Change = Callable[["_Record"], Optional[Tuple[bytes, Optional[Callable]]]]
 
@@ -489,7 +495,8 @@ def animation_copy(source: str, *, bones_only: bool, start: float) -> Optional[s
 
     With *bones_only* the copy has no meshes, skins, materials or textures;
     ``None`` when that would lose a movement, since a mesh that is not skinned
-    moves by itself, and one with something below it carries that along.
+    moves by itself, and one with something below it carries that along. A take
+    without a name gets one, since 3ds Max would leave out its animation.
     Returns the path of the copy, or *source* when nothing has to change.
     """
     with open(source, "rb") as handle, contextlib.closing(
@@ -499,7 +506,7 @@ def animation_copy(source: str, *, bones_only: bool, start: float) -> Optional[s
         dropped, by = fbx.mesh_objects() if bones_only else set(), round(start * fbx.second)
         if dropped is None:
             return None
-        if not dropped and not by:
+        if not dropped and not by and not any(map(fbx.is_nameless_take, fbx.objects)):
             return source
         target = source + (".bones.fbx" if bones_only else ".zero.fbx")
         with open(target, "wb") as out:
@@ -627,6 +634,9 @@ class _Fbx:
                 break
         return values
 
+    def is_nameless_take(self, record: _Record) -> bool:
+        return record.name == b"AnimationStack" and not self._values(record, 2)[1].partition(b"\0")[0].strip()
+
     def mesh_objects(self) -> Optional[Set[int]]:
         """The objects a skeleton does without, or ``None`` when a mesh matters to the movement."""
         kinds, meshes, attributes = {}, set(), set()
@@ -709,7 +719,12 @@ class _Fbx:
             if self._values(record, 1)[0] in dropped:
                 return None
             shift = {b"AnimationCurve": keys, b"AnimationStack": times}.get(record.name) if start else None
-            return as_it_is(record)[0], shift or as_it_is
+            props = as_it_is(record)[0]
+            if self.is_nameless_take(record):
+                # The number of the object, its name, and its kind.
+                old = 9 + 5 + struct.unpack_from("<I", props, 10)[0]
+                props = props[:9] + b"S" + struct.pack("<I", len(_TAKE_NAME)) + _TAKE_NAME + props[old:]
+            return props, shift or as_it_is
 
         def keys(record: _Record) -> Tuple[bytes, Any]:
             props = as_it_is(record)[0]

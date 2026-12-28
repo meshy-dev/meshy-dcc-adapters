@@ -94,7 +94,8 @@ Ask your agent to switch, or use 3ds Max's own toolbar, opened with
   export the selection as FBX with **Animation** and **Bake Animation** on, over
   the frames of the animation. Without **Bake Animation** most of the movement is
   lost. Do this once for each animation.
-- **Delete.** Deleting the model removes its layers.
+- **Delete.** Deleting the model leaves its layers in the layer list, where they
+  do nothing. A model you send later gets the next free names, such as `Walk_2`.
 
 A layer holds the position, rotation and scale of the nodes. When an animation
 also changes something else, such as the morph targets of a face, that part is

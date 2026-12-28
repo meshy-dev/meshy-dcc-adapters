@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import math
 import re
 import struct
 import sys
@@ -233,9 +234,23 @@ class Node:
         self.runtime, self.model, self.handle, self.parent = runtime, model, handle, parent
         self.name, self.material, self.take = model.name, None, take
         self.turn, self.origin, self.locked, self.pinned = conversion, None, False, False
+        self.still = False  # In the pose the take starts with, but without its keys.
+        #: As measured in 3ds Max 2027: every bone is a cube with a side of 1, times the scale, and shows its links only.
+        self.showLinks = self.showLinksOnly = model.kind != "Mesh"
+        self.boxsize = P3(1, 1, 1)
+
+    @property
+    def min(self):
+        x, y, z = self.world(self.runtime.now)[3]
+        return P3(x - 1, y - 1, z)
+
+    @property
+    def max(self):
+        x, y, z = self.world(self.runtime.now)[3]
+        return P3(x + 1, y + 1, z + 180)
 
     def _local(self, frame):
-        model = self.model
+        model, frame = self.model, 0 if self.still else frame
         angles, scale = model.r, model.s
         if model.takes and self.take is not None:
             scale = model.take_scale or scale
@@ -348,6 +363,14 @@ class _Max:
     def select(self, nodes):
         self.selection = list(nodes)
 
+    def classOf(self, thing):  # noqa: N802 - pymxs naming.
+        if isinstance(thing, Node):
+            return "Editable_mesh" if thing.model.kind == "Mesh" else "Dummy"
+        return thing
+
+    def superClassOf(self, thing):  # noqa: N802 - pymxs naming.
+        return "GeometryClass" if self.classOf(thing) == "Editable_mesh" else "helper"
+
     def getClassInstances(self, _cls):  # noqa: N802 - pymxs naming.
         return []
 
@@ -369,9 +392,11 @@ class _Max:
             conversion = TO_Z_UP if self.up == 1 else TO_Y_UP
         nodes = {}
         for model in self.models:
-            take = self.takes - 1 if animated else None
+            take = self.takes - 1 if self.takes else None
             self.last_handle += 1
             nodes[model.name] = Node(self, model, self.last_handle, nodes.get(model.parent), take, conversion)
+            # As measured in 3ds Max 2027: without animation, the nodes stand as at frame 0 of the last take.
+            nodes[model.name].still = not animated
         self.objects.extend(nodes.values())
         self.selection = list(nodes.values())
         self.after_import(nodes)
@@ -521,6 +546,30 @@ def test_a_moving_top_node_does_not_matter_without_animation(host, load):
 
     assert _orientation_warnings(result) == []
     _assert_upright(host)
+
+
+@pytest.mark.parametrize("animation", [False, True])
+def test_a_rest_pose_unlike_every_take_brings_no_warning(host, load, animation):
+    models = _rig([WAVE, STEP], STILL)
+    for model in models[2:]:
+        model.r = (75, 40, 110)
+
+    result = load(models, takes=2, extra={"include_animation": animation})
+
+    assert _orientation_warnings(result) == []
+    _assert_upright(host)
+
+
+@pytest.mark.parametrize("animation", [False, True])
+def test_a_model_that_lies_in_the_pose_of_a_take_is_reported(host, load, animation):
+    models = _rig([WAVE, STEP], STILL)
+    for model in models[2:]:
+        model.r = (75, 40, 110)
+    host.after_import = lambda nodes: [setattr(node, "locked", True) for node in nodes.values()]
+
+    (message,) = _orientation_warnings(load(models, takes=2, extra={"include_animation": animation}))
+
+    assert "is not upright" in message
 
 
 def test_a_take_that_mirrors_the_top_node_is_turned(host, load):
@@ -909,3 +958,48 @@ def test_the_import_fbx_tool_brings_skinning_and_restores_the_settings(host, tmp
     assert result["success"] is True, result
     assert (host.during["Skin"], host.during["Shape"], host.during["UpAxis"]) == (True, True, "Z")
     assert host.params == host.USER
+
+
+# ── what the viewport shows ────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("shape", ["rig-only", "one-take", "several-takes"])
+def test_bones_are_small_boxes_without_lines(host, load, shape):
+    models, takes = SHAPES[shape]
+    users = Node(host, Model("user_dummy"), 99, None, None, IDENTITY)
+    host.objects.append(users)
+
+    result = load(models, takes=takes)
+
+    assert result["success"]
+    bones = [node for node in host.objects[2:] if node.model.kind != "Mesh"]
+    assert len(bones) == 3
+    for bone in bones:
+        assert (bone.showLinks, bone.showLinksOnly) == (False, False)
+        scale = max(math.sqrt(sum(value * value for value in row)) for row in bone.world(0)[:3])
+        size = bone.boxsize
+        assert [side * scale for side in (size.x, size.y, size.z)] == pytest.approx([0.02 * 180] * 3)
+    assert (users.showLinks, users.showLinksOnly, users.boxsize.x) == (True, True, 1)
+
+
+def test_bones_without_a_mesh_are_sized_by_the_skeleton(host, load):
+    load([Model("Hips", kind="LimbNode", t=(0, 1, 0)), Model("Head", "Hips", t=(0, 49, 0)), Model("Hand", "Hips", t=(9, 0, 0))])
+
+    assert [node.boxsize.x for node in _imported(host)] == pytest.approx([0.98] * 3)
+    assert not any(node.showLinksOnly for node in _imported(host))
+
+
+def test_a_single_bone_keeps_its_box(host, load):
+    result = load([Model("Hips", kind="LimbNode")])
+
+    (bone,) = _imported(host)
+    assert result["success"] and bone.boxsize.x == 1 and not bone.showLinksOnly
+
+
+def test_a_bone_whose_display_cannot_be_changed_does_not_fail_the_import(host, load):
+    host.classOf = lambda _thing: (_ for _ in ()).throw(RuntimeError("no class"))
+
+    result = load(*SHAPES["one-take"])
+
+    assert result["success"]
+    assert "The display of the bones could not be changed (RuntimeError)" in [w["message"] for w in result["data"]["warnings"]]

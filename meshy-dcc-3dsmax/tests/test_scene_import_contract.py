@@ -74,6 +74,9 @@ class _Runtime:
         assert cls is self.BitmapTexture
         return list(self.bitmaps)
 
+    def classOf(self, _thing):  # noqa: N802 - pymxs naming.
+        return "Editable_mesh"
+
     def openBitMap(self, path, gamma=None):  # noqa: N802 - pymxs naming.
         return ("bitmap", path, gamma)
 
@@ -368,6 +371,62 @@ def test_textures_the_importer_references_are_copied_into_the_project(tmp_path, 
     assert imported[0].filename == str(kept)
     assert kept.read_bytes() == b"extracted from the fbx"
     assert users_bitmap.filename == str(tmp_path / "user.png")
+
+
+JPEG, PNG = b"\xff\xd8\xff\xe0 a photo", b"\x89PNG\r\n\x1a\n pixels"
+
+
+@pytest.mark.parametrize(
+    ("name", "data", "kept"),
+    [
+        ("stone.png", JPEG, "stone.jpg"),
+        ("stone.jpg", PNG, "stone.png"),
+        ("stone.JPEG", PNG, "stone.png"),
+        ("stone.JPEG", JPEG, "stone.JPEG"),
+        ("stone.PNG", PNG, "stone.PNG"),
+        ("stone.v2", JPEG, "stone.v2.jpg"),
+        ("stone.png", b"BM a bitmap", "stone.bmp"),
+        ("stone.tiff", b"II*\0 a scan", "stone.tiff"),
+        ("stone.tga", b"\0\0\x02 no signature", "stone.tga"),
+        ("stone.png", b"", "stone.png"),
+    ],
+)
+def test_a_texture_is_kept_under_the_ending_of_what_it_really_is(tmp_path, runtime_factory, name, data, kept):
+    # 3ds Max picks the reader by the ending, and opens nothing when that is the wrong one.
+    folder = _download(tmp_path)
+    source = folder / "golem.fbm" / name
+    source.parent.mkdir()
+    source.write_bytes(data)
+    runtime = runtime_factory([_Node("Golem", 7)])
+    runtime.images_dir = tmp_path / "project" / "sceneassets" / "images"
+    users_file = tmp_path / "user.png"
+    users_file.write_bytes(JPEG)
+    users_bitmap = _Bitmap(runtime, filename=str(users_file))
+    imported = []
+    runtime.on_import = lambda: imported.append(_Bitmap(runtime, filename=str(source)))
+    request = _standard_request(str(folder / "golem.fbx"), "fbx")
+
+    assert _executor.run_skill_script(SCRIPT, request)["success"]
+
+    files = runtime.images_dir / "Stone_Golem"
+    assert [path.name for path in files.iterdir()] == [kept]
+    assert (files / kept).read_bytes() == source.read_bytes() == data
+    assert imported[0].filename == str(files / kept)
+    assert (users_bitmap.filename, users_file.read_bytes()) == (str(users_file), JPEG)
+
+
+def test_a_channel_texture_with_the_wrong_ending_is_opened_too(tmp_path, runtime_factory):
+    folder = _download(tmp_path)
+    golem = _Node("Golem", 7)
+    runtime = runtime_factory([golem])
+    runtime.images_dir = tmp_path / "project" / "sceneassets" / "images"
+    (folder / "colour.png").write_bytes(JPEG)
+    request = _standard_request(str(folder / "golem.fbx"), "fbx")
+    request["descriptor"]["extra"]["textures"] = {"base_color": str(folder / "colour.png")}
+
+    assert _executor.run_skill_script(SCRIPT, request)["success"]
+
+    assert golem.material.base_color_map.filename == str(runtime.images_dir / "Stone_Golem" / "colour.jpg")
 
 
 def test_a_texture_that_cannot_be_kept_is_reported(tmp_path, runtime_factory):

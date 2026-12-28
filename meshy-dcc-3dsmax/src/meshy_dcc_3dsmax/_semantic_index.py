@@ -152,7 +152,7 @@ class MaxSemanticIndex:
         try:
             hits = self._fusion.search(str(query), k=k)
         except Exception as exc:  # noqa: BLE001
-            logger.debug("[3dsmax] semantic recall failed for %r: %s", query, exc)
+            logger.debug("[3dsmax] semantic recall failed: %s", type(exc).__name__)
             return []
         return [hit.skill_id for hit in hits]
 
@@ -177,7 +177,7 @@ class MaxSemanticIndex:
         try:
             self.rebuild(all_summaries)
         except Exception as exc:  # noqa: BLE001
-            logger.debug("[3dsmax] semantic rebuild failed: %s", exc)
+            logger.debug("[3dsmax] semantic rebuild failed: %s", type(exc).__name__)
             return result
 
         by_name = {name: s for s, name in ((s, _summary_name(s)) for s in all_summaries) if name is not None}
