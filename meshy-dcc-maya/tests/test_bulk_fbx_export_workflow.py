@@ -68,7 +68,9 @@ def test_ten_spheres_transform_select_export_fbx_mocked(tmp_path: Path) -> None:
         mel = MagicMock()
         cmds_exp.pluginInfo.return_value = False
 
-        def _mel_eval(command: str) -> None:
+        def _mel_eval(command: str):
+            if command.endswith(" -q"):
+                return False
             if command.startswith("FBXExport -f "):
                 fbx_path.write_bytes(b"FBX")
 
