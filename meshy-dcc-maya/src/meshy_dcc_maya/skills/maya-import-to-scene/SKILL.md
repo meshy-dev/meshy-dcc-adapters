@@ -93,15 +93,16 @@ With `extra.animation: true`, `extra.skeletal: true` or a list of names in
 `extra.animation_names`, an FBX is read into a
 namespace of its own and then gets the file's bone names back, so a rig in the
 scene with the same names is not touched. When the scene's top level already
-has one of the names, the import goes under a `Meshy_<asset_id>` transform.
+has one of the names, the import goes under a `Meshy_<asset_id>` transform,
+with `_2` and so on when that name is in use.
 
 - Several animations: one skeleton, and a Time Editor track and clip for each
   animation, in the file's order and named as in the file. A character Maya
   does not allow in a name becomes `_`, a name without any other becomes
-  `Action`, and a name in use gets a number; the result has the file's names.
-  The first track plays and the others are muted; mute and unmute tracks to
-  switch. They go into the active
-  composition, or into a new `Meshy_<asset_id>` one when there is none.
+  `Action`, and a name in use gets `_2`, `_3` and so on; the result has the
+  file's names. The first track plays and the others are muted; mute and
+  unmute tracks to switch. They go into the active composition, or into a new
+  `Meshy_<asset_id>` one when there is none.
 - One animation: ordinary curves on the skeleton, no Time Editor clip.
 - `animation: false`: no curves, also when the file has a placeholder take.
 - The result's `extra` lists `imported_animations`; an animation that did not

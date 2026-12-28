@@ -6,11 +6,10 @@ Editor. A command it does not know raises ``AttributeError``.
 
 Seen in Maya 2027 and copied here: ``ls(uuid=True)`` without objects gives
 names, asking for the active composition of a scene without one is an error,
-a clip refuses a name a node cannot have, a track drops what comes before a
-colon or a bar and leading digits, and names in use get a number. The FBX
-plug-in starts without a take and has "No Animation" after a reset,
-``FBXPopSettings`` does not bring an empty take back, and the setting takes
-no name that the last file does not have.
+clips and tracks refuse a name a node cannot have, and a name in use gets a
+number or has the one it ends in counted up. The FBX
+plug-in starts without a take, and the setting takes no name that the last
+file does not have.
 """
 
 from __future__ import annotations
@@ -25,7 +24,9 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from meshy_dcc_core.fbx_takes import FbxParseError, FbxTake, list_takes
 
-FACTORY = {"mode": "merge", "take": "No Animation", "frame_rate": True, "fill": True}
+ANIMATION = 'FBXProperty "Import|IncludeGrp|Animation"'
+AUTO_UNITS = 'FBXProperty "Import|AdvOptGrp|UnitsGrp|DynamicScaleConversion"'
+UNIT = 'FBXProperty "Import|AdvOptGrp|UnitsGrp|UnitsSelector"'
 
 #: (path in the file, type) of every node of the rig in a test FBX file.
 RIG = (
@@ -84,15 +85,24 @@ class FakeMel:
     """The FBX plug-in's MEL commands, with a user's own settings in place."""
 
     def __init__(self) -> None:
-        self.settings: Dict[str, Any] = {"mode": "exmerge", "take": "No Animation", "frame_rate": True, "fill": True}
-        self.stack: List[Dict[str, Any]] = []
+        self.settings: Dict[str, Any] = {
+            "FBXImportMode": "exmerge",
+            ANIMATION: False,
+            "FBXImportSkins": False,
+            "FBXImportMergeAnimationLayers": False,
+            "FBXImportGenerateLog": True,
+            "FBXImportSetMayaFrameRate": True,
+            "FBXImportFillTimeline": True,
+            AUTO_UNITS: False,
+            UNIT: "Meters",
+            "take": "No Animation",
+        }
         #: The takes of the file that was read last, the only ones one can choose by name.
         self.takes: List[str] = []
         #: The command that raises.
         self.fail = ""
 
-    def eval(self, command: str) -> Optional[str]:
-        name, *arguments = command.split()
+    def eval(self, command: str) -> Any:
         take = re.fullmatch(r'FBXProperty "Import\|IncludeGrp\|Animation\|ExtraGrp\|Take" (?:-q|-v "(.*)")', command)
         if take:
             if take.group(1) is None:
@@ -101,26 +111,18 @@ class FakeMel:
                 raise RuntimeError("bad value")
             self.settings["take"] = take.group(1)
             return None
+        if command.startswith("FBXImportSetTake -takeIndex "):
+            self.settings["take"] = {-1: "", 0: "No Animation"}[int(command.split()[-1])]
+            return None
+        name, flag, value = re.fullmatch(r"(.*) (-q|-v)(?: (\S+))?", command).groups()
+        if name not in self.settings:
+            # One slot for FBXPushSettings is all there is, and another tool may use it.
+            raise RuntimeError("Cannot find procedure " + name)
+        if flag == "-q":
+            return self.settings[name]
         if name == self.fail:
             raise RuntimeError("Maya said no")
-        value = arguments[-1] if arguments else None
-        if name == "FBXPushSettings":
-            self.stack.append(dict(self.settings))
-        elif name == "FBXPopSettings":
-            now, self.settings = self.settings, self.stack.pop()
-            self.settings["take"] = self.settings["take"] or now["take"]
-        elif name == "FBXResetImport":
-            self.settings = dict(FACTORY)
-        elif name == "FBXImportMode":
-            self.settings["mode"] = value
-        elif name == "FBXImportSetTake":
-            self.settings["take"] = {-1: "", 0: "No Animation"}[int(value)]
-        elif name == "FBXImportSetMayaFrameRate":
-            self.settings["frame_rate"] = value == "true"
-        elif name == "FBXImportFillTimeline":
-            self.settings["fill"] = value == "true"
-        elif name not in ("FBXImportMergeAnimationLayers", "FBXImportGenerateLog"):
-            raise RuntimeError("Cannot find procedure " + name)
+        self.settings[name] = {"true": True, "false": False}.get(value, value.strip('"'))
         return None
 
 
@@ -266,7 +268,7 @@ class FakeScene:
         """Everything a failed import has to leave as it was."""
         keys = ("nodes", "wires", "namespaces", "time", "playback", "compositions", "active", "clips")
         state = {key: copy.deepcopy(object.__getattribute__(self, key)) for key in keys}
-        state["fbx"] = (dict(self.mel.settings), len(self.mel.stack))
+        state["fbx"] = dict(self.mel.settings)
         return state
 
     # -- maya.cmds -----------------------------------------------------------
@@ -310,7 +312,7 @@ class FakeScene:
         return self.path(uid) == name or self.path(uid).endswith("|" + name)
 
     def objExists(self, name: str) -> bool:
-        return any(self._matches(uid, name) for uid in self.nodes)
+        return name in self.compositions or any(self._matches(uid, name) for uid in self.nodes)
 
     def objectType(self, name: str) -> str:
         return self.nodes[self._uid(name)]["type"]
@@ -336,8 +338,11 @@ class FakeScene:
         self.nodes[uid]["name"] = self._free(uid, name[1:])
         return self._short(uid)
 
-    def delete(self, node: str) -> None:
-        self._remove(self._uid(node))
+    def delete(self, nodes: Any) -> None:
+        for uid in [self._uid(node) for node in ([nodes] if isinstance(nodes, str) else nodes)]:
+            # It may have gone with one before.
+            if uid in self.nodes:
+                self._remove(uid)
 
     def namespaceInfo(self, _root: str, **_kwargs: Any) -> Optional[List[str]]:
         return sorted(self.namespaces) or None
@@ -393,16 +398,20 @@ class FakeScene:
             takes = self.ascii_takes
         self.mel.takes = [take.name for take in takes]
         self.read.append((path, dict(settings, namespace=namespace)))
-        if settings["mode"] != "add":
+        if settings["FBXImportMode"] != "add":
             raise AssertionError("anything but add changes nodes that are already there")
+        # A unit chosen by hand ignores the scene's: "Meters" in a scene in meters is 100 times too large.
+        size = 100.0 if not settings[AUTO_UNITS] and settings[UNIT] == "Meters" and self.time["linear"] == "m" else 1.0
         prefix = namespace + ":" if namespace else ""
         made: Dict[str, str] = {}
         for name, kind in RIG:
+            if kind == "skinCluster" and not settings["FBXImportSkins"]:
+                continue
             parent, _, short = name.rpartition("|")
-            made[name] = self._add(prefix + short, kind, made.get(parent))
+            made[name] = self._add(prefix + short, kind, made.get(parent), size=size)
         self.time["time"] = "ntsc"
         self.playback["maxTime"] = 48.0
-        take = takes[-1] if takes and not settings["take"] else None
+        take = takes[-1] if takes and settings[ANIMATION] and not settings["take"] else None
         if takes and settings["take"] and self.keeps_placeholder:
             take = takes[-1]
         for target, attribute, kind in CURVES if take and take.name not in self.empty_takes else ():
@@ -459,6 +468,8 @@ class FakeScene:
         if query:
             if kwargs.get("allTracks"):
                 return ["{}:{}".format(node, i) for i in range(len(tracks))] or None
+            if kwargs.get("trackName"):
+                return tracks[index]["name"]
             assert kwargs.get("allClips")
             return list(tracks[index]["clips"]) or None
         assert edit
@@ -471,19 +482,18 @@ class FakeScene:
             tracks[index][{"trackName": "name", "trackSolo": "solo", "trackMuted": "muted"}[key]] = value
 
     def _track_name(self, track: Dict[str, Any], name: str) -> str:
-        name = re.sub(r"[^A-Za-z0-9_]", "_", re.sub(r"^[^A-Za-z_]+", "", re.split(r"[:|]", name)[-1]))
-        others = {
-            other["name"] for value in self.compositions.values() for other in value["tracks"] if other is not track
-        }
-        return next(
-            free for free in itertools.chain([name], (name + str(i) for i in itertools.count(1))) if free not in others
-        )
+        others = [other for value in self.compositions.values() for other in value["tracks"] if other is not track]
+        return self._numbered(self._legal(name), {other["name"] for other in others})
 
     def _clip_name(self, uid: str, name: str) -> str:
+        self.nodes[uid]["name"] = self._free(uid, self._legal(name))
+        return self.nodes[uid]["name"]
+
+    @staticmethod
+    def _legal(name: str) -> str:
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
             raise RuntimeError("New name contains invalid characters.")
-        self.nodes[uid]["name"] = self._free(uid, name)
-        return self.nodes[uid]["name"]
+        return name
 
     def timeEditorClip(self, target: Any = None, query: bool = False, edit: bool = False, **kwargs: Any) -> Any:
         if query and kwargs.get("name"):

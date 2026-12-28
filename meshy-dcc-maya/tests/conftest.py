@@ -124,7 +124,7 @@ _LOAD_COUNTER = [0]
 
 
 def maya_modules(mock_cmds: Any, mock_mel: Any) -> Dict[str, Any]:
-    """The ``maya`` modules, with an OpenMaya that has the nodes of *mock_cmds*."""
+    """The ``maya`` modules. OpenMaya has the nodes of *mock_cmds*, unless a test installed its own."""
 
     def uuids() -> List[str]:
         if isinstance(mock_cmds, FakeScene):
@@ -137,13 +137,10 @@ def maya_modules(mock_cmds: Any, mock_mel: Any) -> Dict[str, Any]:
     mock_maya.cmds = mock_cmds
     mock_maya.mel = mock_mel
     mock_maya.api.OpenMaya = api
-    return {
-        "maya": mock_maya,
-        "maya.cmds": mock_cmds,
-        "maya.mel": mock_mel,
-        "maya.api": mock_maya.api,
-        "maya.api.OpenMaya": api,
-    }
+    modules = {"maya": mock_maya, "maya.cmds": mock_cmds, "maya.mel": mock_mel}
+    if "maya.api" not in sys.modules:
+        modules.update({"maya.api": mock_maya.api, "maya.api.OpenMaya": api})
+    return modules
 
 
 def load_and_call(rel_path: str, mock_cmds: MagicMock, func_name: str = "main", **kwargs) -> Any:

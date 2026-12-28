@@ -33,6 +33,8 @@ _NO_TAKE = 0
 _LAST_TAKE = -1
 #: The FBX setting that holds the choice; empty for the last take.
 _TAKE = 'FBXProperty "Import|IncludeGrp|Animation|ExtraGrp|Take"'
+_AUTO_UNITS = 'FBXProperty "Import|AdvOptGrp|UnitsGrp|DynamicScaleConversion"'
+_UNIT = 'FBXProperty "Import|AdvOptGrp|UnitsGrp|UnitsSelector"'
 
 
 class RigImport(NamedTuple):
@@ -55,38 +57,71 @@ def file_takes(path: str) -> List[FbxTake]:
 
 
 @contextlib.contextmanager
-def fbx_import_settings(mel: Any, animation: bool) -> Iterator[None]:
+def fbx_import_settings(
+    mel: Any, animation: bool, *, take_index: Optional[int] = None, generate_log: bool = False
+) -> Iterator[None]:
     """Import with known FBX settings, and give the user's own back afterwards."""
+    # Maya has just one FBXPushSettings slot. Another tool may already own it.
+    options = {
+        "FBXImportMode": "add",
+        'FBXProperty "Import|IncludeGrp|Animation"': True,
+        "FBXImportSkins": True,
+        "FBXImportMergeAnimationLayers": True,
+        "FBXImportGenerateLog": generate_log,
+        "FBXImportSetMayaFrameRate": False,
+        "FBXImportFillTimeline": False,
+        _AUTO_UNITS: True,
+    }
+    saved = {name: mel.eval(name + " -q") for name in options}
+    if not saved[_AUTO_UNITS]:
+        # The manual target is editable only after restoring the automatic switch.
+        saved[_UNIT] = mel.eval(_UNIT + " -q")
     take = mel.eval(_TAKE + " -q")
-    mel.eval("FBXPushSettings")
     try:
-        mel.eval("FBXResetImport")
-        mel.eval("FBXImportMode -v add")
-        mel.eval("FBXImportMergeAnimationLayers -v true")
-        mel.eval("FBXImportGenerateLog -v false")
-        # Keep the scene's own frame rate and playback range.
-        mel.eval("FBXImportSetMayaFrameRate -v false")
-        mel.eval("FBXImportFillTimeline -v false")
-        # Without a choice, a reset importer can leave the animation out.
-        _set_take(mel, _LAST_TAKE if animation else _NO_TAKE)
+        for name, value in options.items():
+            _set_option(mel, name, value)
+        if take_index is None:
+            take_index = _LAST_TAKE if animation else _NO_TAKE
+        _set_take(mel, int(take_index))
         yield
     finally:
+        # A rejected setting must not prevent restoring the others or hide an import error.
+        for name, value in saved.items():
+            try:
+                if name == _UNIT and mel.eval(name + " -q") == value:
+                    continue
+                _set_option(mel, name, value)
+                if mel.eval(name + " -q") != value:
+                    logger.warning("Could not restore %s", name)
+            except Exception as exc:
+                logger.warning("Could not restore %s: %s", name, type(exc).__name__)
         try:
-            mel.eval("FBXPopSettings")
-        finally:
-            _best_effort(_restore_take, mel, take)
+            _restore_take(mel, take)
+        except Exception as exc:
+            logger.warning("Could not restore the take in the FBX import settings: %s", type(exc).__name__)
+
+
+def _set_option(mel: Any, name: str, value: Any) -> None:
+    if name == _UNIT:
+        value = json.dumps(value, ensure_ascii=False)
+    elif name != "FBXImportMode":
+        value = "true" if value else "false"
+    mel.eval("{} -v {}".format(name, value))
 
 
 def _restore_take(mel: Any, take: str) -> None:
-    """``FBXPopSettings`` does not bring back an empty take, with which the plug-in starts.
-
-    "No Animation" would stay, and the user's next import would have none.
-    """
+    """Maya starts with an empty take, which the property cannot accept directly."""
     if mel.eval(_TAKE + " -q") == take:
         return
-    if take:
-        mel.eval("{} -v {}".format(_TAKE, json.dumps(take, ensure_ascii=False)))
-    else:
+    try:
+        if take:
+            mel.eval("{} -v {}".format(_TAKE, json.dumps(take, ensure_ascii=False)))
+    except RuntimeError:
+        # Maya only accepts names from the file it read last.
+        # Better the last take than "No Animation" for the user's next import.
+        take = ""
+        logger.warning("The take in the FBX import settings is of another file, so the last one is chosen")
+    if not take:
         # The property cannot be set to nothing. This does it.
         _set_take(mel, _LAST_TAKE)
     if mel.eval(_TAKE + " -q") != take:
@@ -135,10 +170,17 @@ def _best_effort(command: Callable[..., Any], *args: Any, **kwargs: Any) -> None
 
 
 def delete_nodes(cmds: Any, uuids: Sequence[str]) -> None:
-    for value in uuids:
-        # Deleting a node can take others along.
-        for node in cmds.ls(value, long=True) or []:
-            _best_effort(cmds.delete, node)
+    nodes = cmds.ls(list(uuids), long=True) if uuids else []
+    if not nodes:
+        return
+    try:
+        cmds.delete(nodes)
+    except Exception:  # noqa: BLE001
+        # One that cannot go must not keep the others.
+        for value in uuids:
+            # Deleting a node can take others along.
+            for node in cmds.ls(value, long=True) or []:
+                _best_effort(cmds.delete, node)
 
 
 def delete_animation(cmds: Any, uuids: Sequence[str]) -> None:
@@ -154,6 +196,18 @@ def _curves(cmds: Any, uuids: Sequence[str]) -> List[str]:
 def _long_name(cmds: Any, node: str) -> str:
     (name,) = cmds.ls(node, long=True)
     return name
+
+
+def _free_name(cmds: Any, name: str) -> str:
+    """*name*, followed by ``_2`` and so on when the scene has it.
+
+    Maya would count up the digits *name* ends in, which then reads as another name.
+    """
+    free, number = name, 1
+    while cmds.objExists(free):
+        number += 1
+        free = "{}_{}".format(name, number)
+    return free
 
 
 def import_rig(  # noqa: PLR0913
@@ -234,7 +288,7 @@ def _settle(cmds: Any, space: str, nodes: Sequence[str], name: str, namespace: s
     top = [node for node in names if node.count("|") == 1]
     prefix = namespace + ":" if namespace else ""
     if any(cmds.objExists("|" + prefix + node[1:].replace(space + ":", "")) for node in top):
-        group = cmds.createNode("transform", name=name, skipSelect=True)
+        group = cmds.createNode("transform", name=_free_name(cmds, name), skipSelect=True)
         # The group is at the origin, so local transforms stay right.
         cmds.parent(top, group, relative=True)
     return _leave_namespace(cmds, space, nodes, prefix)
@@ -279,24 +333,28 @@ def _move_curves(
     return driven
 
 
-def _clip_names(takes: Sequence[str]) -> List[str]:
-    """A name for the clip of each take, with only what Maya allows in one.
+def _clip_name(take: str) -> str:
+    """The name of a take with only what Maya allows in the name of a clip."""
+    name = re.sub(r"[^A-Za-z0-9_]", "_", take)
+    if not name.strip("_"):
+        return "Action"
+    return "_" + name if name[0].isdigit() else name
 
-    A clip refuses other names, and a track cuts off what is before a colon.
+
+def _name_clip(cmds: Any, tracks: str, index: int, clip: int, wanted: str) -> None:
+    """Call a track and its clip *wanted*, followed by ``_2`` and so on when that is in use.
+
+    Maya gives another name to what it cannot call as asked, so read it back.
     """
-    names: List[str] = []
-    for take in takes:
-        name = re.sub(r"[^A-Za-z0-9_]", "_", take)
-        if not name.strip("_"):
-            name = "Action"
-        elif name[0].isdigit():
-            name = "_" + name
-        base, number = name, 0
-        while name in names:
-            number += 1
-            name = "{}{}".format(base, number)
-        names.append(name)
-    return names
+    for number in range(1, 1000):
+        name = wanted if number == 1 else "{}_{}".format(wanted, number)
+        if cmds.timeEditorTracks(tracks, query=True, trackIndex=index, trackName=True) != name:
+            cmds.timeEditorTracks(tracks, edit=True, trackIndex=index, trackName=name)
+        if cmds.timeEditorClip(clip, query=True, name=True) != name:
+            cmds.timeEditorClip(edit=True, clipId=clip, name=name)
+        found = cmds.timeEditorTracks(tracks, query=True, trackIndex=index, trackName=True)
+        if found == name == cmds.timeEditorClip(clip, query=True, name=True):
+            return
 
 
 def _active_tracks(cmds: Any) -> str:
@@ -311,7 +369,6 @@ def _active_tracks(cmds: Any) -> str:
 def _add_clips(cmds: Any, snapshot: SceneSnapshot, name: str, sources: Sequence[Tuple[str, str]]) -> List[str]:
     """Put each (take name, animation source) on a track of its own; return the takes that drive the rig.
 
-    Maya numbers a clip or track whose name is in use, so neither tells which take it holds.
     Maya evaluates one composition at a time. Tracks therefore go into the
     active one, so that what already plays there keeps playing.
     """
@@ -335,21 +392,19 @@ def _add_clips(cmds: Any, snapshot: SceneSnapshot, name: str, sources: Sequence[
     first = track_count() if tracks else 0
     snapshot.undo.append(undo)
     if not tracks:
-        cmds.timeEditorComposition(name, createTrack=False)
+        cmds.timeEditorComposition(_free_name(cmds, name), createTrack=False)
         (created,) = compositions() - existing
         cmds.timeEditorComposition(created, edit=True, active=True)
         tracks = cmds.timeEditorComposition(created, query=True, tracksNode=True)
     imported = []
-    for (take_name, source), clip_name in zip(sources, _clip_names([take_name for take_name, _ in sources])):
-        cmds.timeEditorClip(clip_name, animSource=source, track="{}:-1".format(tracks), startTime=0)
+    for take_name, source in sources:
+        cmds.timeEditorClip(_clip_name(take_name), animSource=source, track="{}:-1".format(tracks), startTime=0)
         index = track_count() - 1
-        cmds.timeEditorTracks(tracks, edit=True, trackIndex=index, trackName=clip_name)
         # Clearing every solo flag of the composition would touch the user's tracks.
         cmds.timeEditorTracks(tracks, edit=True, trackIndex=index, trackSolo=False)
         cmds.timeEditorTracks(tracks, edit=True, trackIndex=index, trackMuted=index != first)
         (clip,) = cmds.timeEditorTracks(tracks, trackIndex=index, query=True, allClips=True)
-        if cmds.timeEditorClip(clip, query=True, name=True) != clip_name:
-            cmds.timeEditorClip(edit=True, clipId=clip, name=clip_name)
+        _name_clip(cmds, tracks, index, clip, _clip_name(take_name))
         if cmds.timeEditorClip(clip, query=True, drivenObjects=True):
             imported.append(take_name)
     return imported

@@ -4,7 +4,7 @@
 
 - An FBX with several animations brings in all of them: one skeleton, and for each animation a Time Editor clip with
   its name from the file. The first one plays, the others are muted. Before, only the last one arrived.
-- In clip names, characters that Maya does not allow become underscores, and a name in use gets a number.
+- In clip names, characters that Maya does not allow become underscores, and a name in use gets `_2`, `_3` and so on.
 - An FBX with one animation keeps it whatever the FBX import settings are, and a missing animation is reported.
 - A rig without animations no longer gets curves from its placeholder take.
 - Importing a rig next to one with the same bone names, or the same model twice, keeps the bone names and leaves the

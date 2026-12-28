@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 from conftest import load_and_call_with_mel
-from fake_maya_scene import FakeScene, write_fbx
+from fake_maya_scene import AUTO_UNITS, UNIT, FakeScene, write_fbx
 from meshy_dcc_core import asset_import
 from meshy_dcc_core.fbx_takes import FbxTake
 
@@ -176,7 +176,7 @@ def test_an_asset_id_that_starts_with_a_digit_gives_valid_node_names(scene, tmp_
     assert result["context"]["extra"]["imported_animations"] == NAMES
     name = "Meshy_0195b3c4_1234_7000_8000_000000000001"
     # The group comes first, and the composition gets a number.
-    assert list(scene.compositions) == [name[:-1] + "2" if same_names else name]
+    assert list(scene.compositions) == [name + "_2" if same_names else name]
     sources = [scene.nodes[uid]["name"] for uid in _types(scene, "timeEditorAnimSource")]
     assert sources == ["{}_take{}_AnimSource".format(name, number) for number in (1, 2, 3)]
     assert ("|" + name in _dag(scene)) is same_names
@@ -191,7 +191,7 @@ def test_names_maya_cannot_have_are_changed_in_the_scene_only(scene, tmp_path):
     assert result["success"] is True, result
     assert result["context"]["extra"]["imported_animations"] == names
     tracks = scene.compositions["Meshy_Hero_1"]["tracks"]
-    clean = ["Jump__high_1", "_01_walk", "___b", "a_b", "a_b1", "Action", "Action1", "Action2", "wa_lk", "wa_lk1"]
+    clean = ["Jump__high_1", "_01_walk", "___b", "a_b", "a_b_2", "Action", "Action_2", "Action_3", "wa_lk", "wa_lk_2"]
     assert [track["name"] for track in tracks] == clean
     clips = [scene.clips[clip] for track in tracks for clip in track["clips"]]
     assert [clip["name"] for clip in clips] == clean
@@ -321,16 +321,56 @@ def test_the_same_model_twice_gives_two_that_both_play(scene, tmp_path):
     assert {uid: scene.path(uid) for uid in before} == before
     tracks = scene.compositions["Meshy_Hero_1"]["tracks"]
     assert tracks[:3] == first
-    # Maya numbers what is there already; the result still has the file's names.
-    assert [track["name"] for track in tracks[3:]] == [name + "1" for name in CLIP_NAMES]
+    # The result still has the file's names.
+    assert [track["name"] for track in tracks[3:]] == [name + "_2" for name in CLIP_NAMES]
+    assert [scene.clips[clip]["name"] for track in tracks[3:] for clip in track["clips"]] == [
+        name + "_2" for name in CLIP_NAMES
+    ]
     assert result["context"]["extra"]["imported_animations"] == NAMES
     assert [track["muted"] for track in tracks] == [False, True, True, False, True, True]
     second = scene.clips[tracks[3]["clips"][0]]
     assert set(_plays(scene, second)) == {
         # The first import's composition has the group's name.
-        "|Meshy_Hero_2|Rig|root|hips.translateY",
-        "|Meshy_Hero_2|Rig|root|hips|mixamorig:Spine.rotateX",
+        "|Meshy_Hero_1_2|Rig|root|hips.translateY",
+        "|Meshy_Hero_1_2|Rig|root|hips|mixamorig:Spine.rotateX",
     }
+
+
+def test_names_that_end_in_a_number_do_not_turn_into_others(scene, tmp_path):
+    """Maya would call the second ``test001`` ``test002``."""
+    takes = [("test001", 1.0), ("test002", 2.0)]
+    asset_id = "0195b3c4-1234-7000-8000-000000000001"
+    for _ in range(3):
+        result = _import(scene, tmp_path, takes=takes, asset_id=asset_id)
+        assert result["success"] is True, result
+        assert result["context"]["extra"]["imported_animations"] == ["test001", "test002"]
+
+    name = "Meshy_0195b3c4_1234_7000_8000_000000000001"
+    (composition,) = scene.compositions
+    assert composition == name
+    tracks = scene.compositions[name]["tracks"]
+    names = ["test001", "test002", "test001_2", "test002_2", "test001_3", "test002_3"]
+    assert [track["name"] for track in tracks] == names
+    assert [scene.clips[clip]["name"] for track in tracks for clip in track["clips"]] == names
+    assert {"|" + name + "_2", "|" + name + "_3"} < set(_dag(scene))
+
+
+def test_a_name_with_the_suffix_may_be_in_use_too(scene, tmp_path):
+    result = _import(scene, tmp_path, takes=[("run", 1.0), ("run_2", 1.0), ("r-un", 1.0), ("r un", 1.0), ("run ", 1.0)])
+    _import(scene, tmp_path, takes=[("run", 1.0), ("walk", 1.0)])
+
+    assert result["success"] is True, result
+    tracks = scene.compositions["Meshy_Hero_1"]["tracks"]
+    assert [track["name"] for track in tracks] == ["run", "run_2", "r_un", "r_un_2", "run_", "run_3", "walk"]
+
+
+def test_a_node_that_cannot_be_deleted_does_not_keep_the_others(scene, tmp_path):
+    scene.fail = {"after file": 1, "delete": 1}
+
+    result = _import(scene, tmp_path)
+
+    assert result["error"] == "import_failed"
+    assert _dag(scene) == ["|persp"]
 
 
 def test_the_users_time_editor_content_is_untouched(scene, tmp_path):
@@ -368,8 +408,7 @@ def test_time_and_fbx_settings_are_the_users_again(scene, tmp_path, takes):
 
 @pytest.mark.parametrize(
     "take, fails",
-    [(take, fails) for take in ("", "No Animation") for fails in ("", "file", "FBXPopSettings")]
-    + [("Walking", ""), ("Walking", "file")],
+    [(take, fails) for take in ("", "No Animation") for fails in ("", "file", "FBXImportFillTimeline")],
 )
 @pytest.mark.parametrize(
     "takes, extra",
@@ -382,10 +421,11 @@ def test_time_and_fbx_settings_are_the_users_again(scene, tmp_path, takes):
     ],
     ids=["several", "one", "rig", "static", "no hints"],
 )
-def test_the_users_choice_of_take_is_back_after_every_import(scene, tmp_path, take, fails, takes, extra):
+def test_the_users_fbx_settings_are_back_after_every_import(scene, tmp_path, take, fails, takes, extra):
     """Without it, the user's own next import of one animation has none."""
     scene.mel.settings["take"] = take
-    if fails == "FBXPopSettings":
+    before = dict(scene.mel.settings)
+    if fails.startswith("FBX"):
         scene.mel.fail = fails
     elif fails:
         scene.fail = {fails: 1}
@@ -393,7 +433,33 @@ def test_the_users_choice_of_take_is_back_after_every_import(scene, tmp_path, ta
     result = _import(scene, tmp_path, takes=takes, extra=extra)
 
     assert result["success"] is not bool(fails)
-    assert scene.mel.settings["take"] == take
+    assert scene.mel.settings == before
+
+
+@pytest.mark.parametrize("extra", [None, {}], ids=["rig", "no hints"])
+@pytest.mark.parametrize("scene_unit", ["cm", "m"])
+def test_a_unit_chosen_for_another_file_does_not_change_the_size(scene, tmp_path, scene_unit, extra):
+    scene.time["linear"] = scene_unit
+    scene.mel.settings.update({AUTO_UNITS: False, UNIT: "Meters"})
+
+    result = _import(scene, tmp_path, extra=extra)
+
+    assert result["success"] is True, result
+    assert {node["size"] for node in scene.nodes.values() if node["type"] in ("joint", "mesh")} == {1.0}
+    assert (scene.mel.settings[AUTO_UNITS], scene.mel.settings[UNIT]) == (False, "Meters")
+
+
+@pytest.mark.parametrize("takes, left", [(TAKES[:1], "Walking"), ([], "")], ids=["same file", "another file"])
+def test_a_take_chosen_by_name_never_becomes_no_animation(scene, tmp_path, caplog, takes, left):
+    """Maya refuses a name that the file it read last does not have."""
+    scene.mel.settings["take"] = "Walking"
+
+    result = _import(scene, tmp_path, takes=takes)
+
+    assert result["success"] is True, result
+    assert scene.mel.settings["take"] == left
+    assert ("of another file" in caplog.text) is not bool(left)
+    assert "Walking" not in caplog.text
 
 
 def test_a_take_that_does_not_come_back_is_logged(scene, tmp_path, caplog):
@@ -404,7 +470,6 @@ def test_a_take_that_does_not_come_back_is_logged(scene, tmp_path, caplog):
         return None if "-v" in command and "|Take" in command else real(command)
 
     scene.mel.eval = ignores
-    scene.mel.fail = "FBXPopSettings"
 
     _import(scene, tmp_path)
 
@@ -520,18 +585,6 @@ def _shot(scene: FakeScene) -> None:
     scene.active = "Shot"
 
 
-def test_a_failure_after_the_clips_removes_their_tracks(scene, tmp_path):
-    _shot(scene)
-    before = scene.state()
-    scene.mel.fail = "FBXPopSettings"
-
-    result = _import(scene, tmp_path)
-
-    after = scene.state()
-    assert result["error"] == "import_failed"
-    assert {key: after[key] for key in after if key != "fbx"} == {key: before[key] for key in before if key != "fbx"}
-
-
 @pytest.mark.parametrize("error", [RuntimeError, ImportError])
 def test_a_failure_in_the_last_steps_removes_the_import(scene, tmp_path, monkeypatch, error):
     _shot(scene)
@@ -550,8 +603,9 @@ def test_a_failure_in_the_last_steps_removes_the_import(scene, tmp_path, monkeyp
     assert not any(name in str(result) for name in NAMES)
 
 
+@pytest.mark.parametrize("part", range(4))
 @pytest.mark.parametrize("active", [True, False])
-def test_whichever_command_fails_the_scene_is_whole(tmp_path, monkeypatch, active):
+def test_whichever_command_fails_the_scene_is_whole(tmp_path, monkeypatch, active, part):
     """Fail every single call of an import in turn: it either finishes or leaves nothing."""
 
     def run(fail: Dict[str, int]) -> Any:
@@ -568,7 +622,7 @@ def test_whichever_command_fails_the_scene_is_whole(tmp_path, monkeypatch, activ
     # Without a composition only the Time Editor steps differ.
     calls = {name: whole.calls.count(name) for name in whole.calls if active or name.startswith("timeEditor")}
     for name, count in calls.items():
-        for call in range(1, count + 1):
+        for call in range(1 + part, count + 1, 4):
             scene, before, result = run({name: call})
             if not result["success"]:
                 assert scene.state() == before, (name, call)
