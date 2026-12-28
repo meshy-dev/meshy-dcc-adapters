@@ -48,11 +48,13 @@ tools:
             unit_hint:
               type: string
               enum: [meter, centimeter, inch, unitless]
+              description: Not used for FBX files, which store their own unit.
             meters_per_unit:
               type: number
             up_axis:
               type: string
               enum: [y, z]
+              description: Up axis of an OBJ or 3DS file. FBX files store their own, which is used instead.
             scale_hint:
               type: number
             source_bbox:
@@ -127,6 +129,10 @@ tools:
     tool_role: action
     risk: medium
     search_aliases: ["import_to_scene", "import to scene", "asset import"]
+    undo:
+      supported: false
+      granularity: none
+      notes: "3ds Max cannot undo a file import; delete the nodes in imported_nodes instead."
     side_effects:
       creates: true
       modifies: true

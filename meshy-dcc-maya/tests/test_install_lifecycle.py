@@ -571,16 +571,14 @@ def test_preflight_rejects_unsupported_maya_and_core_before_writes(tmp_path, mon
         ("{floor}.0", 0),
         ("{floor}+local", 0),
         # Above the declared floor: the next patch release.
-        ("0.2.1", 0),
-        ("0.2.1.post1", 0),
-        # Inside the range but not a stable release, or past the ceiling.
-        ("0.2.1rc1", 10),
-        ("0.2.1.dev1", 10),
-        ("0.3.0", 0),
-        ("0.3.0rc1", 10),
-        ("0.4.0", 0),
+        ("0.4.4", 0),
+        ("0.4.4.post1", 0),
+        # Below the floor, inside the range but not a stable release, or past the ceiling.
+        ("0.4.2", 10),
+        ("0.4.4rc1", 10),
+        ("0.4.4.dev1", 10),
         ("0.5.0", 10),
-        ("1!0.2.1", 10),
+        ("1!0.4.4", 10),
     ),
 )
 def test_operator_dry_run_strictly_validates_complete_core_version_before_writes(

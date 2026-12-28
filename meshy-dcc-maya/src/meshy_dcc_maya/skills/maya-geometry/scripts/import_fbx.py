@@ -29,6 +29,8 @@ from typing import Any, Dict, List, Optional, Sequence
 # Import third-party modules
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
 
+from meshy_dcc_maya._fbx_rig import fbx_import_settings
+
 logger = logging.getLogger(__name__)
 
 
@@ -90,7 +92,7 @@ def import_fbx(  # noqa: PLR0913 — public skill contract
         Script Editor diagnostics on a stuck import.
     take
         FBX "take" index (1-based) for files containing multiple
-        animation takes.  ``None`` keeps the plugin default.
+        animation takes.  ``None`` imports the last take.
 
     Returns
     -------
@@ -131,14 +133,6 @@ def import_fbx(  # noqa: PLR0913 — public skill contract
                 path=normalized,
             )
 
-        # Configure import options through the plugin's MEL globals.
-        mel.eval("FBXResetImport")
-        mel.eval("FBXImportMode -v add")
-        mel.eval("FBXImportMergeAnimationLayers -v true")
-        mel.eval("FBXImportGenerateLog -v {}".format("true" if generate_log else "false"))
-        if take is not None:
-            mel.eval("FBXImportSetTake -ti {}".format(int(take)))
-
         before = cmds.ls(long=True) or []
 
         import_kwargs: Dict[str, Any] = {
@@ -156,7 +150,8 @@ def import_fbx(  # noqa: PLR0913 — public skill contract
             import_kwargs["mergeNamespacesOnClash"] = bool(merge_namespaces)
 
         try:
-            cmds.file(normalized, **import_kwargs)
+            with fbx_import_settings(mel, animation=True, take_index=take, generate_log=generate_log):
+                cmds.file(normalized, **import_kwargs)
         except RuntimeError as exc:
             return skill_exception(
                 exc,

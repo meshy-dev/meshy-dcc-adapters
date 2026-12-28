@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import sys
 from unittest.mock import MagicMock
 
 import pytest
-from conftest import wire_named_undo_queue
+from conftest import maya_ls, maya_modules, wire_named_undo_queue
 
-from meshy_dcc_maya._mutation import MayaUndoChunk
+from meshy_dcc_maya._mutation import MayaUndoChunk, uuid_inventory
 
 
 def _open_chunk_names(cmds):
@@ -100,3 +101,13 @@ def test_undo_chunk_fails_closed_when_the_host_cannot_report_undo_names():
     assert receipt["rollback_attempted"] is False
     assert receipt["rollback_verified"] is False
     cmds.undo.assert_not_called()
+
+
+def test_uuid_inventory_holds_uuids_and_not_names(monkeypatch):
+    uuids = {"|a|hips": "uuid-1", "|b|hips": "uuid-2", "time1": "uuid-3"}
+    cmds = MagicMock()
+    cmds.ls.side_effect = maya_ls(uuids, uuids.__getitem__)
+    for name, module in maya_modules(cmds, MagicMock()).items():
+        monkeypatch.setitem(sys.modules, name, module)
+
+    assert uuid_inventory() == {"uuid-1", "uuid-2", "uuid-3"}
