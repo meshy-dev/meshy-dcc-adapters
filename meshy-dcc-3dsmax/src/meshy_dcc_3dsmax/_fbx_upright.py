@@ -350,21 +350,11 @@ def _file_up_in_scene(nodes: Sequence[Any], scene: FbxScene, animated: bool) -> 
     pairs = sorted(_matching_nodes(nodes, scene), key=lambda pair: scene.models[pair[0]].parent != 0)
     with _at_frame(0):
         placed = [(model_id, _rows(node)) for model_id, node in pairs]
-    takes = scene.poses[1:]
-    if animated:
-        # The nodes follow a take, the last one so far as measured.
-        return _file_up(placed, scene, takes or scene.poses)
-    # Without animation 3ds Max 2027 leaves them in the pose the last take starts with, not at rest.
-    up = _file_up(placed, scene, takes[-1:])
-    if up is None or not _is_clean(up):
-        up = _file_up(placed, scene, scene.poses[:1]) or up
-    return up
-
-
-def _file_up(placed: Sequence[Tuple[int, Any]], scene: FbxScene, poses: Sequence[Dict[int, Props]]) -> Optional[Vector]:
-    """The same, for nodes that stand as in one of *poses*."""
+    # The nodes follow a take, the last one so far as measured. Without animation 3ds Max 2027 leaves them
+    # as they are at frame 0 of the last take, not at rest.
+    takes = scene.poses[1:] if animated else scene.poses[1:][-1:]
     agreed: List[Vector] = []
-    for pose in reversed(poses):
+    for pose in reversed(takes or scene.poses):
         rotations = scene.rotations(pose)
         top, all_nodes = [], []
         for model_id, rows in placed:
@@ -381,14 +371,10 @@ def _file_up(placed: Sequence[Tuple[int, Any]], scene: FbxScene, poses: Sequence
         if all(_same(direction, found) for direction in top) and agreeing >= _AGREEMENT * len(all_nodes):
             agreed.append(found)
     # A moving node on its own agrees with itself in any pose; only the right pose gives a clean axis.
-    clean = [up for up in agreed if _is_clean(up)]
+    clean = [up for up in agreed if _same(up, _SCENE_UP) or _same(up, _LYING_UP)]
     if clean and not all(_same(up, clean[0]) for up in clean):
         return None  # Which take 3ds Max imported decides, and the nodes do not say.
     return next(iter(clean + agreed), None)
-
-
-def _is_clean(up: Vector) -> bool:
-    return _same(up, _SCENE_UP) or _same(up, _LYING_UP)
 
 
 def _carried(rotation: Matrix, rows: Sequence[Vector], up: Vector) -> Optional[Vector]:

@@ -582,6 +582,15 @@ def test_without_animation_only_the_last_take_counts(host, load, rest, first):
     _assert_upright(host)
 
 
+def test_without_animation_the_rest_pose_does_not_stand_in_for_an_unknown_one(host, load):
+    # At frame 0, between two keys, the node stands at 90 degrees. Seen from rest that looks like an upright model.
+    result = load([Model("Hips", takes=[[(-10, (45, 0, 0)), (10, (135, 0, 0))]])], takes=1, extra={"animation": False})
+
+    (message,) = _orientation_warnings(result)
+    assert "Could not confirm" in message
+    assert host.writes, "nothing converted the model, so it has to be turned"
+
+
 def test_a_take_that_mirrors_the_top_node_is_turned(host, load):
     result = load([Model("Crate", kind="Mesh", takes=[[(0, (0, 0, 0))]], take_scale=(1, -1, 1))], takes=1)
 
