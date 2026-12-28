@@ -30,7 +30,6 @@ from meshy_dcc_core.asset_import import (
     ImportWarning,
     ImportWarningCode,
     MaterialMode,
-    UnitHint,
 )
 
 from meshy_dcc_3dsmax._display_utils import assign_nodes_to_layer
@@ -40,6 +39,9 @@ from meshy_dcc_3dsmax._scene_utils import iter_scene_nodes
 from meshy_dcc_3dsmax.api import get_runtime
 
 _FORMAT_PRIORITY = ("fbx", "obj", "3ds")
+
+#: 3ds Max cannot undo a file import. Undoing only the steps after it would lay the model down again and strip it.
+RECORD_UNDO = False
 
 
 def main(*args: Any, **kwargs: Any) -> Dict[str, Any]:
@@ -180,6 +182,9 @@ def _import_to_scene(
             error="nothing_imported",
         )
 
+    # Nothing of this is in the undo record, and without one 3ds Max may not see that the scene changed.
+    with contextlib.suppress(Exception):
+        runtime.setSaveRequired(True)
     asset_id = request_obj.descriptor.asset_id
     # The nodes are in the scene now: tag them first, so skip_existing finds
     # them whatever the steps below do. Those steps are best effort.
@@ -266,11 +271,9 @@ def _dispatch_import(
     module = _load_action_module(action_name)
 
     if format_name == "fbx":
-        units = _fbx_units(request.descriptor)
         return module.main(
             file_path=str(variant.local_path),
             mode=_fbx_mode(request),
-            units=units,
             up_axis=up_axis,
             include_animation=_include_animation(request),
             timeline_mode=_timeline_mode(request),
@@ -530,15 +533,6 @@ def _variant_summary(variant: AssetFileVariant) -> Dict[str, Any]:
         "preferred": bool(variant.preferred),
         "mime": variant.mime,
     }
-
-
-def _fbx_units(descriptor: AssetDescriptor) -> Optional[str]:
-    mapping = {
-        UnitHint.METER: "m",
-        UnitHint.CENTIMETER: "cm",
-        UnitHint.INCH: "in",
-    }
-    return mapping.get(descriptor.unit_hint)
 
 
 def _point3(runtime: Any, value: Sequence[float]) -> Any:

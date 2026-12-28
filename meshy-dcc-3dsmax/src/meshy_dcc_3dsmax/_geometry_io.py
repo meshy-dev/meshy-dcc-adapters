@@ -126,13 +126,31 @@ def import_geometry_file(
     """
     if format_name != "fbx":
         return _import_geometry_file(runtime, file_path, format_name=format_name, fbx_options=fbx_options)
-    settings = _fbx_import_settings(runtime, fbx_options or {})
-    unrestored: List[str] = []
-    # Setting ConvertUnit may switch ScaleConversion, the automatic units, off; it is put back after ConvertUnit.
-    names = [name for name, _value in settings] + ["ScaleConversion"]
-    with _borrowed_fbx_settings(runtime, names, unrestored):
+    with contextlib.suppress(Exception):
+        # The importer has no settings to read until its plug-in is loaded.
+        runtime.pluginManager.loadClass(runtime.FBXIMP)
+    options = fbx_options or {}
+    # ScaleConversion is put back last, in case writing the unit changes it.
+    names = sorted((name for name, _value in _fbx_import_settings(runtime, options)), key="ScaleConversion".__eq__)
+    problems: List[str] = []
+    replaced = {}
+    if options.get("units") and _converts_by_itself(runtime):
+        # Naming a unit ends the automatic one, so the scene's own unit is the closest to what the user had.
+        system_unit = _system_unit(runtime)
+        replaced = {"ConvertUnit": system_unit} if system_unit else {}
+        problems.append(
+            "Importing with units='{}' ended 3ds Max's automatic FBX unit conversion until 3ds Max is restarted; {}".format(
+                options["units"],
+                "the FBX import unit is now '{}', the scene's unit".format(system_unit)
+                if system_unit
+                else "check the unit in the FBX import settings before your next import",
+            )
+        )
+    with _borrowed_fbx_settings(runtime, names, replaced, problems):
         result = _import_geometry_file(runtime, file_path, format_name=format_name, fbx_options=fbx_options)
-    result["data"]["warnings"].extend(unrestored)
+        if result.get("success") and not options.get("units"):
+            result["data"]["warnings"].extend(_size_warnings(runtime, "ScaleConversion" in names))
+    result["data"]["warnings"].extend(problems)
     return result
 
 
@@ -279,14 +297,47 @@ def _fbx_import_settings(runtime: Any, options: Mapping[str, Any]) -> List[Tuple
     mode = options.get("mode")
     if mode is not None:
         settings.append(("Mode", _max_name(runtime, str(mode))))
-    units = options.get("units") or _system_unit(runtime)
-    if units is not None:
-        settings.append(("ConvertUnit", str(units)))
+    settings.extend(_unit_settings(runtime, options.get("units")))
     if options.get("up_axis") is not None:
         settings.append(("UpAxis", str(options["up_axis"]).upper()))
     if options.get("include_animation") is not None:
         settings.append(("Animation", bool(options["include_animation"])))
     return settings
+
+
+def _unit_settings(runtime: Any, units: Optional[str]) -> List[Tuple[str, Any]]:
+    """What it takes to bring the model in at its real size; nothing when 3ds Max converts by itself.
+
+    Writing ``ConvertUnit`` once, even with the value it already has, ends the
+    automatic conversion until 3ds Max is restarted, and the settings do not
+    show it: the user's own imports would come in at the wrong size.
+    """
+    settings: List[Tuple[str, Any]] = [] if _converts_by_itself(runtime) else [("ScaleConversion", True)]
+    unit = units or (_system_unit(runtime) if settings else None)
+    if unit is not None and (units or str(_fbx_import_setting(runtime, "ConvertUnit")) != unit):
+        settings.append(("ConvertUnit", str(unit)))
+    return settings
+
+
+def _converts_by_itself(runtime: Any) -> bool:
+    return str(_fbx_import_setting(runtime, "ScaleConversion")).lower() != "false"
+
+
+def _size_warnings(runtime: Any, was_off: bool) -> List[str]:
+    """Say so when the file just imported was not converted to the scene's unit."""
+    system_unit, used = _system_unit(runtime), _fbx_import_setting(runtime, "ConvertUnit")
+    if not _converts_by_itself(runtime) or (was_off and system_unit is None):
+        return [
+            "The FBX unit conversion is switched off in 3ds Max and could not be set to the scene's unit, so the model "
+            "may have the wrong size. Check its size, or switch Automatic on in the FBX import settings and import again"
+        ]
+    # The automatic conversion leaves the unit it used in this setting.
+    if system_unit is None or used is None or str(used) == system_unit:
+        return []
+    return [
+        "The model was converted to '{}' but the scene uses '{}', so its size is wrong: another tool set the FBX "
+        "import unit. Restart 3ds Max and import again".format(used, system_unit)
+    ]
 
 
 def _system_unit(runtime: Any) -> Optional[str]:
@@ -300,12 +351,15 @@ def _system_unit(runtime: Any) -> Optional[str]:
 
 
 @contextlib.contextmanager
-def _borrowed_fbx_settings(runtime: Any, names: Sequence[str], problems: List[str]) -> Iterator[None]:
-    """Put the FBX importer settings *names* back on the way out, adding what could not be to *problems*."""
-    with contextlib.suppress(Exception):
-        # The importer has no settings to read until its plug-in is loaded.
-        runtime.pluginManager.loadClass(runtime.FBXIMP)
+def _borrowed_fbx_settings(
+    runtime: Any, names: Sequence[str], replaced: Mapping[str, Any], problems: List[str]
+) -> Iterator[None]:
+    """Put the FBX importer settings *names* back on the way out, adding what could not be to *problems*.
+
+    *replaced* holds values to leave behind instead of the ones found.
+    """
     saved = {name: _fbx_import_setting(runtime, name) for name in names}
+    saved.update(replaced)
     try:
         yield
     finally:

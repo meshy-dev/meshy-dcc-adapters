@@ -2,7 +2,11 @@
 
 ``_Max`` stands in for the 3ds Max FBX importer as measured in 3ds Max 2027:
 ``UpAxis`` Z turns a Y-up file upright unless the file holds several takes,
-and ``UpAxis`` Y brings a Y-up file in exactly as it is stored.
+and ``UpAxis`` Y brings a Y-up file in exactly as it is stored. The importer
+converts to the system unit by itself until ``ConvertUnit`` is written once;
+from then on it converts to that unit, and nothing it reports tells. With
+``ScaleConversion`` off it converts nothing. An import is never undoable, while
+a transform set inside an undo record is.
 """
 
 from __future__ import annotations
@@ -194,6 +198,7 @@ class Node:
         if self.locked:
             raise RuntimeError("-- Runtime error: transform is locked")
         self.runtime.writes.append((self.name, dict(self.runtime.contexts)))
+        self.runtime.record(self, "turn")
         rows = [(r.x, r.y, r.z) for r in (value.row1, value.row2, value.row3)]
         size = sum(v * v for v in self.model.s) / 3.0
         local = self._local(0)
@@ -204,7 +209,8 @@ class Node:
 class _Max:
     """Just enough of ``pymxs.runtime``; the FBX settings start as another tool left them."""
 
-    USER = {"Skin": False, "Shape": False, "Animation": False, "UpAxis": "Y", "Mode": "#merge", "ConvertUnit": "mm", "ScaleConversion": True}
+    USER = {"Skin": False, "Shape": False, "Animation": False, "UpAxis": "Y", "Mode": "#merge", "ConvertUnit": "in", "ScaleConversion": True}
+    UNITS = {"inches": "in", "meters": "m", "centimeters": "cm"}
 
     def __init__(self):
         self.objects = [types.SimpleNamespace(name="user_box", handle=1, parent=None)]
@@ -217,6 +223,9 @@ class _Max:
         self.models, self.takes, self.up = [], 0, 1
         self.outcome, self.after_import = True, lambda nodes: None
         self.now, self.contexts, self.writes = 0, {}, []
+        self.automatic, self.converted_to, self.fixed = True, None, ()
+        self.save_required = False
+        self.history = []
 
     def Name(self, value):  # noqa: N802 - pymxs naming.
         return "#" + value
@@ -235,9 +244,30 @@ class _Max:
         return None if name in self.unreadable else self.params[name]
 
     def FBXImporterSetParam(self, name, value):  # noqa: N802 - pymxs naming.
+        if name in self.fixed:
+            return
         self.params[name] = value
         if name == "ConvertUnit":
-            self.params["ScaleConversion"] = False  # Naming a unit may switch automatic units off.
+            self.automatic = False  # For the rest of the session, and ScaleConversion still reads True.
+
+    def setSaveRequired(self, value):  # noqa: N802 - pymxs naming.
+        self.save_required = value
+
+    def record(self, target, attribute):
+        """Remember a value for undo, as 3ds Max does inside an undo record only."""
+        if self.contexts.get("undo"):
+            self.history.append((target, attribute, getattr(target, attribute)))
+
+    def undo(self):
+        for target, attribute, value in reversed(self.history):
+            setattr(target, attribute, value)
+        self.history = []
+
+    def import_by_hand(self, unit):
+        """The user imports a file from the menu; returns the unit it was converted to."""
+        self.units.SystemType = unit
+        self.importFile("by hand")
+        return self.converted_to
 
     def clearSelection(self):  # noqa: N802 - pymxs naming.
         self.selection = []
@@ -251,6 +281,12 @@ class _Max:
     def importFile(self, _path, *_args, **_kwargs):  # noqa: N802 - pymxs naming.
         self.during = dict(self.params)
         self.sliderTime = 0.0
+        if not self.params["ScaleConversion"]:
+            self.converted_to = None
+        else:
+            if self.automatic and self.units.SystemScale == 1.0:
+                self.params["ConvertUnit"] = self.UNITS[self.units.SystemType]
+            self.converted_to = self.params["ConvertUnit"]
         if isinstance(self.outcome, Exception):
             raise self.outcome
         animated = self.params["Animation"] and self.takes
@@ -553,9 +589,92 @@ def test_fbx_settings_are_ours_during_the_import_and_the_users_afterwards(host, 
         "UpAxis": "Y",
         "Mode": "#create",
         "ConvertUnit": "in",
-        "ScaleConversion": False,
+        "ScaleConversion": True,
     }
     assert host.params == host.USER
+
+
+# ── size ───────────────────────────────────────────────────────────────────
+
+
+def _size_warnings(result):
+    return [w["message"] for w in result["data"]["warnings"] if "size" in w["message"]]
+
+
+@pytest.mark.parametrize("unit_hint", [None, "centimeter"])
+def test_the_users_own_imports_keep_their_size(host, load, unit_hint):
+    # Before anything was imported the setting reads cm in every scene; the importer then updates it itself.
+    host.params["ConvertUnit"] = "cm"
+
+    result = load(STATIC, **({"unit_hint": unit_hint} if unit_hint else {}))
+
+    assert (host.converted_to, _size_warnings(result)) == ("in", [])
+    assert not any("put back" in w["message"] for w in result["data"]["warnings"])
+    assert [host.import_by_hand(unit) for unit in ("inches", "meters")] == ["in", "m"]
+
+
+@pytest.mark.parametrize("outcome", [True, False, RuntimeError("unreadable file")], ids=["ok", "refused", "raised"])
+def test_a_user_who_switched_the_conversion_off_gets_the_right_size_and_keeps_the_settings(host, load, outcome):
+    host.outcome = outcome
+    host.FBXImporterSetParam("ConvertUnit", "mm")
+    host.params["ScaleConversion"] = False
+    before = dict(host.params)
+
+    result = load(STATIC)
+
+    assert host.converted_to == "in"
+    assert host.params == before
+    if outcome is True:
+        assert _size_warnings(result) == []
+
+
+def test_the_settings_are_read_after_the_importer_is_loaded(host, load):
+    host.params["ScaleConversion"] = False
+    host.unreadable = tuple(host.params)
+    host.pluginManager = types.SimpleNamespace(loadClass=lambda _plugin: setattr(host, "unreadable", ()))
+
+    load(STATIC)
+
+    assert (host.during["ScaleConversion"], host.params["ScaleConversion"]) == (True, False)
+
+
+def test_only_switching_the_conversion_off_does_not_end_the_automatic_unit(host, load):
+    host.params["ScaleConversion"] = False
+
+    load(STATIC)
+    host.params["ScaleConversion"] = True
+
+    assert host.import_by_hand("meters") == "m"
+
+
+def test_a_unit_another_tool_left_behind_is_reported(host, load):
+    host.FBXImporterSetParam("ConvertUnit", "cm")
+
+    (message,) = _size_warnings(load(STATIC))
+
+    assert "cm" in message and "Restart 3ds Max" in message
+    assert host.params["ConvertUnit"] == "cm"
+
+
+@pytest.mark.parametrize("fault", ["stays-off", "no-such-unit"])
+def test_a_size_that_cannot_be_ensured_is_reported(host, load, fault):
+    host.params["ScaleConversion"] = False
+    if fault == "stays-off":
+        host.fixed = ("ScaleConversion",)
+    else:
+        host.units.SystemScale = 10.0
+
+    (message,) = _size_warnings(load(STATIC))
+
+    assert "Check its size" in message
+
+
+def test_a_unit_named_by_the_caller_is_replaced_by_the_scenes_and_reported(host, tmp_path):
+    result = _import_fbx(host, tmp_path, units="m")
+
+    assert host.converted_to == "m"
+    assert host.import_by_hand("inches") == "in"
+    assert any("until 3ds Max is restarted" in w for w in result["data"]["warnings"])
 
 
 def test_a_setting_that_cannot_be_read_is_reported_not_guessed(host, load):
@@ -565,14 +684,6 @@ def test_a_setting_that_cannot_be_read_is_reported_not_guessed(host, load):
 
     assert host.params == dict(host.USER, Skin=True)
     assert any("Skin" in w["message"] and "put back" in w["message"] for w in result["data"]["warnings"])
-
-
-def test_a_scaled_system_unit_keeps_the_users_unit_setting(host, load):
-    host.units.SystemScale = 10.0
-
-    load(STATIC)
-
-    assert host.during["ConvertUnit"] == "mm"
 
 
 @pytest.mark.parametrize("timeline_mode", ["off", "source", "union"])
@@ -585,11 +696,31 @@ def test_selection_and_time_slider_stay(host, load, timeline_mode):
     assert host.sliderTime == 12.0
 
 
-def test_turning_the_model_adds_no_key_and_stays_in_the_tools_undo_record(host, load):
+def test_turning_the_model_adds_no_key(host, load):
     load(*SHAPES["several-takes"])
 
     assert {name for name, _ in host.writes} == {"Armature", "Body"}
-    assert all(c["animate"] is False and c["undo"] is True for _, c in host.writes)
+    assert all(c["animate"] is False for _, c in host.writes)
+
+
+@pytest.mark.parametrize("shape", ["static", "several-takes"])
+def test_undo_leaves_the_model_standing_and_goes_back_to_the_users_last_step(host, load, shape):
+    # The importer cannot be undone, so undoing only our steps would lay the model down again.
+    user_box = host.objects[0]
+    user_box.pos = "moved"
+    host.history = [(user_box, "pos", "at first")]
+
+    load(*SHAPES[shape])
+    host.undo()
+
+    assert user_box.pos == "at first"
+    _assert_upright(host)
+
+
+def test_the_scene_is_marked_as_changed_although_nothing_can_be_undone(host, load):
+    load(STATIC)
+
+    assert host.save_required is True
 
 
 def _frame_rate_warnings(result):
@@ -619,16 +750,20 @@ def test_the_frame_rate_does_not_matter_when_the_animation_is_left_out(host, loa
     assert "not imported" in message
 
 
-def test_the_import_fbx_tool_brings_skinning_and_restores_the_settings(host, tmp_path):
+def _import_fbx(host, tmp_path, **options):
     spec = importlib.util.spec_from_file_location(
         "import_fbx_under_test", str(SKILLS / "3dsmax-geometry-io" / "action_import_fbx.py")
     )
     action = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(action)
     host.models = STATIC
-
-    result = action.main(_write_fbx(tmp_path / "model.fbx", STATIC), mode="create", up_axis="Z")
-
+    result = action.main(_write_fbx(tmp_path / "model.fbx", STATIC), mode="create", **options)
     assert result["success"] is True, result
+    return result
+
+
+def test_the_import_fbx_tool_brings_skinning_and_restores_the_settings(host, tmp_path):
+    _import_fbx(host, tmp_path, up_axis="Z")
+
     assert (host.during["Skin"], host.during["Shape"], host.during["UpAxis"]) == (True, True, "Z")
     assert host.params == host.USER
