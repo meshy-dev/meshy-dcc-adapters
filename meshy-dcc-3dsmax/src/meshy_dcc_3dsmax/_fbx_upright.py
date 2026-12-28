@@ -66,7 +66,7 @@ class _Model:
 
 
 class FbxScene:
-    """The nodes of an FBX file, with the properties that differ from rest at time zero of every take."""
+    """The nodes of an FBX file, with the properties that differ from rest at time zero of every take with a name."""
 
     def __init__(
         self, up: Vector, models: Dict[int, _Model], poses: List[Dict[int, Props]], top_moves: bool, moves: bool
@@ -143,7 +143,9 @@ def _read_scene(handle: Any, wide: bool) -> Optional[FbxScene]:
                     table = _property_table(handle, wide, object_end)
                     models[object_id] = _Model(name.split("\x00")[0], subtype, table)
                 elif kind == "AnimationStack":
-                    takes.append(object_id)
+                    # As measured in 3ds Max 2027, the importer leaves out a take without a name.
+                    if name.split("\x00")[0]:
+                        takes.append(object_id)
                 elif kind == "AnimationCurveNode":
                     curve_nodes[object_id] = _property_table(handle, wide, object_end)
                 else:
@@ -362,8 +364,8 @@ def _file_up_in_scene(nodes: Sequence[Any], scene: FbxScene, animated: bool) -> 
     pairs = sorted(_matching_nodes(nodes, scene), key=lambda pair: scene.models[pair[0]].parent != 0)
     with _at_frame(0):
         placed = [(model_id, _rows(node)) for model_id, node in pairs]
-    # The nodes follow a take, the last one so far as measured. Without animation 3ds Max 2027 leaves them
-    # as they are at frame 0 of the last take, not at rest.
+    # The nodes follow a take, the last one so far as measured. Without animation 3ds Max 2027 leaves them as they
+    # are at frame 0 of the last take (range_from_0 sees to the frame), and at rest only when there is no take.
     takes = scene.poses[1:] if animated else scene.poses[1:][-1:]
     agreed: List[Vector] = []
     for pose in reversed(takes or scene.poses):

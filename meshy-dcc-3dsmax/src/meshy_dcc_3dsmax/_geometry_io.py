@@ -6,7 +6,7 @@ import contextlib
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
-from meshy_dcc_3dsmax._fbx_time import apply_source_timeline, verify_timeline_after_import
+from meshy_dcc_3dsmax._fbx_time import apply_source_timeline, range_from_0, verify_timeline_after_import
 from meshy_dcc_3dsmax._fbx_upright import fbx_moves
 from meshy_dcc_3dsmax._scene_utils import iter_scene_nodes, node_identity
 
@@ -186,7 +186,9 @@ def _import_geometry_file(
         plugin = _plugin(runtime, _IMPORT_PLUGINS.get(format_name, ()))
         args = [str(file_path), _no_prompt(runtime)]
         kwargs = {"using": plugin} if plugin is not None else {}
-        result = runtime.importFile(*args, **kwargs)
+        still = format_name == "fbx" and (fbx_options or {}).get("include_animation") is False
+        with range_from_0(runtime) if still else contextlib.nullcontext():
+            result = runtime.importFile(*args, **kwargs)
     except Exception as exc:  # noqa: BLE001
         created_nodes = [node for node in iter_scene_nodes(runtime) if _node_key(node) not in before]
         timeline = verify_timeline_after_import(runtime, timeline)

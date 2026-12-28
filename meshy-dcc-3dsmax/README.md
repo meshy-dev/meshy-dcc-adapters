@@ -94,7 +94,12 @@ Ask your agent to switch, or use 3ds Max's own toolbar, opened with
   export the selection as FBX with **Animation** and **Bake Animation** on, over
   the frames of the animation. Without **Bake Animation** most of the movement is
   lost. Do this once for each animation.
-- **Delete.** Deleting the model leaves its layers in the layer list, where they
+- **Do not delete the first animation layer.** 3ds Max then mixes up the layers
+  of the bones, and the other animations no longer play, in layers made by hand
+  too. Press Ctrl+Z right away to get them back; when that is no longer
+  possible, import the model again. An animation you do not need can stay in
+  the list, switched off.
+- **Delete the model.** Deleting the model leaves its layers in the layer list, where they
   do nothing. A model you send later gets the next free names, such as `Walk_2`.
 
 A layer holds the position, rotation and scale of the nodes. When an animation

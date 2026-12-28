@@ -30,8 +30,8 @@ from meshy_dcc_3dsmax._animation_layers import _Fbx
 BASE = "Base Layer"
 
 
-def read_models(path):
-    """The model records of a file with the keys its last take has for them: name, kind, skinned, keys."""
+def read_models(path, animated=True):
+    """The model records of a file with the keys the take that 3ds Max reads has for them: name, kind, skinned, keys."""
     with open(path, "rb") as handle:
         fbx = _Fbx(handle.read())
     values = {fbx._values(record, 1)[0]: record for record in fbx.objects}
@@ -40,8 +40,10 @@ def read_models(path):
     second = NEW_SECOND if new_clock else SECOND
     links = [fbx._values(record) for root in fbx._root(b"Connections") for record in fbx._below(root)]
     stacks = [object_id for object_id, record in values.items() if record.name == b"AnimationStack"]
-    # A take without a name comes in without its animation.
-    named = bool(stacks) and bool(fbx._values(values[stacks[-1]], 2)[1].split(b"\0")[0].strip())
+    # A take without a name comes in without its animation. Without animation, the last one with a name gives the pose.
+    named = [stack for stack in stacks if fbx._values(values[stack], 2)[1].split(b"\0")[0].strip()]
+    if animated:
+        named = [stack for stack in named if stack == stacks[-1]]
 
     def below(parent, name, prop=None):
         found = [link[1] for link in links if link[2] == parent and (prop is None or link[3:] == [prop])]
@@ -59,7 +61,7 @@ def read_models(path):
         _id, name, kind = fbx._values(record, 3)
         shapes = below(object_id, b"Geometry")
         keys = []
-        for layer in below(stacks[-1], b"AnimationLayer") if named else ():
+        for layer in below(named[-1], b"AnimationLayer") if named else ():
             for node in set(below(layer, b"AnimationCurveNode")) & set(below(object_id, b"AnimationCurveNode", b"Lcl Rotation")):
                 tracks = []
                 for axis in (b"d|X", b"d|Y", b"d|Z"):
@@ -372,7 +374,7 @@ class LayerMax(_Max):
         return " ".join("{:.7g}".format(round(number, 6) + 0.0) for node in nodes for row in node.world(frame) for number in row)
 
     def importFile(self, path, *args, **kwargs):  # noqa: N802 - pymxs naming.
-        found, self.takes = read_models(path)
+        found, self.takes = read_models(path, self.params["Animation"])
         self.imported.append((path, sorted(found), dict(self.params)))
         models = []
         for model in self.known["models"]:

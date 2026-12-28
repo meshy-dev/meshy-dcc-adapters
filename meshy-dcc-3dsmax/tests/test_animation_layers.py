@@ -462,14 +462,14 @@ def test_a_layer_gets_the_animations_name_as_far_as_it_is_free(wanted, taken, na
     assert free_layer_name(wanted, taken) == name
 
 
-def test_odd_names_come_back_as_the_file_has_them(host, send):
-    names = ["", "x" * 300, "Walk"]
-
+@pytest.mark.parametrize("names", [["", "x" * 300, "Walk"], ["Walk", "x" * 300, ""]], ids=["first", "last"])
+def test_odd_names_come_back_as_the_file_has_them(host, send, names):
     result = send(host, names=names)
 
     assert result["data"]["extra"]["imported_animations"] == names
     assert result["data"]["warnings"] == []
-    assert host.AnimLayerManager.names()[3:] == ["Action", "x" * 64, "Walk_2"]
+    layers = {"": "Action", "Walk": "Walk_2"}
+    assert host.AnimLayerManager.names()[3:] == [layers.get(name, name[:64]) for name in names]
 
 
 def test_switching_reads_the_names_of_the_layers_once(host, send):
@@ -495,7 +495,7 @@ def test_a_switch_that_the_bones_do_not_follow_is_an_error(host, send):
     # What played before still does.
     assert (dict(manager.muted), dict(manager.active), host.animationRange.end) == before
     assert result["error"] == "animation_switch_failed"
-    assert "some bones do not follow" in str(result) and "奔跑" not in str(result.get("message"))
+    assert "some bones do not follow" in result["message"] and "Ctrl+Z" in result["message"] and "奔跑" not in str(result.get("message"))
 
 
 @pytest.mark.parametrize("how", ["ignored", "raised"])

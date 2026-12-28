@@ -14,6 +14,7 @@ geometry the file contains.
 
 from __future__ import annotations
 
+import contextlib
 import re
 import struct
 from pathlib import Path
@@ -378,6 +379,37 @@ def _set_scene_timeline(runtime: Any, frame_rate: float, start_frame: int, end_f
     except Exception as exc:  # noqa: BLE001 - host runtime errors must not abort the import.
         errors.append("Could not set the scene animation range to {}-{}: {}".format(start_frame, end_frame, exc))
     return errors
+
+
+@contextlib.contextmanager
+def range_from_0(runtime: Any) -> Iterator[None]:
+    """Let an animation range that starts after frame 0 start there for a while.
+
+    As measured in 3ds Max 2027, an FBX imported without animation gets the
+    pose of its last named take at frame 0, or at the start of the range when
+    that is later. The time slider does not matter.
+    """
+    before = None
+    interval = _interval_factory(runtime)
+    with contextlib.suppress(Exception):
+        # Numbers, since the range that 3ds Max hands out follows the scene.
+        span = runtime.animationRange
+        start, end = _exact_frame(span.start), _exact_frame(span.end)
+        if start > 0 and interval is not None:
+            before = start, end
+            runtime.animationRange = interval(0, end)
+    try:
+        yield
+    finally:
+        if before is not None:
+            with contextlib.suppress(Exception):
+                runtime.animationRange = interval(*before)
+
+
+def _exact_frame(value: Any) -> float:
+    """A time of 3ds Max in frames, as an ``int`` when it is a whole one."""
+    frame = _frame_value(value, None)
+    return int(frame) if frame == int(frame) else frame
 
 
 def _interval_factory(runtime: Any) -> Any:

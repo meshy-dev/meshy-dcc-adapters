@@ -3,12 +3,12 @@
 ## 0.1.8 (unreleased)
 
 - A model sent with several animations brings in all of them, not only the last. There is one skeleton and mesh, and one animation layer named after each animation. All of them start at frame 0, and the first one is on.
-- Ask your agent to switch to another animation: it changes the layers and the end of the timeline in one step. 3ds Max's Animation Layers toolbar works too; see "Models with several animations" in the README. When some bones do not follow a switch, which happens after 3ds Max broke their layers, the switch fails, says so, and leaves the current animation on.
+- Ask your agent to switch to another animation: it changes the layers and the end of the timeline in one step. 3ds Max's Animation Layers toolbar works too; see "Models with several animations" in the README. When some bones do not follow a switch, which happens after the first animation layer was deleted in 3ds Max, the switch fails, tells you to undo that, and leaves the current animation on.
 - The result says which animations arrived, and warns when some are missing. Animations of the same name count one by one. It also warns when an animation changes more than the position, rotation and scale of nodes, such as morph targets: with several animations that part is left out.
 - When an import with several animations fails halfway, everything it added is removed again.
 - Bones of an imported FBX no longer hide the model behind long white lines and large boxes. They show as small boxes without lines; what was in the scene before keeps its display.
 - A model whose texture file has the wrong ending, such as a JPEG named `.png`, no longer comes in grey. The copy in your project gets the right ending; your own file stays as it is.
-- No false warning any more that a file with several animations might not be upright when you import it without them.
+- No false warning any more that a file with several animations might not be upright, also when your animation range starts after frame 0 or the last animation has no name.
 - The log no longer quotes 3ds Max's own error messages, which can contain names from your scene.
 - Requires Meshy DCC Core 0.4.3. The installer and the connector refuse an older one and say which version they need.
 

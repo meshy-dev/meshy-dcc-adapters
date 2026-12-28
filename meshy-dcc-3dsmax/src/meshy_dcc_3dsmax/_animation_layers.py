@@ -17,8 +17,10 @@ As measured in 3ds Max 2027:
   are passed, and the result is counted on every bone.
 - A layer with an empty name breaks the controllers that have it.
 - ``deleteLayerNodes`` breaks the layers of some bones when it takes off the
-  first layer above the base while others follow. Those bones no longer react to
-  switches, and nothing repairs them. The last layer comes off without harm.
+  first layer above the base while others follow, and so does Delete in the
+  toolbar, also for layers made without this plugin. Those bones no longer react
+  to switches. One undo repairs them, nothing else does. The last layer comes
+  off without harm.
 - The importer leaves out the animation of a take without a name.
 
 This file needs only 3ds Max and the standard library, so that a plugin without
@@ -146,8 +148,8 @@ fn MeshyLayers_pose nodes f = (
 
 
 _NOT_FOLLOWED = (
-    "some bones do not follow the animation layer that was asked for; "
-    "this happens after a layer was deleted from the bones, and importing the model again is the way out"
+    "some bones do not follow the animation layer that was asked for; 3ds Max mixes up the layers of the bones when "
+    "the first animation layer is deleted. Undo that deletion (Ctrl+Z), or import the model again if it cannot be undone"
 )
 
 

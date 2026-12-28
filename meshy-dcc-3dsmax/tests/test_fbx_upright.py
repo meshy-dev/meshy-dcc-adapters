@@ -128,7 +128,7 @@ def _write_fbx(path, models, up=1, takes=0, fps=None, names=(), version=7400, cl
                 _property_entry(writer, "LocalStop", _long_property(stop))
 
             inside = (lambda: writer.node("Properties70", children=limits)) if ranges_in == "AnimationStack" else None
-            label = names[take] if names else ""
+            label = names[take] if names else "Take {:03d}".format(take + 1)
             simple("AnimationStack", 1000 + take, inside, label=label)
             simple("AnimationLayer", 2000 + take)
             links.append(("OO", 2000 + take, 1000 + take, None))
@@ -234,7 +234,7 @@ class Node:
         self.runtime, self.model, self.handle, self.parent = runtime, model, handle, parent
         self.name, self.material, self.take = model.name, None, take
         self.turn, self.origin, self.locked, self.pinned = conversion, None, False, False
-        self.still = False  # In the pose the take starts with, but without its keys.
+        self.still = None  # The frame of the take that it stands in when it came without keys.
         #: As measured in 3ds Max 2027: every bone is a cube with a side of 1, times the scale, and shows its links only.
         self.showLinks = self.showLinksOnly = model.kind != "Mesh"
         self.boxsize = P3(1, 1, 1)
@@ -250,7 +250,7 @@ class Node:
         return P3(x + 1, y + 1, z + 180)
 
     def _local(self, frame):
-        model, frame = self.model, 0 if self.still else frame
+        model, frame = self.model, frame if self.still is None else self.still
         angles, scale = model.r, model.s
         if model.takes and self.take is not None:
             scale = model.take_scale or scale
@@ -289,6 +289,16 @@ class Node:
         self.turn = _times(inverse, rows)
 
 
+class _Range:
+    """What ``animationRange`` gives: it seems to follow the scene, since writing it back later changed nothing."""
+
+    def __init__(self, runtime):
+        self._runtime = runtime
+
+    start = property(lambda self: self._runtime._span[0])
+    end = property(lambda self: self._runtime._span[1])
+
+
 class _Max:
     """Just enough of ``pymxs.runtime``; the FBX settings start as another tool left them."""
 
@@ -299,7 +309,7 @@ class _Max:
         self.objects = [types.SimpleNamespace(name="user_box", handle=1, parent=None)]
         self.selection = list(self.objects)
         self.frameRate, self.sliderTime = 30.0, 12.0
-        self.animationRange = types.SimpleNamespace(start=0, end=100)
+        self._span = (0, 100)
         self.units = types.SimpleNamespace(SystemType="inches", SystemScale=1.0)
         self.FBXIMP = "FBXIMP"
         self.params, self.during, self.unreadable = dict(self.USER), None, ()
@@ -310,6 +320,11 @@ class _Max:
         self.save_required = False
         self.history = []
         self.last_handle = 9
+        self.names = ()
+
+    animationRange = property(  # noqa: N815 - pymxs naming.
+        lambda self: _Range(self), lambda self, value: setattr(self, "_span", (value.start, value.end))
+    )
 
     def Name(self, value):  # noqa: N802 - pymxs naming.
         return "#" + value
@@ -376,6 +391,7 @@ class _Max:
 
     def importFile(self, _path, *_args, **_kwargs):  # noqa: N802 - pymxs naming.
         self.during = dict(self.params)
+        stands_at = max(self.animationRange.start, 0)
         self.sliderTime, self.history = 0.0, []
         if not self.params["ScaleConversion"]:
             self.converted_to = None
@@ -392,11 +408,13 @@ class _Max:
             conversion = TO_Z_UP if self.up == 1 else TO_Y_UP
         nodes = {}
         for model in self.models:
-            take = self.takes - 1 if self.takes else None
+            named = [number for number in range(self.takes) if not self.names or self.names[number]]
+            take = named[-1] if named else None
             self.last_handle += 1
             nodes[model.name] = Node(self, model, self.last_handle, nodes.get(model.parent), take, conversion)
-            # As measured in 3ds Max 2027: without animation, the nodes stand as at frame 0 of the last take.
-            nodes[model.name].still = not animated
+            # As measured in 3ds Max 2027: without animation, the nodes stand as in the last take that has a name, at
+            # frame 0 or at the start of the animation range when that is later; at rest when no take has a name.
+            nodes[model.name].still = None if animated else stands_at
         self.objects.extend(nodes.values())
         self.selection = list(nodes.values())
         self.after_import(nodes)
@@ -430,9 +448,9 @@ def host(monkeypatch):
 
 @pytest.fixture
 def load(host, tmp_path):
-    def run(models, takes=0, up=1, extra=None, fps=None, **descriptor):
-        host.models, host.takes, host.up = models, takes, up
-        path = _write_fbx(tmp_path / "model.fbx", models, up=up, takes=takes, fps=fps)
+    def run(models, takes=0, up=1, extra=None, fps=None, names=(), **descriptor):
+        host.models, host.takes, host.up, host.names = models, takes, up, names
+        path = _write_fbx(tmp_path / "model.fbx", models, up=up, takes=takes, fps=fps, names=names)
         return _request(path, extra, **descriptor)
 
     return run
@@ -577,6 +595,36 @@ def test_without_animation_only_the_last_take_counts(host, load, rest, first):
     model = Model("Hips", r=(rest, 0, 0), takes=[[(0, (first, 0, 0)), (9, (5, 0, 0))], [(0, (0, 0, 0)), (9, (40, 0, 0))]])
 
     result = load([model], takes=2, extra={"animation": False})
+
+    assert _orientation_warnings(result) == []
+    _assert_upright(host)
+
+
+@pytest.mark.parametrize("timeline_mode", ["off", "union"])
+@pytest.mark.parametrize("start", [-5, 5, 5.5])
+def test_where_the_users_animation_range_starts_does_not_matter(host, load, start, timeline_mode):
+    host.animationRange = host.Interval(start, 77)
+
+    result = load(*SHAPES["several-takes"], extra={"animation": False, "timeline_mode": timeline_mode})
+
+    assert [w for w in result["data"]["warnings"] if "not imported (include_animation=false)" not in w["message"]] == []
+    _assert_upright(host)
+    assert host.sliderTime == 12.0
+    assert (host.animationRange.start, host.animationRange.end) == (start, 77)
+
+
+LYING, STANDING = [(0, (-90, 0, 0)), (10, (-90, 0, 40))], [(0, (0, 0, 0)), (10, (0, 0, 40))]
+
+
+@pytest.mark.parametrize(
+    "takes, names",
+    [([LYING], [""]), ([STANDING, LYING], ["Walk", ""]), ([LYING, STANDING, LYING], ["Run", "Walk", ""]), ([LYING] * 2, ["", ""])],
+    ids=["only one", "last of two", "last of three", "none has a name"],
+)
+def test_without_animation_a_take_without_a_name_does_not_count(host, load, takes, names):
+    # 3ds Max leaves such a take out, so the pose it starts with says nothing about the nodes.
+
+    result = load([Model("Body", kind="Mesh", takes=takes)], len(takes), names=names, extra={"animation": False})
 
     assert _orientation_warnings(result) == []
     _assert_upright(host)
