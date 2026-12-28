@@ -479,20 +479,46 @@ def test_switching_reads_the_names_of_the_layers_once(host, send):
 
     assert switch(animation="Take 7")["success"]
 
-    assert host.calls.count("names") + host.calls.count("find") + host.calls.count("playing") == 2
+    assert host.calls.count("names") + host.calls.count("find") + host.calls.count("playing") == 3
 
 
 def test_a_switch_that_the_bones_do_not_follow_is_an_error(host, send):
     send(host)
     bones, manager = [node for node in host.objects[1:] if node.layers], host.AnimLayerManager
+    assert switch(animation="Walk_2")["success"]
     manager.deleteLayerNodes(manager.names().index("Run") + 1, bones)
+    before = dict(manager.muted), dict(manager.active), host.animationRange.end
 
     result = switch(animation="奔跑 (1)/2")
 
     assert not result["success"]
+    # What played before still does.
+    assert (dict(manager.muted), dict(manager.active), host.animationRange.end) == before
     assert result["error"] == "animation_switch_failed"
     assert "some bones do not follow" in str(result) and "奔跑" not in str(result.get("message"))
-    assert switch(animation="Walk_2")["success"] is False
+
+
+@pytest.mark.parametrize("how", ["ignored", "raised"])
+def test_a_switch_that_goes_wrong_halfway_is_taken_back(host, send, monkeypatch, how):
+    send(host)
+    manager = host.AnimLayerManager
+    before = dict(manager.muted), dict(manager.active)
+    if how == "ignored":
+        monkeypatch.setattr(host, "_playing", lambda *_args: 0)
+    else:
+        activate, tries = manager.setLayerActiveNodes, []
+
+        def fail_once(*args):
+            tries.append(1)
+            if len(tries) == 1:
+                raise RuntimeError("no")
+            activate(*args)
+
+        monkeypatch.setattr(manager, "setLayerActiveNodes", fail_once)
+
+    assert switch(animation="Walk")["status"] == "error"
+
+    assert (dict(manager.muted), dict(manager.active)) == before
 
 
 def test_only_layers_that_have_to_change_are_switched(host, send):

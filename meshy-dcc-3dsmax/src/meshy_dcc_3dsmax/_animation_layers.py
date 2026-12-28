@@ -145,6 +145,12 @@ fn MeshyLayers_pose nodes f = (
 """
 
 
+_NOT_FOLLOWED = (
+    "some bones do not follow the animation layer that was asked for; "
+    "this happens after a layer was deleted from the bones, and importing the model again is the way out"
+)
+
+
 class LayerError(RuntimeError):
     """3ds Max did not do what one of the steps needs."""
 
@@ -304,15 +310,23 @@ class LayeredRig:
     def show(self, number: int) -> None:
         """Switch one of the model's animations on and the others off. No other layer is touched.
 
-        Raises when some bones do not follow, whatever the scene's list of layers says.
+        Raises when some bones do not follow, whatever the scene's list of
+        layers says, and leaves the animation on that was on before.
         """
-        self._switch(number)
-        playing = int(self.runtime.MeshyLayers_playing(_array(self.runtime, self.nodes), self.layers[number].layer))
-        if playing != _TRACKS * len(self.nodes):
-            raise LayerError(
-                "some bones do not follow the animation layer that was switched on; "
-                "this happens after a layer was deleted from the bones, and importing the model again is the way out"
-            )
+        layer, in_scene = self.layers[number].layer, scene_layers(self.runtime)
+        was_on = [n for n, known in enumerate(self.layers) if known.layer in in_scene and self.is_on(n)]
+        if any(copies != 1 for copies, _index in self._find(layer)):
+            raise LayerError(_NOT_FOLLOWED)
+        try:
+            self._switch(number)
+            playing = int(self.runtime.MeshyLayers_playing(_array(self.runtime, self.nodes), layer))
+            if playing != _TRACKS * len(self.nodes):
+                raise LayerError(_NOT_FOLLOWED)
+        except Exception:
+            if len(was_on) == 1:
+                with contextlib.suppress(Exception):  # The first error says what went wrong.
+                    self._switch(was_on[0])
+            raise
 
     def _switch(self, number: int) -> None:
         manager, names = self.runtime.AnimLayerManager, scene_layers(self.runtime)
