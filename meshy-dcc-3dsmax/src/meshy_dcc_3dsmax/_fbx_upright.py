@@ -69,9 +69,17 @@ class FbxScene:
     """The nodes of an FBX file, with the properties that differ from rest at time zero of every take with a name."""
 
     def __init__(
-        self, up: Vector, models: Dict[int, _Model], poses: List[Dict[int, Props]], top_moves: bool, moves: bool
+        self,
+        up: Vector,
+        models: Dict[int, _Model],
+        poses: List[Dict[int, Props]],
+        top_moves: bool,
+        moves: bool,
+        last_left_out: bool,
     ) -> None:
         self.up, self.models, self.poses, self.top_moves, self.moves = up, models, poses, top_moves, moves
+        #: Whether the last take has no name, so that 3ds Max leaves it out.
+        self.last_left_out = last_left_out
         self._rotations: Dict[int, Dict[int, Matrix]] = {}
 
     def rotations(self, pose: Dict[int, Props]) -> Dict[int, Matrix]:
@@ -128,6 +136,7 @@ def _read_scene(handle: Any, wide: bool) -> Optional[FbxScene]:
     curve_nodes: Dict[int, Props] = {}
     curves: Dict[int, Curve] = {}
     takes: List[int] = []
+    last_left_out = False
     links: List[List[Any]] = []
     for section, (end, count) in _iter_nodes(handle, wide):
         if section == "GlobalSettings":
@@ -144,7 +153,8 @@ def _read_scene(handle: Any, wide: bool) -> Optional[FbxScene]:
                     models[object_id] = _Model(name.split("\x00")[0], subtype, table)
                 elif kind == "AnimationStack":
                     # As measured in 3ds Max 2027, the importer leaves out a take without a name.
-                    if name.split("\x00")[0]:
+                    last_left_out = not name.split("\x00")[0]
+                    if not last_left_out:
                         takes.append(object_id)
                 elif kind == "AnimationCurveNode":
                     curve_nodes[object_id] = _property_table(handle, wide, object_end)
@@ -164,7 +174,8 @@ def _read_scene(handle: Any, wide: bool) -> Optional[FbxScene]:
     up = [0.0, 0.0, 0.0]
     up[int(up_axis)] = float(settings.get("UpAxisSign", [1])[-1])
     poses, top_moves = _read_poses(models, curve_nodes, curves, takes, links)
-    return FbxScene(tuple(up), models, poses, top_moves, any(changes for _value, changes in curves.values()))
+    moves = any(changes for _value, changes in curves.values())
+    return FbxScene(tuple(up), models, poses, top_moves, moves, last_left_out)
 
 
 def _read_poses(
@@ -367,6 +378,8 @@ def _file_up_in_scene(nodes: Sequence[Any], scene: FbxScene, animated: bool) -> 
     # The nodes follow a take, the last one so far as measured. Without animation 3ds Max 2027 leaves them as they
     # are at frame 0 of the last take (range_from_0 sees to the frame), and at rest only when there is no take.
     takes = scene.poses[1:] if animated else scene.poses[1:][-1:]
+    if animated and scene.last_left_out:
+        takes = scene.poses  # Whether the nodes are then at rest or in a take before it was not measured.
     agreed: List[Vector] = []
     for pose in reversed(takes or scene.poses):
         rotations = scene.rotations(pose)

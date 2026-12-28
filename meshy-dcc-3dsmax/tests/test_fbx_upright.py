@@ -320,7 +320,7 @@ class _Max:
         self.save_required = False
         self.history = []
         self.last_handle = 9
-        self.names = ()
+        self.names, self.nameless_leaves_rest = (), False
 
     animationRange = property(  # noqa: N815 - pymxs naming.
         lambda self: _Range(self), lambda self, value: setattr(self, "_span", (value.start, value.end))
@@ -410,6 +410,8 @@ class _Max:
         for model in self.models:
             named = [number for number in range(self.takes) if not self.names or self.names[number]]
             take = named[-1] if named else None
+            if animated and self.nameless_leaves_rest and take != self.takes - 1:
+                take = None
             self.last_handle += 1
             nodes[model.name] = Node(self, model, self.last_handle, nodes.get(model.parent), take, conversion)
             # As measured in 3ds Max 2027: without animation, the nodes stand as in the last take that has a name, at
@@ -627,6 +629,19 @@ def test_without_animation_a_take_without_a_name_does_not_count(host, load, take
     result = load([Model("Body", kind="Mesh", takes=takes)], len(takes), names=names, extra={"animation": False})
 
     assert _orientation_warnings(result) == []
+    _assert_upright(host)
+
+
+@pytest.mark.parametrize("at_rest", [True, False], ids=["left at rest", "left in the take before"])
+@pytest.mark.parametrize("rest, walk", [(0, LYING), (-90, STANDING), (0, STANDING)], ids=["rest", "take", "alike"])
+def test_a_last_take_without_a_name_leaves_no_model_lying(host, load, rest, walk, at_rest):
+    # Which of the two poses the nodes are left in was never measured, so neither may be taken for granted.
+    host.nameless_leaves_rest = at_rest
+    still = [walk[0]]  # A top node that moves is converted by 3ds Max.
+
+    load([Model("Body", kind="Mesh", r=(rest, 0, 0), takes=[still, still])], takes=2, names=["Walk", ""])
+
+    assert host.writes, "nothing converted the model, so it has to be turned"
     _assert_upright(host)
 
 
