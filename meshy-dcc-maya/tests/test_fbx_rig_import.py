@@ -437,6 +437,17 @@ def test_the_users_fbx_settings_are_back_after_every_import(scene, tmp_path, tak
 
 
 @pytest.mark.parametrize("extra", [None, {}], ids=["rig", "no hints"])
+def test_what_the_user_leaves_out_of_other_files_still_comes_in(scene, tmp_path, extra):
+    _import(scene, tmp_path, extra=extra)
+
+    for _, during in scene.read:
+        assert during["FBXImportShapes"] and during["FBXImportSkins"]
+        assert during["FBXImportConvertDeformingNullsToJoint"] and during["FBXImportMergeBackNullPivots"]
+        assert not during["FBXImportUnlockNormals"] and not during["FBXImportHardEdges"]
+        assert not during["FBXImportAxisConversionEnable"]
+
+
+@pytest.mark.parametrize("extra", [None, {}], ids=["rig", "no hints"])
 @pytest.mark.parametrize("scene_unit", ["cm", "m"])
 def test_a_unit_chosen_for_another_file_does_not_change_the_size(scene, tmp_path, scene_unit, extra):
     scene.time["linear"] = scene_unit

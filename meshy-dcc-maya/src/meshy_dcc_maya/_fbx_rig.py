@@ -66,6 +66,13 @@ def fbx_import_settings(
         "FBXImportMode": "add",
         'FBXProperty "Import|IncludeGrp|Animation"': True,
         "FBXImportSkins": True,
+        "FBXImportShapes": True,
+        # Maya's defaults for the bones, normals and axes of a file.
+        "FBXImportConvertDeformingNullsToJoint": True,
+        "FBXImportMergeBackNullPivots": True,
+        "FBXImportUnlockNormals": False,
+        "FBXImportHardEdges": False,
+        "FBXImportAxisConversionEnable": False,
         "FBXImportMergeAnimationLayers": True,
         "FBXImportGenerateLog": generate_log,
         "FBXImportSetMayaFrameRate": False,
