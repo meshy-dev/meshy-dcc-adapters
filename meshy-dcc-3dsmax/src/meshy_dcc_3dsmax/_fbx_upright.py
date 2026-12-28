@@ -229,7 +229,8 @@ def _read_curve(handle: Any, wide: bool, end: int) -> Curve:
         mode & _CUBIC and not mode & _TENSION and any(abs(slope) > 1e-4 for slope in numbers[4 * i : 4 * i + 2])
         for i, mode in enumerate(modes)
     )
-    return _value_at_zero(times, values, swings), swings or _differ(min(values), max(values))
+    moves = swings or _differ(min(values), max(values))
+    return _value_at_zero(times, values, moves), moves
 
 
 def _read_array(handle: Any) -> Sequence[Any]:
@@ -249,13 +250,13 @@ def _read_array(handle: Any) -> Sequence[Any]:
     return struct.unpack(layout, data)
 
 
-def _value_at_zero(times: Sequence[int], values: Sequence[float], swings: bool) -> float:
-    """The value at time zero, or NaN when only the interpolation between two keys would tell.
+def _value_at_zero(times: Sequence[int], values: Sequence[float], moves: bool) -> float:
+    """The value at time zero, or NaN when the curve moves and only the interpolation between two keys would tell.
 
     NaN spreads to every node below, and nodes without a known rotation are not used as evidence.
     """
     after = next((i for i, time in enumerate(times) if time >= 0), len(times) - 1)
-    if after == 0 or times[after] <= 0 or not (swings or _differ(values[after - 1], values[after])):
+    if after == 0 or times[after] <= 0 or not moves:
         return values[after]
     return math.nan
 

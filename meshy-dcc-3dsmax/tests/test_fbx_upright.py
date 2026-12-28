@@ -467,6 +467,15 @@ def test_a_pose_between_two_keys_is_no_evidence(host, load):
     assert "Could not confirm" in message
 
 
+def test_equal_keys_on_a_moving_curve_do_not_tell_the_pose_between_them(host, load):
+    # The keys further out bend the curve there too, whatever shapes it.
+    keys = [(frame, (angle, 0, 0)) for frame, angle in [(-30, 120), (-10, 0), (10, 0), (30, 120)]]
+
+    (message,) = _orientation_warnings(load([Model("Hips", takes=[keys], key_flags=0x208)], takes=1))
+
+    assert "Could not confirm" in message
+
+
 def test_takes_that_disagree_about_the_direction_are_no_evidence(host, load):
     # The scene plays the second take, lying; read with the first one, the same node looks upright.
     result = load([Model("Hips", takes=[[(0, (-90, 0, 0)), (9, (0, 0, 0))], [(0, (0, 0, 0)), (9, (9, 0, 0))]])], takes=2)
