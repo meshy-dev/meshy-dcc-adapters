@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from meshy_dcc_unreal.__version__ import __version__
+from meshy_dcc_unreal._core_compat import require_compatible_core
 
 DCC_TYPE = "unreal"
 PLUGIN_NAME = "MeshyDccUnreal"
@@ -382,6 +383,11 @@ def install(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     descriptor = read_json(source / DESCRIPTOR_NAME)
     if descriptor.get("VersionName") != __version__:
         raise InstallError(f"The packaged plugin is {descriptor.get('VersionName')}, not {__version__}")
+    for core in (source / "python").glob("meshy_dcc_core-*.dist-info"):
+        try:
+            require_compatible_core(core.name[len("meshy_dcc_core-") : -len(".dist-info")], str(source))
+        except RuntimeError as exc:
+            raise InstallError(str(exc)) from exc
     _refuse_foreign(context, "install")
 
     receipt = context.receipt

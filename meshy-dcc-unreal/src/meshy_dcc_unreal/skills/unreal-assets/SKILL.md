@@ -44,9 +44,16 @@ metadata:
   folder already holds assets, and are saved. The project keeps them after
   the originals are deleted. Each asset names the file it was copied from as
   its source, so Unreal's Reimport reads that file, not the deleted copy.
-- With `extra.animation: true` an FBX is imported as a skeletal mesh with its
-  animation; an FBX without a skin falls back to a static mesh with an
-  `animation_stripped` warning. A GLB brings its skeleton and animation along.
+- With `extra.skeletal: true`, or `extra.animation: true` when `skeletal` is not
+  given, an FBX is imported as a skeletal mesh; one without a skin falls back to
+  a static mesh with an `animation_stripped` warning. A GLB brings its skeleton
+  and animation along. `extra.animation: false` keeps no animation.
+- Each animation is one AnimSequence. Unreal puts the model's name before the
+  animation's, or calls one on its own `<model>_Anim`. With
+  `extra.animation_names` (the names in the file) each gets its own name, unless
+  another imported asset has it, and one that did not arrive is reported as
+  `missing_animations`. The result's `extra` lists the names in
+  `imported_animations`.
 - With `material_mode: as_authored` and a `base_color` texture, the listed
   textures become one material `M_<name>` on every slot: sRGB base colour and
   emission, a normal map with its green channel flipped, linear metallic and

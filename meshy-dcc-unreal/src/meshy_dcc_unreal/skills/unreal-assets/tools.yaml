@@ -68,7 +68,7 @@ tools:
         extra:
           type: object
           additionalProperties: true
-          description: "animation (import an FBX as a skeletal mesh with its animation), place (false imports without placing), content_root (a folder below /Game, default /Game/Imports)."
+          description: "skeletal (import an FBX as a skeletal mesh), animation (import its animation), animation_names (the names in the file, to check them), place (false imports without placing), content_root (a folder below /Game, default /Game/Imports)."
         destination_path:
           type: string
           description: Content Browser destination folder.

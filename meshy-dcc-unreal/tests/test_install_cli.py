@@ -66,6 +66,18 @@ def hidden_work(project: Path) -> list[str]:
     return sorted(p.name for p in state.iterdir() if p.is_dir() and p.name != "receipts") if state.exists() else []
 
 
+@pytest.mark.parametrize("version, code", [("0.4.2", 10), ("0.4.3", 0), ("0.4.10", 0)])
+def test_a_package_with_an_older_core_is_refused(env, capsys, version, code):
+    (env["payload"] / "python" / f"meshy_dcc_core-{version}.dist-info").mkdir()
+
+    result, report = run(capsys, "install", str(env["project"]), "--yes")
+
+    assert result == code
+    if code:
+        assert "meshy-dcc-core>=0.4.3" in report["message"] and "this is 0.4.2 (" in report["message"]
+        assert sorted(p.name for p in env["project"].iterdir()) == ["Game.uproject"]
+
+
 def test_plan_writes_nothing(env, capsys):
     code, report = run(capsys, "install", str(env["project"]))
     assert code == 0

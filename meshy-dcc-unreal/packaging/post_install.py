@@ -5,7 +5,7 @@ Checks that:
 1. The plugin directory structure is correct
 2. The .uplugin descriptor is valid JSON
 3. The meshy_dcc_unreal Python package is importable from the plugin's python/ dir
-4. The meshy_dcc_core dependency is present
+4. The meshy_dcc_core dependency is present and new enough
 5. The Content/Python/init_unreal.py entry point exists
 
 Usage:
@@ -96,8 +96,11 @@ def verify(plugin_root: Path) -> bool:
             )
         else:
             passed &= check(True, "meshy_dcc_core importable", "")
-    except ImportError as exc:
-        passed &= check(False, "", f"meshy_dcc_core import failed: {exc}")
+        from meshy_dcc_unreal._core_compat import require_compatible_core  # noqa: PLC0415
+
+        require_compatible_core()
+    except (ImportError, RuntimeError) as exc:
+        passed &= check(False, "", f"meshy_dcc_core cannot be used: {exc}")
 
     print()
     if passed:

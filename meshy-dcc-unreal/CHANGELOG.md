@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.7 (Unreleased)
+
+- A rigged FBX without animations is imported as a skeletal mesh. It became a static mesh and lost its skeleton.
+- Animations get the names they have in the file, such as `Walking` instead of `HeroWalking`, when the caller sends them.
+- Importing a model with several animations reports which ones arrived, and warns when some are missing.
+- With `extra.animation: false`, an animation the file has is not kept.
+- Requires Meshy DCC Core 0.4.3. With an older one the installer and the plugin say so and stop, instead of failing on the first import.
+- An import that fails after Unreal saved its assets removes them again.
+
 ## 0.1.6 (2026-12-25)
 
 - An FBX that is empty, cut short or not an FBX is reported as `model_unreadable` instead of `nothing_imported`.
