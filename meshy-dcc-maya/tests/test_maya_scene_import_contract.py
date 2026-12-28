@@ -680,6 +680,8 @@ def test_server_start_declares_scene_import_right_away(monkeypatch):
 
 
 ANIMATION = 'FBXProperty "Import|IncludeGrp|Animation"'
+AUTO_UNITS = 'FBXProperty "Import|AdvOptGrp|UnitsGrp|DynamicScaleConversion"'
+UNIT = 'FBXProperty "Import|AdvOptGrp|UnitsGrp|UnitsSelector"'
 FACTORY = {
     "FBXImportMode": "merge",
     "FBXImportSkins": True,
@@ -688,6 +690,8 @@ FACTORY = {
     "FBXImportGenerateLog": False,
     "FBXImportMergeAnimationLayers": True,
     ANIMATION: True,
+    AUTO_UNITS: True,
+    UNIT: "Centimeters",
     "take": "No Animation",
 }
 
@@ -725,6 +729,8 @@ class FakeMel:
             self.settings = dict(FACTORY)
         elif name.startswith("FBXImportSetTake -takeIndex "):
             self.settings["take"] = {-1: "", 0: "No Animation", 1: "Walk"}[int(command.split()[-1])]
+        elif name == UNIT:
+            self.settings[name] = value.strip('"')
         elif name in self.settings:
             self.settings[name] = {"true": True, "false": False}.get(value, value)
         else:
@@ -871,3 +877,26 @@ def test_one_rejected_setting_does_not_prevent_restoring_the_others(tmp_path, ca
     assert result["success"] is True, result
     assert "Could not restore FBXImportSkins" in caplog.text
     assert mel.settings == dict(before, FBXImportSkins=True)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_import_uses_scene_units_and_restores_the_manual_target(tmp_path, fails):
+    mel = FakeMel()
+    mel.settings.update({AUTO_UNITS: False, UNIT: "Meters"})
+    before = dict(mel.settings)
+    cmds = FakeCmds(adds=["|Golem"])
+    during = {}
+
+    def read(*args, **kwargs):
+        during.update(mel.settings)
+        mel.settings[UNIT] = "Centimeters"
+        if fails:
+            raise RuntimeError("could not read file")
+        cmds._file(*args, **kwargs)
+
+    cmds.file.side_effect = read
+    result = _call(cmds, mel, **_standard_request(_model(tmp_path), "fbx"))
+
+    assert result["success"] is not fails
+    assert during[AUTO_UNITS] is True
+    assert mel.settings == before

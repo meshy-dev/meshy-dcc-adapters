@@ -15,6 +15,8 @@ _NO_TAKE = 0
 _LAST_TAKE = -1
 #: The FBX setting that holds the choice; empty for the last take.
 _TAKE = 'FBXProperty "Import|IncludeGrp|Animation|ExtraGrp|Take"'
+_AUTO_UNITS = 'FBXProperty "Import|AdvOptGrp|UnitsGrp|DynamicScaleConversion"'
+_UNIT = 'FBXProperty "Import|AdvOptGrp|UnitsGrp|UnitsSelector"'
 
 
 @contextlib.contextmanager
@@ -31,8 +33,12 @@ def fbx_import_settings(
         "FBXImportGenerateLog": generate_log,
         "FBXImportSetMayaFrameRate": False,
         "FBXImportFillTimeline": False,
+        _AUTO_UNITS: True,
     }
     saved = {name: mel.eval(name + " -q") for name in options}
+    if not saved[_AUTO_UNITS]:
+        # The manual target is editable only after restoring the automatic switch.
+        saved[_UNIT] = mel.eval(_UNIT + " -q")
     take = mel.eval(_TAKE + " -q")
     try:
         for name, value in options.items():
@@ -45,6 +51,8 @@ def fbx_import_settings(
         # A rejected setting must not prevent restoring the others or hide an import error.
         for name, value in saved.items():
             try:
+                if name == _UNIT and mel.eval(name + " -q") == value:
+                    continue
                 _set_option(mel, name, value)
                 if mel.eval(name + " -q") != value:
                     logger.warning("Could not restore %s", name)
@@ -57,7 +65,9 @@ def fbx_import_settings(
 
 
 def _set_option(mel: Any, name: str, value: Any) -> None:
-    if name != "FBXImportMode":
+    if name == _UNIT:
+        value = json.dumps(value, ensure_ascii=False)
+    elif name != "FBXImportMode":
         value = "true" if value else "false"
     mel.eval("{} -v {}".format(name, value))
 
