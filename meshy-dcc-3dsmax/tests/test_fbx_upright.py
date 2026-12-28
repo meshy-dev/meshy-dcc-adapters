@@ -48,7 +48,7 @@ def _array(code, fmt, values):
     return code + struct.pack("<III", len(values), 1, len(data)) + data
 
 
-def _write_fbx(path, models, up=1, takes=0):
+def _write_fbx(path, models, up=1, takes=0, fps=None):
     writer = _FbxWriter(wide=False)
     links, ids = [], {model.name: 100 + i for i, model in enumerate(models)}
 
@@ -113,11 +113,14 @@ def _write_fbx(path, models, up=1, takes=0):
             head = _string_property(kind) + _long_property(child) + _long_property(parent)
             writer.node("C", head + (_string_property(prop) if prop else b""), count=4 if prop else 3)
 
-    settings = {"UpAxis": up, "UpAxisSign": 1}
+    settings = {"UpAxis": _int_property(up), "UpAxisSign": _int_property(1)}
+    if fps:
+        settings["TimeMode"] = _int_property({24: 11, 30: 6}[fps])
+        settings.update(TimeSpanStart=_long_property(0), TimeSpanStop=_long_property(SECOND))
     writer.node(
         "GlobalSettings",
         children=lambda: writer.node(
-            "Properties70", children=lambda: [_property_entry(writer, k, _int_property(v)) for k, v in settings.items()]
+            "Properties70", children=lambda: [_property_entry(writer, k, v) for k, v in settings.items()]
         ),
     )
     writer.node("Objects", children=objects)
@@ -291,9 +294,9 @@ def host(monkeypatch):
 
 @pytest.fixture
 def load(host, tmp_path):
-    def run(models, takes=0, up=1, extra=None, **descriptor):
+    def run(models, takes=0, up=1, extra=None, fps=None, **descriptor):
         host.models, host.takes, host.up = models, takes, up
-        path = _write_fbx(tmp_path / "model.fbx", models, up=up, takes=takes)
+        path = _write_fbx(tmp_path / "model.fbx", models, up=up, takes=takes, fps=fps)
         return _request(path, extra, **descriptor)
 
     return run
@@ -587,6 +590,33 @@ def test_turning_the_model_adds_no_key_and_stays_in_the_tools_undo_record(host, 
 
     assert {name for name, _ in host.writes} == {"Armature", "Body"}
     assert all(c["animate"] is False and c["undo"] is True for _, c in host.writes)
+
+
+def _frame_rate_warnings(result):
+    return [w["message"] for w in result["data"]["warnings"] if "fps" in w["message"] or "not imported" in w["message"]]
+
+
+@pytest.mark.parametrize("animation", [True, False])
+@pytest.mark.parametrize("shape", ["static", "rig-only", "held-pose"])
+def test_a_file_in_which_nothing_moves_brings_no_frame_rate_warning(host, load, shape, animation):
+    # Exporters write a frame rate and a range into every file, and a rig often holds one key per bone.
+    models, takes = dict(SHAPES, **{"held-pose": (_rig([[(1, (20, 0, 5))]]), 1)})[shape]
+
+    result = load(models, takes, fps=24, extra={"animation": animation})
+
+    assert _frame_rate_warnings(result) == []
+
+
+def test_a_moving_file_at_another_frame_rate_still_brings_the_warning(host, load):
+    (message,) = _frame_rate_warnings(load(*SHAPES["one-take"], fps=24))
+
+    assert "30 fps but the FBX source is 24 fps" in message
+
+
+def test_the_frame_rate_does_not_matter_when_the_animation_is_left_out(host, load):
+    (message,) = _frame_rate_warnings(load(*SHAPES["one-take"], fps=24, extra={"animation": False}))
+
+    assert "not imported" in message
 
 
 def test_the_import_fbx_tool_brings_skinning_and_restores_the_settings(host, tmp_path):

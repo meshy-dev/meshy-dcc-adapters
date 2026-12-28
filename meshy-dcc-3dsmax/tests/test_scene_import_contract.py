@@ -245,7 +245,7 @@ def test_fbx_import_adopts_the_file_timeline_only_when_asked(tmp_path, runtime_f
     runtime = runtime_factory([_Node("Golem", 7)])
     seen = {}
 
-    def fake_apply(rt, path, options):
+    def fake_apply(rt, path, options, _moves):
         seen["mode"] = options.get("timeline_mode")
         return {"mode": options.get("timeline_mode"), "applied": False, "warnings": []}
 

@@ -65,8 +65,10 @@ class _Model:
 class FbxScene:
     """The nodes of an FBX file, with the properties that differ from rest at time zero of every take."""
 
-    def __init__(self, up: Vector, models: Dict[int, _Model], poses: List[Dict[int, Props]], top_moves: bool) -> None:
-        self.up, self.models, self.poses, self.top_moves = up, models, poses, top_moves
+    def __init__(
+        self, up: Vector, models: Dict[int, _Model], poses: List[Dict[int, Props]], top_moves: bool, moves: bool
+    ) -> None:
+        self.up, self.models, self.poses, self.top_moves, self.moves = up, models, poses, top_moves, moves
 
     def rotations(self, pose: Dict[int, Props]) -> Dict[int, Matrix]:
         """World rotation of every node, mirrored where the node's scale is negative."""
@@ -98,6 +100,12 @@ def read_fbx_scene(file_path: Any) -> Optional[FbxScene]:
             return _read_scene(handle, version >= 7500) if version >= 7000 else None
     except Exception:  # noqa: BLE001 - 3ds Max may still import a file this reader cannot follow
         return None
+
+
+def fbx_moves(file_path: Any) -> bool:
+    """Whether anything in the file changes over time; assumed when the file cannot be read."""
+    scene = read_fbx_scene(file_path)
+    return scene is None or scene.moves
 
 
 def _read_scene(handle: Any, wide: bool) -> Optional[FbxScene]:
@@ -140,7 +148,7 @@ def _read_scene(handle: Any, wide: bool) -> Optional[FbxScene]:
     up = [0.0, 0.0, 0.0]
     up[int(up_axis)] = float(settings.get("UpAxisSign", [1])[-1])
     poses, top_moves = _read_poses(models, curve_nodes, curves, takes, links)
-    return FbxScene(tuple(up), models, poses, top_moves)
+    return FbxScene(tuple(up), models, poses, top_moves, any(changes for _value, changes in curves.values()))
 
 
 def _read_poses(

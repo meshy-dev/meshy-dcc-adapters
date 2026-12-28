@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from meshy_dcc_3dsmax._fbx_time import apply_source_timeline, verify_timeline_after_import
+from meshy_dcc_3dsmax._fbx_upright import fbx_moves
 from meshy_dcc_3dsmax._scene_utils import iter_scene_nodes, node_identity
 
 SUPPORTED_IMPORT_FORMATS = {
@@ -151,7 +152,7 @@ def _import_geometry_file(
         # 24 fps clip imported into a 30 fps scene no longer matches its source
         # frame-for-frame. Align the timeline before importing so frame N here
         # is frame N there. See _fbx_time for why this must happen first.
-        timeline = apply_source_timeline(runtime, file_path, fbx_options)
+        timeline = apply_source_timeline(runtime, file_path, fbx_options, fbx_moves)
         warnings.extend(timeline.pop("warnings", []))
 
     try:
