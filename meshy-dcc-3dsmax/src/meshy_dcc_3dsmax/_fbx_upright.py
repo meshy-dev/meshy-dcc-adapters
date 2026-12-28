@@ -347,13 +347,23 @@ def _matching_nodes(nodes: Sequence[Any], scene: FbxScene) -> List[Tuple[int, An
 
 def _file_up_in_scene(nodes: Sequence[Any], scene: FbxScene, animated: bool) -> Optional[Vector]:
     """Where the file's up axis points in the scene, or ``None`` when the nodes do not agree on it."""
-    agreed: List[Vector] = []
     pairs = sorted(_matching_nodes(nodes, scene), key=lambda pair: scene.models[pair[0]].parent != 0)
     with _at_frame(0):
         placed = [(model_id, _rows(node)) for model_id, node in pairs]
-    # The nodes follow a take, the last one so far as measured. Without animation they stand still, but in 3ds Max 2027
-    # still in the pose that take starts with, not at rest.
-    poses = scene.poses[1:] if animated and scene.poses[1:] else scene.poses
+    takes = scene.poses[1:]
+    if animated:
+        # The nodes follow a take, the last one so far as measured.
+        return _file_up(placed, scene, takes or scene.poses)
+    # Without animation 3ds Max 2027 leaves them in the pose the last take starts with, not at rest.
+    up = _file_up(placed, scene, takes[-1:])
+    if up is None or not _is_clean(up):
+        up = _file_up(placed, scene, scene.poses[:1]) or up
+    return up
+
+
+def _file_up(placed: Sequence[Tuple[int, Any]], scene: FbxScene, poses: Sequence[Dict[int, Props]]) -> Optional[Vector]:
+    """The same, for nodes that stand as in one of *poses*."""
+    agreed: List[Vector] = []
     for pose in reversed(poses):
         rotations = scene.rotations(pose)
         top, all_nodes = [], []
@@ -371,10 +381,14 @@ def _file_up_in_scene(nodes: Sequence[Any], scene: FbxScene, animated: bool) -> 
         if all(_same(direction, found) for direction in top) and agreeing >= _AGREEMENT * len(all_nodes):
             agreed.append(found)
     # A moving node on its own agrees with itself in any pose; only the right pose gives a clean axis.
-    clean = [up for up in agreed if _same(up, _SCENE_UP) or _same(up, _LYING_UP)]
+    clean = [up for up in agreed if _is_clean(up)]
     if clean and not all(_same(up, clean[0]) for up in clean):
         return None  # Which take 3ds Max imported decides, and the nodes do not say.
     return next(iter(clean + agreed), None)
+
+
+def _is_clean(up: Vector) -> bool:
+    return _same(up, _SCENE_UP) or _same(up, _LYING_UP)
 
 
 def _carried(rotation: Matrix, rows: Sequence[Vector], up: Vector) -> Optional[Vector]:

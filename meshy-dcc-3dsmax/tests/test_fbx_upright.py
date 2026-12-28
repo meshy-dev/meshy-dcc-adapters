@@ -572,6 +572,16 @@ def test_a_model_that_lies_in_the_pose_of_a_take_is_reported(host, load, animati
     assert "is not upright" in message
 
 
+@pytest.mark.parametrize(("rest", "first"), [(0, 90), (90, 0), (90, 90)], ids=["first take", "rest", "both"])
+def test_without_animation_only_the_last_take_counts(host, load, rest, first):
+    model = Model("Hips", r=(rest, 0, 0), takes=[[(0, (first, 0, 0)), (9, (5, 0, 0))], [(0, (0, 0, 0)), (9, (40, 0, 0))]])
+
+    result = load([model], takes=2, extra={"animation": False})
+
+    assert _orientation_warnings(result) == []
+    _assert_upright(host)
+
+
 def test_a_take_that_mirrors_the_top_node_is_turned(host, load):
     result = load([Model("Crate", kind="Mesh", takes=[[(0, (0, 0, 0))]], take_scale=(1, -1, 1))], takes=1)
 
