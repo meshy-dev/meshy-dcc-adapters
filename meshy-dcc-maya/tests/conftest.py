@@ -21,11 +21,12 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock, patch
 
 # Import third-party modules
 import pytest
+from fake_maya_scene import FakeScene, open_maya
 
 SKILLS_ROOT = Path(__file__).parent.parent / "src" / "meshy_dcc_maya" / "skills"
 
@@ -122,6 +123,27 @@ def wire_named_undo_queue(cmds, undo_enabled=True):
 _LOAD_COUNTER = [0]
 
 
+def maya_modules(mock_cmds: Any, mock_mel: Any) -> Dict[str, Any]:
+    """The ``maya`` modules. OpenMaya has the nodes of *mock_cmds*, unless a test installed its own."""
+
+    def uuids(curves: bool) -> List[str]:
+        if isinstance(mock_cmds, FakeScene):
+            nodes = mock_cmds.nodes.items()
+            return [uid for uid, node in nodes if not curves or node["type"].startswith("animCurve")]
+        names = list((mock_cmds.ls(long=True, type="animCurve") if curves else mock_cmds.ls(long=True)) or [])
+        return list(mock_cmds.ls(names, uuid=True) or []) if names else []
+
+    api = open_maya(uuids)
+    mock_maya = MagicMock()
+    mock_maya.cmds = mock_cmds
+    mock_maya.mel = mock_mel
+    mock_maya.api.OpenMaya = api
+    modules = {"maya": mock_maya, "maya.cmds": mock_cmds, "maya.mel": mock_mel}
+    if "maya.api" not in sys.modules:
+        modules.update({"maya.api": mock_maya.api, "maya.api.OpenMaya": api})
+    return modules
+
+
 def load_and_call(rel_path: str, mock_cmds: MagicMock, func_name: str = "main", **kwargs) -> Any:
     """Load a skill script and call a function with the Maya mock active throughout.
 
@@ -140,14 +162,12 @@ def load_and_call(rel_path: str, mock_cmds: MagicMock, func_name: str = "main", 
         Whatever the skill function returns (typically an ToolResult dict).
     """
     _LOAD_COUNTER[0] += 1
-    mock_maya = MagicMock()
-    mock_maya.cmds = mock_cmds
 
     fpath = SKILLS_ROOT / rel_path
     mod_name = "skill_lac_{}_{}".format(fpath.stem, _LOAD_COUNTER[0])
     spec = importlib.util.spec_from_file_location(mod_name, str(fpath))
     mod = importlib.util.module_from_spec(spec)
-    with patch.dict(sys.modules, {"maya": mock_maya, "maya.cmds": mock_cmds}):
+    with patch.dict(sys.modules, maya_modules(mock_cmds, MagicMock())):
         spec.loader.exec_module(mod)
         fn = getattr(mod, func_name)
         return fn(**kwargs)
@@ -179,26 +199,16 @@ def load_and_call_with_mel(
     _LOAD_COUNTER[0] += 1
     if mock_mel is None:
         mock_mel = MagicMock()
-    mock_maya = MagicMock()
-    mock_maya.cmds = mock_cmds
-    mock_maya.mel = mock_mel
+
     if Path(rel_path).stem in {"import_to_scene", "import_fbx"} and isinstance(mock_mel, MagicMock):
         # An unconfigured MEL mock represents a fresh session with an empty take.
         if isinstance(mock_mel.eval.return_value, MagicMock):
             mock_mel.eval.return_value = ""
-
     fpath = SKILLS_ROOT / rel_path
     mod_name = "skill_lacm_{}_{}".format(fpath.stem, _LOAD_COUNTER[0])
     spec = importlib.util.spec_from_file_location(mod_name, str(fpath))
     mod = importlib.util.module_from_spec(spec)
-    with patch.dict(
-        sys.modules,
-        {
-            "maya": mock_maya,
-            "maya.cmds": mock_cmds,
-            "maya.mel": mock_mel,
-        },
-    ):
+    with patch.dict(sys.modules, maya_modules(mock_cmds, mock_mel)):
         spec.loader.exec_module(mod)
         fn = getattr(mod, func_name)
         return fn(**kwargs)
@@ -321,3 +331,13 @@ def maya_instance_manager(temp_registry_dir):
         manager.cleanup()
     except RuntimeError as exc:
         pytest.skip(f"No suitable instance manager available: {exc}")
+
+
+def maya_ls(names, uuid_of):
+    """``cmds.ls`` over the nodes *names*. As in Maya, ``uuid=True`` without objects gives names."""
+
+    def ls(*args, **kwargs):
+        asked = [name for arg in args for name in ([arg] if isinstance(arg, str) else arg)]
+        return [uuid_of(name) for name in asked] if asked and kwargs.get("uuid") else asked or list(names)
+
+    return ls

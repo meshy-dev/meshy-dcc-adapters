@@ -72,7 +72,7 @@ def loft_sections(
                 invalid_sections=invalid,
             )
 
-        before_uuids = uuid_inventory(cmds)
+        before_uuids = uuid_inventory()
         transaction = MayaUndoChunk(cmds, "meshy_dcc_loft_sections")
         transaction.begin()
         result = cmds.loft(
@@ -86,7 +86,7 @@ def loft_sections(
             sectionSpans=1,
         )
         if not result:
-            receipt = transaction.rollback(lambda: uuid_inventory(cmds) == before_uuids)
+            receipt = transaction.rollback(lambda: uuid_inventory() == before_uuids)
             return skill_error("Loft produced no result", "maya.cmds.loft returned no nodes", **receipt)
 
         object_name = str(result[0])
@@ -95,7 +95,7 @@ def loft_sections(
         shape = _mesh_shape(cmds, object_name)
         history_node = str(result[1]) if len(result) > 1 else None
         if not cmds.objExists(object_name) or shape is None or history_node is None:
-            receipt = transaction.rollback(lambda: uuid_inventory(cmds) == before_uuids)
+            receipt = transaction.rollback(lambda: uuid_inventory() == before_uuids)
             return skill_error(
                 "Loft result verification failed",
                 "The result must resolve to a polygon mesh with construction history",
@@ -117,7 +117,7 @@ def loft_sections(
             or history_uuid not in history_uuids
             or not section_shape_uuids.issubset(upstream_uuids)
         ):
-            receipt = transaction.rollback(lambda: uuid_inventory(cmds) == before_uuids)
+            receipt = transaction.rollback(lambda: uuid_inventory() == before_uuids)
             return skill_error(
                 "Loft provenance verification failed",
                 "Maya did not prove new transform, mesh, history, and input-section ownership",
@@ -142,7 +142,7 @@ def loft_sections(
     except Exception as exc:
         receipt = {}
         if transaction is not None and before_uuids is not None:
-            receipt = transaction.rollback(lambda: uuid_inventory(cmds) == before_uuids)
+            receipt = transaction.rollback(lambda: uuid_inventory() == before_uuids)
         return skill_exception(exc, message="Failed to loft polygon sections", **receipt)
 
 

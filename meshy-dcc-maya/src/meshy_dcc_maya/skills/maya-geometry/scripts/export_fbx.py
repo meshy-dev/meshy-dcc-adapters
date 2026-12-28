@@ -90,6 +90,13 @@ def _fbx_options(
         raise ValueError("Unsupported fbx_version {!r}; expected one of {}".format(fbx_version, _VALID_FBX_VERSIONS))
 
     options: Dict[str, Any] = {
+        # A saved animation-only preset can omit the mesh or its deformers.
+        "FBXExportAnimationOnly": False,
+        'FBXProperty "Export|IncludeGrp|Animation"': True,
+        'FBXProperty "Export|IncludeGrp|Animation|Deformation"': True,
+        "FBXExportSkins": True,
+        "FBXExportShapes": True,
+        'FBXProperty "Export|AdvOptGrp|UnitsGrp|DynamicScaleConversion"': True,
         "FBXExportBakeComplexAnimation": bake_animation,
         "FBXExportCameras": cameras,
         "FBXExportLights": lights,

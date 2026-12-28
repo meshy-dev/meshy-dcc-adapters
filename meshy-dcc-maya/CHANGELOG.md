@@ -1,10 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.1.8 (Unreleased)
 
-- FBX imports now check that Maya cleared the previous take before reading a new file. The geometry tool reports an error if the import adds nothing.
-- When you import without animation, a locked curve no longer interrupts scene setup. Maya warns you if any imported motion remains.
-- Exporting an FBX now restores your export settings, even if the export fails.
+- An FBX with several animations brings in all of them: one skeleton, and for each animation a Time Editor clip with
+  its name from the file. The first one plays, the others are muted. Before, only the last one arrived.
+- In clip names, characters that Maya does not allow become underscores, and a name in use gets `_2`, `_3` and so on.
+- When fewer animations arrive than you asked for or the file lists, the result says how many.
+- A rig without animations no longer gets curves from its placeholder take.
+- Importing a rig next to one with the same bone names, or the same model twice, keeps the bone names and leaves the
+  existing rig, its animation and the Time Editor content alone.
+- An import that fails leaves nothing in the scene.
+- Maya reads imported normal, metalness and roughness maps as raw data to prevent dark patches on the model.
+- FBX imports check that Maya cleared the previous take before reading a new file. The geometry tool reports an error if the import adds nothing.
+- When you import without animation, Maya warns you if any imported motion remains.
+- Exporting an FBX restores your export settings, even if the export fails.
+- Requires Meshy DCC Core 0.4.3. With an older one the installer and the plug-in stop and name both versions.
 
 ## 0.1.7 (2026-12-28)
 

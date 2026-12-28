@@ -29,12 +29,12 @@ def _semantics_cmds(unit="cm", up="y", before=None, after=None):
     cmds.pluginInfo.return_value = False
     _before = before or []
     _after = after if after is not None else ["|Mesh", "|Mesh|MeshShape"]
-    calls = [0]
 
     def ls_side_effect(*args, **kwargs):
-        if kwargs.get("long") or (args and args[0] == "-long"):
-            calls[0] += 1
-            return list(_before) if calls[0] == 1 else list(_after)
+        if kwargs.get("uuid"):
+            return list(args[0])
+        if kwargs.get("long"):
+            return list(_after if cmds.file.called else _before)
         return []
 
     cmds.ls.side_effect = ls_side_effect

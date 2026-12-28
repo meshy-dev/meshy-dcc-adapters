@@ -14,7 +14,14 @@ class ExportMel:
         self.output = output
         self.failure = failure
         self.settings = {
-            "FBXExportBakeComplexAnimation": False,
+            # A previous export left animation-only output and disabled deformers.
+            "FBXExportAnimationOnly": 1,
+            "FBXExportSkins": 0,
+            "FBXExportShapes": 0,
+            'FBXProperty "Export|IncludeGrp|Animation"': 0,
+            'FBXProperty "Export|IncludeGrp|Animation|Deformation"': 0,
+            'FBXProperty "Export|AdvOptGrp|UnitsGrp|DynamicScaleConversion"': 0,
+            "FBXExportBakeComplexAnimation": "false",
             "FBXExportBakeComplexStart": 8,
             "FBXExportBakeComplexEnd": 120,
             "FBXExportBakeComplexStep": 3,
@@ -36,6 +43,8 @@ class ExportMel:
 
     def eval(self, command):
         name, *args = shlex.split(command)
+        if name == "FBXProperty":
+            name += ' "' + args.pop(0) + '"'
         if name == "FBXExport":
             self.exported = dict(self.settings)
             if self.failure == "export":
@@ -61,7 +70,7 @@ class ExportMel:
             assert value in ("true", "false", "0", "1")
             value = value in ("true", "1")
         elif type(self.settings[name]) is int:
-            value = int(value)
+            value = int({"true": "1", "false": "0"}.get(value, value))
         self.settings[name] = value
 
 
@@ -81,6 +90,11 @@ def test_export_restores_every_option_on_exit(tmp_path, failure):
     if failure == "query":
         assert not mel.writes
     if not failure:
+        assert mel.exported["FBXExportAnimationOnly"] == 0
+        assert mel.exported["FBXExportSkins"] == mel.exported["FBXExportShapes"] == 1
+        assert mel.exported['FBXProperty "Export|IncludeGrp|Animation"'] == 1
+        assert mel.exported['FBXProperty "Export|IncludeGrp|Animation|Deformation"'] == 1
+        assert mel.exported['FBXProperty "Export|AdvOptGrp|UnitsGrp|DynamicScaleConversion"'] == 1
         assert mel.exported["FBXExportBakeComplexStart"] == 12
         assert mel.exported["FBXExportBakeComplexEnd"] == 42
         assert mel.exported["FBXExportInAscii"] is False

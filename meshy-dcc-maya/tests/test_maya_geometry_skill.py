@@ -311,7 +311,9 @@ def test_import_fbx_returns_new_node_names(tmp_path):
     # Simulate cmds.ls before/after the import.
     before_nodes = ["|persp", "|top", "|front", "|side"]
     after_nodes = before_nodes + ["|imported_grp", "|imported_grp|mesh1"]
-    cmds.ls.side_effect = [before_nodes, after_nodes]
+    cmds.ls.side_effect = lambda *args, **kw: (
+        [] if kw.get("type") else (after_nodes if cmds.file.called else before_nodes)
+    )
     cmds.objectType.return_value = "transform"
 
     result = load_and_call_with_mel(
@@ -338,7 +340,7 @@ def test_import_fbx_disables_maya_import_prompts(tmp_path):
     cmds = MagicMock()
     mel = MagicMock()
     cmds.pluginInfo.return_value = True
-    cmds.ls.side_effect = [[], ["|imported_grp"]]
+    cmds.ls.side_effect = lambda *args, **kw: ["|imported_grp"] if cmds.file.called and not kw.get("type") else []
     cmds.objectType.return_value = "transform"
 
     result = load_and_call_with_mel(

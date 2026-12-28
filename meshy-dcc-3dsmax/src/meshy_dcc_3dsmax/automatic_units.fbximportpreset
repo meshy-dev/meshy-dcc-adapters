@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='utf-8'?>
+<Import UIH="0" UID="0" UIG="1" UIX="1" UIP="0" lbENU="Import">
+  <AdvOptGrp UIH="0" UID="0" UIG="1" UIX="0" UIP="0" lbENU="Advanced Options">
+    <UnitsGrp UIH="0" UID="0" UIG="1" UIX="0" UIP="0" lbENU="Units">
+      <TotalUnitsScale UIH="0" UID="0" UIG="0" lbENU="Total Units Scale" dt="TextLine" />
+      <DynamicScaleConversion UIH="0" UID="0" UIG="0" UIBG="0" lbENU="Automatic" dt="Bool" v="1" />
+      <UnitsSelector UIH="0" UID="1" UIG="0" lbENU="File units converted to" dt="Enum" enumSelected="Inches" v="5" enumItem_0="Millimeters" enumItem_1="Centimeters" enumItem_2="Decimeters" enumItem_3="Meters" enumItem_4="Kilometers" enumItem_5="Inches" enumItem_6="Feet" enumItem_7="Yards" enumItem_8="Miles" />
+    </UnitsGrp>
+    </AdvOptGrp>
+  </Import>
