@@ -15,8 +15,13 @@ _NO_TAKE = 0
 _LAST_TAKE = -1
 #: The FBX setting that holds the choice; empty for the last take.
 _TAKE = 'FBXProperty "Import|IncludeGrp|Animation|ExtraGrp|Take"'
+_DEFORMATION = 'FBXProperty "Import|IncludeGrp|Animation|Deformation"'
 _AUTO_UNITS = 'FBXProperty "Import|AdvOptGrp|UnitsGrp|DynamicScaleConversion"'
 _UNIT = 'FBXProperty "Import|AdvOptGrp|UnitsGrp|UnitsSelector"'
+
+
+class TakeSelectionError(RuntimeError):
+    """Maya did not clear the take selected in the import dialog."""
 
 
 @contextlib.contextmanager
@@ -25,15 +30,15 @@ def fbx_import_settings(
 ) -> Iterator[None]:
     """Import with known FBX settings, and give the user's own back afterwards."""
     if take_index is None:
-        take_index = _LAST_TAKE if animation else _NO_TAKE
+        take_index = _LAST_TAKE
     take_index = int(take_index)
     # Maya has just one FBXPushSettings slot. Another tool may already own it.
     options = {
         "FBXImportMode": "add",
         # Index zero alone can still leave animation enabled.
-        'FBXProperty "Import|IncludeGrp|Animation"': take_index != _NO_TAKE,
+        'FBXProperty "Import|IncludeGrp|Animation"': animation and take_index != _NO_TAKE,
         # The parent switch overrides both Skins and Shapes, even when they are on.
-        'FBXProperty "Import|IncludeGrp|Animation|Deformation"': True,
+        _DEFORMATION: True,
         "FBXImportSkins": True,
         "FBXImportShapes": True,
         # Maya's defaults for the bones and normals of a file.
@@ -51,11 +56,16 @@ def fbx_import_settings(
     if not saved[_AUTO_UNITS]:
         # The manual target is editable only after restoring the automatic switch.
         saved[_UNIT] = mel.eval(_UNIT + " -q")
+    # Restore both children while the parent is still enabled.
+    saved[_DEFORMATION] = saved.pop(_DEFORMATION)
     take = mel.eval(_TAKE + " -q")
     try:
         for name, value in options.items():
             _set_option(mel, name, value)
-        _set_take(mel, take_index)
+        if take_index == _LAST_TAKE:
+            _select_last_take(mel)
+        else:
+            _set_take(mel, take_index)
         yield
     finally:
         # A rejected setting must not prevent restoring the others or hide an import error.
@@ -102,6 +112,19 @@ def _restore_take(mel: Any, take: str) -> None:
     _set_take(mel, _LAST_TAKE)
     if mel.eval(_TAKE + " -q") != "":
         logger.warning("Could not restore the take that the FBX import settings had")
+
+
+def _select_last_take(mel: Any) -> None:
+    # A stale dialog selection can prevent Maya from reading a different file.
+    # Retry just the setting, before any nodes have been added to the scene.
+    try:
+        for _ in range(2):
+            _set_take(mel, _LAST_TAKE)
+            if mel.eval(_TAKE + " -q") == "":
+                return
+    except RuntimeError as exc:
+        raise TakeSelectionError("Maya could not select the last FBX take.") from exc
+    raise TakeSelectionError("Maya could not clear the previous FBX take. Check Take in the FBX import dialog.")
 
 
 def _set_take(mel: Any, index: int) -> None:

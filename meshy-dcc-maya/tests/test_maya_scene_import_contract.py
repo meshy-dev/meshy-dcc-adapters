@@ -1093,3 +1093,113 @@ def test_manual_meters_in_a_meter_scene_keeps_the_model_at_its_authored_size(tmp
     assert result["context"]["extra"]["target_unit"] == "m"
     assert heights_cm == [99.95]
     assert mel.settings == before
+
+
+@pytest.mark.parametrize("request_kind", ["static", "animated", "legacy", "geometry"])
+@pytest.mark.parametrize("ignored", [0, 1, 2])
+def test_default_take_is_verified_before_import(tmp_path, request_kind, ignored):
+    mel = FakeMel()
+    mel.settings["take"] = "Previous"
+    mel.takes = ["Previous"]
+    before = dict(mel.settings)
+    cmds = FakeCmds(adds=["|Golem"])
+    path = _model(tmp_path)
+    evaluate = mel.eval
+    indices = []
+
+    def select(command):
+        if command.startswith("FBXImportSetTake"):
+            indices.append(int(command.split()[-1]))
+            if len(indices) <= ignored:
+                return None
+        return evaluate(command)
+
+    mel.eval = select
+    if request_kind == "geometry":
+        result = load_and_call_with_mel("maya-geometry/scripts/import_fbx.py", cmds, mel, path=path)
+    elif request_kind == "legacy":
+        result = _call(cmds, mel, asset={"path": path, "format": "fbx"})
+    else:
+        request = _standard_request(path, "fbx")
+        request["extra"]["animation"] = request_kind == "animated"
+        result = _call(cmds, mel, **request)
+
+    assert indices == [-1] * min(ignored + 1, 2)
+    assert mel.settings == before
+    assert result["success"] is (ignored < 2), result
+    assert cmds.file.call_count == int(ignored < 2)
+    if ignored == 2:
+        assert "take" in result["message"].lower()
+        assert "Previous" not in str(result)
+
+
+def test_restore_deformation_children_while_parent_is_enabled(tmp_path):
+    mel = FakeMel()
+    mel.settings["FBXImportSkins"] = True
+    before = dict(mel.settings)
+    evaluate = mel.eval
+
+    def set_child(command):
+        if command.startswith(("FBXImportSkins -v", "FBXImportShapes -v")) and not mel.settings[DEFORMATION]:
+            raise RuntimeError("Deformed Models is disabled")
+        return evaluate(command)
+
+    mel.eval = set_child
+    _call(FakeCmds(adds=["|Golem"]), mel, **_standard_request(_model(tmp_path), "fbx"))
+    assert mel.settings == before
+
+
+@pytest.mark.parametrize("obstacle", ["locked", "referenced", "partial", "ignored"])
+def test_static_import_finishes_even_if_maya_rejects_curve_deletion(tmp_path, obstacle):
+    cmds = FakeCmds(adds=["|Golem", "blocked", "free", "other"])
+    cmds.nodes.append("existing")
+    cmds.types.update(dict.fromkeys(["blocked", "free", "other", "existing"], "animCurve"))
+
+    def delete(nodes):
+        if isinstance(nodes, str):
+            nodes = [nodes]
+        if "blocked" in nodes:
+            if obstacle == "ignored":
+                return
+            if obstacle == "partial" and len(nodes) > 1:
+                cmds.nodes.remove("other")
+            raise RuntimeError(obstacle)
+        for node in nodes:
+            cmds.nodes.remove(node)
+
+    cmds.delete.side_effect = delete
+    request = _standard_request(_model(tmp_path), "fbx")
+    request["extra"]["animation"] = False
+    result = _call(cmds, FakeMel(), **request)
+    assert result["success"] is True, result
+    (warning,) = result["context"]["warnings"]
+    assert "animation" in warning["message"].lower()
+    assert set(cmds.curves().values()) == {"existing", "blocked"}
+    assert result["context"]["imported_nodes"] == ["|Golem"]
+
+
+@pytest.mark.parametrize("existing", [[], ["|Existing"]])
+def test_geometry_rejects_fbx_that_adds_nothing(tmp_path, existing):
+    cmds = FakeCmds(adds=[])
+    cmds.nodes = existing
+    mel = FakeMel()
+    before = dict(mel.settings)
+    result = load_and_call_with_mel(
+        "maya-geometry/scripts/import_fbx.py", cmds, mel, path=_model(tmp_path), group_name="Group"
+    )
+    assert not result["success"]
+    assert result["error"] == "nothing_imported"
+    cmds.group.assert_not_called()
+    assert mel.settings == before
+
+
+def test_take_selection_error_stops_before_the_file_and_restores_the_options(tmp_path):
+    cmds = FakeCmds(adds=["|Golem"])
+    mel = FakeMel()
+    saved = dict(mel.settings)
+    mel.fail = "FBXImportSetTake -takeIndex -1"
+    result = _call(cmds, mel, **_standard_request(_model(tmp_path), "fbx"))
+    assert not result["success"]
+    assert "take" in result["message"].lower()
+    cmds.file.assert_not_called()
+    assert mel.settings == saved

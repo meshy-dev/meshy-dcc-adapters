@@ -47,7 +47,7 @@ from meshy_dcc_core.asset_import import (
 )
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_success
 
-from meshy_dcc_maya._fbx_rig import animation_curve_uuids, fbx_import_settings, has_animation_keys
+from meshy_dcc_maya._fbx_rig import TakeSelectionError, animation_curve_uuids, fbx_import_settings, has_animation_keys
 
 logger = logging.getLogger(__name__)
 
@@ -635,17 +635,10 @@ def _import_asset(  # noqa: PLR0913
         try:
             with settings:
                 cmds.file(normalized, **import_kwargs)
-                if existing_curves is not None:
-                    # Maya can still import motion when the FBX lists no takes.
-                    # Compare UUIDs so even a renamed pre-existing curve is safe.
-                    added = animation_curve_uuids() - existing_curves
-                    curves = cmds.ls(list(added), long=True, type="animCurve") if added else []
-                    if curves:
-                        cmds.delete(curves)
         except Exception as exc:  # noqa: BLE001
             _restore_scene_time_settings(cmds, time_before)
             return skill_error(
-                "cmds.file import raised",
+                str(exc) if isinstance(exc, TakeSelectionError) else "cmds.file import raised",
                 "import_failed",
                 _meta=_error_meta(exc),
                 host_message=str(exc),
@@ -655,6 +648,10 @@ def _import_asset(  # noqa: PLR0913
         time_warning = _restore_scene_time_settings(cmds, time_before)
         if time_warning:
             semantics["warnings"].append(time_warning)
+        if existing_curves is not None:
+            warning = _remove_imported_animation(cmds, existing_curves)
+            if warning:
+                semantics["warnings"].append(warning)
 
         # ------------------------------------------------------------------
         # Compute new nodes
@@ -763,6 +760,37 @@ def _import_asset(  # noqa: PLR0913
         )
     except Exception as exc:  # noqa: BLE001
         return skill_error("Failed to import asset to scene", "import_failed", _meta=_error_meta(exc))
+
+
+def _remove_imported_animation(cmds: Any, existing: set) -> Optional[str]:
+    """Some FBX files without a Takes list still bring in motion."""
+    try:
+        added = animation_curve_uuids() - existing
+        if not added:
+            return None
+        curves = cmds.ls(list(added), long=True, type="animCurve") or []
+        if curves:
+            try:
+                cmds.delete(curves)
+            except RuntimeError:
+                # A locked curve can interrupt a batch after some nodes are gone.
+                pass
+        remaining = added.intersection(animation_curve_uuids())
+        if not remaining:
+            return None
+        # Resolve each UUID afresh. Deleting one node can also remove others.
+        for value in remaining:
+            try:
+                nodes = cmds.ls([value], long=True, type="animCurve")
+                if nodes:
+                    cmds.delete(nodes)
+            except RuntimeError:
+                continue
+        if not remaining.intersection(animation_curve_uuids()):
+            return None
+    except Exception as exc:
+        logger.warning("Could not check FBX animation cleanup: %s", type(exc).__name__)
+    return "Maya could not remove all imported animation. Check the imported model for remaining curves."
 
 
 # ---------------------------------------------------------------------------

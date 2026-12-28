@@ -182,6 +182,10 @@ def load_and_call_with_mel(
     mock_maya = MagicMock()
     mock_maya.cmds = mock_cmds
     mock_maya.mel = mock_mel
+    if Path(rel_path).stem in {"import_to_scene", "import_fbx"} and isinstance(mock_mel, MagicMock):
+        # An unconfigured MEL mock represents a fresh session with an empty take.
+        if isinstance(mock_mel.eval.return_value, MagicMock):
+            mock_mel.eval.return_value = ""
 
     fpath = SKILLS_ROOT / rel_path
     mod_name = "skill_lacm_{}_{}".format(fpath.stem, _LOAD_COUNTER[0])

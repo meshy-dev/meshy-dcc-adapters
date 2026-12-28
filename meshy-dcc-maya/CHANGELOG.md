@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- FBX imports now check that Maya cleared the previous take before reading a new file. The geometry tool reports an error if the import adds nothing.
+- When you import without animation, a locked curve no longer interrupts scene setup. Maya warns you if any imported motion remains.
+- Exporting an FBX now restores your export settings, even if the export fails.
+
 ## 0.1.7 (2026-12-28)
 
 - Fixed a problem that could leave an animated FBX model standing still in Maya. If you request animation and Maya imports no curves from a file with keyframes, the connector now warns you.
