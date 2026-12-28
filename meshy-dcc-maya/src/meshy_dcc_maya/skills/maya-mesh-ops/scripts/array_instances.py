@@ -62,7 +62,7 @@ def array_instances(
         if not cmds.objExists(object_name):
             return skill_error("Array source not found", "'{}' does not exist".format(object_name))
 
-        before_uuids = uuid_inventory(cmds)
+        before_uuids = uuid_inventory()
         source_uuid = node_uuid(cmds, object_name)
         source_shape_uuids = shape_uuids(cmds, object_name)
         if not source_shape_uuids:
@@ -86,7 +86,7 @@ def array_instances(
         for index in range(1, count):
             result = cmds.instance(object_name, name="{}_{:02d}".format(prefix, index))
             if not result:
-                receipt = transaction.rollback(lambda: uuid_inventory(cmds) == before_uuids)
+                receipt = transaction.rollback(lambda: uuid_inventory() == before_uuids)
                 return skill_error(
                     "Array instance creation failed",
                     "maya.cmds.instance returned no node",
@@ -101,7 +101,7 @@ def array_instances(
                 or instance_uuid in object_uuids
                 or instance_shape_uuids != source_shape_uuids
             ):
-                receipt = transaction.rollback(lambda: uuid_inventory(cmds) == before_uuids)
+                receipt = transaction.rollback(lambda: uuid_inventory() == before_uuids)
                 return skill_error(
                     "Array instance provenance verification failed",
                     "Each result must be a new unique transform sharing the source shape UUID",
@@ -121,7 +121,7 @@ def array_instances(
                 or not _matches(actual_translation, expected_translation)
                 or not _matches(actual_rotation, expected_rotation)
             ):
-                receipt = transaction.rollback(lambda: uuid_inventory(cmds) == before_uuids)
+                receipt = transaction.rollback(lambda: uuid_inventory() == before_uuids)
                 return skill_error(
                     "Array instance verification failed",
                     "Instance {} did not preserve the requested transform".format(index),
@@ -149,7 +149,7 @@ def array_instances(
     except Exception as exc:
         receipt = {}
         if transaction is not None and before_uuids is not None:
-            receipt = transaction.rollback(lambda: uuid_inventory(cmds) == before_uuids)
+            receipt = transaction.rollback(lambda: uuid_inventory() == before_uuids)
         return skill_exception(exc, message="Failed to create Maya instance array", **receipt)
 
 

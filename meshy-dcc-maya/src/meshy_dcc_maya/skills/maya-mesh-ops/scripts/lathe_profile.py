@@ -56,7 +56,7 @@ def lathe_profile(
         profile_shape_uuid = node_uuid(cmds, profile_shape)
 
         axis_vector = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}[axis]
-        before_uuids = uuid_inventory(cmds)
+        before_uuids = uuid_inventory()
         transaction = MayaUndoChunk(cmds, "meshy_dcc_lathe_profile")
         transaction.begin()
         result = cmds.revolve(
@@ -69,7 +69,7 @@ def lathe_profile(
             degree=degree,
         )
         if not result:
-            receipt = transaction.rollback(lambda: uuid_inventory(cmds) == before_uuids)
+            receipt = transaction.rollback(lambda: uuid_inventory() == before_uuids)
             return skill_error("Lathe produced no result", "maya.cmds.revolve returned no nodes", **receipt)
 
         object_name = str(result[0])
@@ -78,7 +78,7 @@ def lathe_profile(
         shape = _shape_of_type(cmds, object_name, "mesh")
         history_node = str(result[1]) if len(result) > 1 else None
         if not cmds.objExists(object_name) or shape is None or history_node is None:
-            receipt = transaction.rollback(lambda: uuid_inventory(cmds) == before_uuids)
+            receipt = transaction.rollback(lambda: uuid_inventory() == before_uuids)
             return skill_error(
                 "Lathe result verification failed",
                 "The result must resolve to a polygon mesh with construction history",
@@ -100,7 +100,7 @@ def lathe_profile(
             or history_uuid not in history_uuids
             or profile_shape_uuid not in upstream_uuids
         ):
-            receipt = transaction.rollback(lambda: uuid_inventory(cmds) == before_uuids)
+            receipt = transaction.rollback(lambda: uuid_inventory() == before_uuids)
             return skill_error(
                 "Lathe provenance verification failed",
                 "Maya did not prove new transform, mesh, history, and profile ownership",
@@ -128,7 +128,7 @@ def lathe_profile(
     except Exception as exc:
         receipt = {}
         if transaction is not None and before_uuids is not None:
-            receipt = transaction.rollback(lambda: uuid_inventory(cmds) == before_uuids)
+            receipt = transaction.rollback(lambda: uuid_inventory() == before_uuids)
         return skill_exception(exc, message="Failed to lathe polygon profile", **receipt)
 
 

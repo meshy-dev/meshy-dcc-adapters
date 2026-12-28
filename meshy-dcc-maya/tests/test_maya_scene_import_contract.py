@@ -17,6 +17,7 @@ import yaml
 
 # Import local modules
 from conftest import load_and_call_with_mel
+from fake_maya_scene import open_maya, write_fbx
 
 SKILL_DIR = Path(__file__).parent.parent / "src" / "meshy_dcc_maya" / "skills" / "maya-import-to-scene"
 SCRIPT = "maya-import-to-scene/scripts/import_to_scene.py"
@@ -123,20 +124,21 @@ class FakeCmds(MagicMock):
         }
         return [short]
 
+    def uuids(self):
+        return {self.curve_ids.get(node, "uuid-" + node): node for node in self.nodes}
+
     def curves(self):
-        return {
-            self.curve_ids.get(node, "uuid-" + node): node
-            for node in self.nodes
-            if self._object_type(node) == "animCurve"
-        }
+        return {uuid: node for uuid, node in self.uuids().items() if self._object_type(node) == "animCurve"}
 
     def _ls(self, *args, **kwargs):
         if not args and kwargs.get("type") == "animCurve":
             # With no objects, Maya can return names even when uuid=True.
             return list(self.curves().values())
+        uuids = self.uuids()
+        if args and isinstance(args[0], str) and args[0] in uuids:
+            return [uuids[args[0]]]
         if args and isinstance(args[0], (list, tuple)):
-            curves = self.curves()
-            found = [self._find(curves.get(name, name)) for name in args[0]]
+            found = [self._find(uuids.get(name, name)) for name in args[0]]
             if "type" in kwargs:
                 found = [name for name in found if name and self._object_type(name) == kwargs["type"]]
             return found
@@ -185,30 +187,12 @@ def _standard_request(local_path: str, fmt: str) -> dict:
             "extra": {"display_name": "Stone Golem"},
         },
         "material_mode": "as_authored",
-        "extra": {"animation": True},
+        "extra": {"animation": False},
     }
 
 
 def _call(cmds, mel=None, **kwargs):
-    class Iterator:
-        def __init__(self, kind):
-            assert kind == "animCurve"
-            self._left = list(cmds.curves())
-
-        def isDone(self):
-            return not self._left
-
-        def thisNode(self):
-            return self._left[0]
-
-        def next(self):
-            self._left.pop(0)
-
-    om = SimpleNamespace(
-        MFn=SimpleNamespace(kAnimCurve="animCurve"),
-        MItDependencyNodes=Iterator,
-        MFnDependencyNode=lambda node: SimpleNamespace(uuid=lambda: SimpleNamespace(asString=lambda: node)),
-    )
+    om = open_maya(lambda curves: list(cmds.curves() if curves else cmds.uuids()))
     with patch.dict("sys.modules", {"maya.api": SimpleNamespace(OpenMaya=om)}):
         return load_and_call_with_mel(SCRIPT, cmds, mel or MagicMock(), "main", **kwargs)
 
@@ -230,8 +214,8 @@ def test_import_to_scene_runs_synchronously():
     tool = yaml.safe_load((SKILL_DIR / "tools.yaml").read_text(encoding="utf-8"))["tools"][0]
 
     assert tool["execution"] == "sync"
-    # A large FBX takes longer than the main-thread dispatcher's 30 s default.
-    assert tool["timeout_hint_secs"] == 120
+    # A file with many animations is read once for each of them.
+    assert tool["timeout_hint_secs"] == 600
 
 
 def test_the_affinity_annotator_keeps_the_import_timeout():
@@ -241,10 +225,10 @@ def test_the_affinity_annotator_keeps_the_import_timeout():
     spec = importlib.util.spec_from_file_location("annotate_skill_affinity_under_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    tool = {"name": "import_to_scene", "execution": "sync", "affinity": "main", "timeout_hint_secs": 120}
+    tool = {"name": "import_to_scene", "execution": "sync", "affinity": "main", "timeout_hint_secs": 600}
 
     assert module.annotate_tool(tool, "maya-import-to-scene") is False
-    assert tool["timeout_hint_secs"] == 120
+    assert tool["timeout_hint_secs"] == 600
 
 
 @pytest.mark.parametrize("fmt", ["fbx", "obj"])
@@ -395,7 +379,7 @@ def test_obj_up_axis_counts_only_when_the_descriptor_states_it(tmp_path, up_axis
 @pytest.mark.parametrize("stage, code", [("file", "import_failed"), ("plugin", "plugin_unavailable")])
 def test_import_keeps_the_host_explanation_local(tmp_path, shape, stage, code):
     cmds = FakeCmds(adds=[])
-    path = _model(tmp_path)
+    path = write_fbx(tmp_path / "golem.fbx", [])
     request = _standard_request(path, "fbx") if shape == "descriptor" else {"asset": {"path": path, "format": "fbx"}}
     reason = "Unsupported version in /Users/alice/private.fbx"
     if stage == "plugin":
@@ -595,6 +579,22 @@ def test_a_packed_metallic_roughness_texture_is_split_by_channel(tmp_path):
     assert cmds.feeding("Stone_Golem_material.metalness") == "Stone_Golem_metallic_roughness.outColorB"
 
 
+def test_material_nodes_of_an_asset_id_that_starts_with_a_digit_have_valid_names(tmp_path):
+    folder = _download(tmp_path)
+    cmds = FakeCmds(adds=["|Golem", "|Golem|GolemShape"], project=tmp_path / "project")
+    request = _standard_request(str(folder / "golem.fbx"), "fbx")
+    request["descriptor"]["asset_id"] = "0195b3c4-1234-7000-8000-000000000001"
+    channels = ("base_color", "metallic", "roughness", "normal", "emission", "height")
+    request["descriptor"]["extra"]["textures"] = _textures(folder, *channels)
+
+    result = _call(cmds, **request)
+
+    assert result["success"] is True, result
+    made = [name for name in cmds.types if "0195b3c4" in name]
+    assert len(made) > len(channels)
+    assert all(name.startswith("Meshy_0195b3c4_1234_7000_8000_000000000001_") for name in made)
+
+
 def test_channel_textures_are_not_used_for_default_gray(tmp_path):
     folder = _download(tmp_path)
     cmds = FakeCmds(adds=["|Golem", "|Golem|GolemShape"], project=tmp_path / "project")
@@ -662,6 +662,7 @@ def test_scene_import_declaration():
         "tool": "maya_import_to_scene__import_to_scene",
         "formats": ["fbx", "obj"],
         "accepts_animation": True,
+        "accepts_multiple_animations": True,
         "max_file_size_mb": 1024,
         "supports_project_open_options": False,
     }
@@ -815,7 +816,8 @@ def test_a_single_take_keeps_its_curves(tmp_path, shape):
     elif shape == "asset":
         result = _call(cmds, mel, asset={"path": path, "format": "fbx"})
     else:
-        result = _call(cmds, mel, **_standard_request(path, "fbx"))
+        # With "animation" it is imported as a rig: see test_fbx_rig_import.py.
+        result = _call(cmds, mel, **dict(_standard_request(path, "fbx"), extra={}))
         assert result["context"]["warnings"] == []
 
     assert result["success"] is True, result
@@ -828,7 +830,7 @@ def test_a_single_take_keeps_its_curves(tmp_path, shape):
 
 
 @pytest.mark.parametrize("listed_take", [True, False])
-@pytest.mark.parametrize("animation", [False, True, None])
+@pytest.mark.parametrize("animation", [False, None])
 def test_fbx_motion_is_optional_even_when_the_file_lists_no_takes(tmp_path, listed_take, animation):
     mel = FakeMel()
     before = dict(mel.settings)
@@ -998,27 +1000,10 @@ def test_failed_take_fallback_is_detected_by_readback(tmp_path, caplog):
     assert "Running" not in caplog.text
 
 
-@pytest.mark.parametrize("keys", [b"\x07KeyTimel\x02\x00\x00\x00", b"KeyTime: *2 { a: 0,100 }"])
-def test_a_single_take_without_curves_is_not_a_plain_success(tmp_path, keys, monkeypatch):
-    monkeypatch.setenv("MODEL_DIR", str(tmp_path))
-    path = tmp_path / "animated.fbx"
-    path.write_bytes(keys)
-    cmds = FakeCmds(adds=["|Golem"])
-    cmds.nodes.append("existing_curve")
-    cmds.types["existing_curve"] = "animCurve"
-
-    result = _call(cmds, FakeMel(), **_standard_request("$MODEL_DIR/animated.fbx", "fbx"))
-
-    assert result["success"] is True, result
-    (warning,) = result["context"]["warnings"]
-    assert warning["code"] == "animation_stripped"
-    assert "animation" in warning["message"]
-
-
-@pytest.mark.parametrize("requested", [True, False, None])
-def test_no_missing_animation_warning_for_static_or_unrequested_animation(tmp_path, requested):
+@pytest.mark.parametrize("requested", [False, None])
+def test_no_missing_animation_warning_for_unrequested_animation(tmp_path, requested):
     path = tmp_path / "model.fbx"
-    path.write_bytes(b"KeyTime: *0" if requested else b"KeyTime: *2")
+    path.write_bytes(b"KeyTime: *2")
     request = _standard_request(str(path), "fbx")
     request["extra"] = {} if requested is None else {"animation": requested}
     mel = FakeMel()

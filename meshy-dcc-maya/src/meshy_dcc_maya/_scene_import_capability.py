@@ -20,6 +20,7 @@ SCENE_IMPORT_CAPABILITY: Dict[str, Any] = {
     # In order of preference: the FBX and OBJ importers. FBX brings animation in.
     "formats": ["fbx", "obj"],
     "accepts_animation": True,
+    "accepts_multiple_animations": True,
     "max_file_size_mb": 1024,
     "supports_project_open_options": False,
 }
