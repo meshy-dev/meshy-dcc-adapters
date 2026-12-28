@@ -26,6 +26,7 @@ material on the imported meshes when ``material_mode`` is ``as_authored``.
 from __future__ import annotations
 
 # Import built-in modules
+import contextlib
 import filecmp
 import logging
 import math
@@ -45,6 +46,8 @@ from meshy_dcc_core.asset_import import (
     PlacementHint,
 )
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_success
+
+from meshy_dcc_maya._fbx_rig import animation_curve_uuids, fbx_import_settings, has_animation_keys
 
 logger = logging.getLogger(__name__)
 
@@ -458,6 +461,7 @@ def _import_asset(  # noqa: PLR0913
     source_unit: Optional[str] = None,
     source_up_axis: Optional[str] = None,
     require_semantics: bool = False,
+    animation: Optional[bool] = None,
     after_import: Optional[Callable[[Any, List[str]], List[ImportWarning]]] = None,
 ) -> Dict[str, Any]:
     """Import *asset* (the older ``{path, format}`` payload) into the current Maya scene.
@@ -506,6 +510,8 @@ def _import_asset(  # noqa: PLR0913
     require_semantics
         Refuse to import (instead of warning) when the source unit or up axis
         is undeclared for a format that cannot carry that metadata.
+    animation
+        Set to false to skip FBX animation. By default Maya imports the last take.
     after_import
         Called with ``cmds`` and the new nodes before anything is grouped or
         moved; its warnings land in ``import_warnings``.
@@ -564,18 +570,6 @@ def _import_asset(  # noqa: PLR0913
                     plugin=plugin,
                 )
 
-        # Extra FBX reset before import
-        if fmt == "fbx":
-            import maya.mel as mel  # noqa: PLC0415
-
-            mel.eval("FBXResetImport")
-            mel.eval("FBXImportMode -v add")
-            mel.eval("FBXImportMergeAnimationLayers -v true")
-            mel.eval("FBXImportGenerateLog -v false")
-            # Keep the scene's own frame rate and playback range.
-            mel.eval("FBXImportSetMayaFrameRate -v false")
-            mel.eval("FBXImportFillTimeline -v false")
-
         # ------------------------------------------------------------------
         # Resolve unit / up-axis semantics before touching the scene
         # ------------------------------------------------------------------
@@ -629,9 +623,25 @@ def _import_asset(  # noqa: PLR0913
             import_kwargs["namespace"] = namespace
             import_kwargs["mergeNamespacesOnClash"] = bool(merge_namespaces)
 
+        settings = contextlib.nullcontext()
+        existing_curves = None
+        if fmt == "fbx":
+            import maya.mel as mel
+
+            settings = fbx_import_settings(mel, animation is not False)
+            if animation is False:
+                existing_curves = animation_curve_uuids()
         time_before = _scene_time_settings(cmds)
         try:
-            cmds.file(normalized, **import_kwargs)
+            with settings:
+                cmds.file(normalized, **import_kwargs)
+                if existing_curves is not None:
+                    # Maya can still import motion when the FBX lists no takes.
+                    # Compare UUIDs so even a renamed pre-existing curve is safe.
+                    added = animation_curve_uuids() - existing_curves
+                    curves = cmds.ls(list(added), long=True, type="animCurve") if added else []
+                    if curves:
+                        cmds.delete(curves)
         except Exception as exc:  # noqa: BLE001
             _restore_scene_time_settings(cmds, time_before)
             return skill_error(
@@ -1166,6 +1176,7 @@ def _import_descriptor(  # noqa: PLR0913
 
     variant = _pick_variant(desc)
     fmt = _variant_format(variant)
+    animation = (extra or {}).get("animation")
     options = {key: value for key, value in dict(extra or {}).items() if key in _EXTRA_OPTIONS}
     if fmt in _FORMAT_WITHOUT_SEMANTICS:
         # Only a format without unit / up-axis metadata takes the descriptor's hints.
@@ -1183,7 +1194,7 @@ def _import_descriptor(  # noqa: PLR0913
             folder.append(_texture_dir(cmds, desc.asset_id))
         return folder[0]
 
-    def keep_textures(cmds: Any, new_long: List[str]) -> List[ImportWarning]:
+    def check_import(cmds: Any, new_long: List[str]) -> List[ImportWarning]:
         # The nodes are in the scene by now, so an error here is a warning, not a failed import.
         try:
             warnings = _keep_file_textures(cmds, new_long, target_dir)
@@ -1207,13 +1218,31 @@ def _import_descriptor(  # noqa: PLR0913
                         detail="{}: {}".format(type(exc).__name__, exc),
                     )
                 )
+        if fmt == "fbx" and animation is True:
+            try:
+                curves = cmds.ls(new_long, type="animCurve")
+            except RuntimeError:
+                warnings.append(
+                    ImportWarning(
+                        code=ImportWarningCode.UNKNOWN, message="Maya could not check the imported animation."
+                    )
+                )
+                return warnings
+            if not curves and has_animation_keys(_normalize_path(variant.local_path)):
+                warnings.append(
+                    ImportWarning(
+                        code=ImportWarningCode.ANIMATION_STRIPPED,
+                        message="The FBX file contains animation keys, but Maya imported no animation curves.",
+                    )
+                )
         return warnings
 
     legacy = _import_asset(
         {"id": desc.asset_id, "name": desc.asset_id, "path": variant.local_path, "format": fmt},
         material_mode=_MATERIAL_MODES[mode],
         target_collection=target_collection,
-        after_import=keep_textures,
+        animation=animation,
+        after_import=check_import,
         **options,
     )
     if not legacy.get("success"):
