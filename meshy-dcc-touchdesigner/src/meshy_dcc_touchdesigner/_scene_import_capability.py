@@ -17,11 +17,13 @@ SCENE_IMPORT_CAPABILITY: Dict[str, Any] = {
     "version": 1,
     "skill": "touchdesigner-scripting",
     "tool": "touchdesigner_scripting__import_model",
-    # In order of preference. The glTF In and FBX COMPs import these with
-    # their animation. usdz is not declared: in TouchDesigner 2025 the USD
-    # COMP builds a binary (crate) USDZ's geometry but drops its packed textures.
-    "formats": ["glb", "fbx"],
+    # The tool also takes an FBX without animation. It is not declared because
+    # the FBX COMP gives every animation in a file the same length. usdz is not
+    # declared: in TouchDesigner 2025 the USD COMP builds a binary (crate)
+    # USDZ's geometry but drops its packed textures.
+    "formats": ["glb"],
     "accepts_animation": True,
+    "accepts_multiple_animations": True,
     "max_file_size_mb": 1024,
     "supports_project_open_options": False,
 }

@@ -6,12 +6,12 @@ description: >-
   component, then read back the geometry, the PBR materials with every
   texture-map binding, and each texture's resolution.
 license: MIT
-compatibility: "TouchDesigner 2025 (Python 3.11); meshy-dcc-core 0.2.x, 0.3.x or 0.4.x"
+compatibility: "TouchDesigner 2025 (Python 3.11); meshy-dcc-core 0.4.3 or a later 0.4.x"
 metadata:
   meshy-dcc:
     dcc: touchdesigner
     layer: domain
-    version: "0.1.2"
+    version: "0.1.3"
     search-hint: >-
       Meshy import model glb gltf fbx usdz usd touchdesigner gltfinCOMP pbrMAT
       material texture basecolor normal roughness metallic readback

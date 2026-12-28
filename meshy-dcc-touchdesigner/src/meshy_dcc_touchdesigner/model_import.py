@@ -40,6 +40,7 @@ from meshy_dcc_core.asset_import import (
     ImportWarning,
     ImportWarningCode,
     MaterialMode,
+    check_imported_animations,
 )
 from meshy_dcc_core.skill import skill_error, skill_exception, skill_success
 
@@ -87,6 +88,10 @@ _NAME_STOPS = frozenset(range(32)) | {ord('"')}
 # A Windows reparse point that stands for another path (a junction, a symbolic link) has this bit
 # in its tag; a cloud placeholder such as a OneDrive file does not.
 _NAME_SURROGATE = 0x20000000
+# An entry of a glTF In COMP's Animation menu is Walk:animation1, numbered from 0 in the file's order.
+_MENU_NUMBER = re.compile(r":animation(\d+)\Z")
+# The entry TouchDesigner adds to play no animation.
+_NO_ANIMATION = "None:animation"
 
 
 def run_import_tool(**arguments: Any) -> Dict[str, Any]:
@@ -143,8 +148,16 @@ def _importable(variant: AssetFileVariant) -> bool:
     return suffix in _STANDARD_SUFFIXES and variant.format.lower() in ("unknown", IMPORTERS[suffix][0])
 
 
-def _pick_variant(variants: List[AssetFileVariant]) -> Optional[AssetFileVariant]:
-    """The preferred importable variant, else the first importable one."""
+def _animated(extra: Dict[str, Any]) -> bool:
+    """Whether the request says that the model has animations."""
+    said = extra.get("animation")
+    return said is True or (said is not False and bool(extra.get("animation_names")))
+
+
+def _pick_variant(variants: List[AssetFileVariant], animated: bool) -> Optional[AssetFileVariant]:
+    """The preferred importable variant, else the first importable one; a GLB or glTF when *animated*."""
+    if animated:
+        variants = [variant for variant in variants if Path(variant.local_path).suffix.lower() in (".glb", ".gltf")]
     for variant in variants:
         if variant.preferred and _importable(variant):
             return variant
@@ -169,14 +182,42 @@ def _unapplied(arguments: Dict[str, Any], extra: Dict[str, Any]) -> List[ImportW
         for name, (given, reason) in hints.items()
         if given
     ]
-    if extra.get("animation") is False:
-        warnings.append(
-            ImportWarning(
-                code=ImportWarningCode.UNSUPPORTED_FEATURE,
-                message="extra.animation false was ignored: the importer reads the animation the file has",
-            )
-        )
     return warnings
+
+
+def _imported_animations(comp: Any, names: List[str]) -> Optional[List[str]]:
+    """Which of the file's animations the component's Animation menu offers, or None when it has no menu.
+
+    *names* holds one entry for each animation in the file, empty for one without a name.
+    """
+    menu = getattr(_par(comp, "animation"), "menuNames", None)
+    if not isinstance(menu, (list, tuple)):
+        return None
+    entries = [str(entry) for entry in menu if entry != _NO_ANIMATION]
+    numbers = [_MENU_NUMBER.search(entry) for entry in entries]
+    if all(number and int(number[1]) < len(names) for number in numbers):
+        # By number, since the menu leaves colons out of the name.
+        arrived = {int(number[1]) for number in numbers}
+        return [name for index, name in enumerate(names) if name and index in arrived]
+    return [name for name in names if name and name in entries]
+
+
+def _numbered(names: List[str]) -> List[str]:
+    """*names* with their count in front, so that animations with the same name differ."""
+    seen: Dict[str, int] = {}
+    numbered = []
+    for name in names:
+        seen[name] = seen.get(name, 0) + 1
+        numbered.append(f"{seen[name]} {name}")
+    return numbered
+
+
+def _check_animations(imported: List[str], extra: Dict[str, Any]) -> Tuple[Dict[str, Any], List[ImportWarning]]:
+    """Core's comparison, which looks at different names only, counting animations with the same name one by one."""
+    names = extra.get("animation_names")
+    expected = {} if names is None else {"animation_names": _numbered(names)}
+    fields, warnings = check_imported_animations(_numbered(imported), expected)
+    return {**fields, "imported_animations": imported}, warnings
 
 
 def _component_name(text: str, taken: set) -> str:
@@ -574,9 +615,15 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     extra = {} if arguments.get("extra") is None else arguments["extra"]
     if not isinstance(extra, dict):
         return _failed("extra must be an object", "invalid_arguments")
-    variant = _pick_variant(list(desc.variants))
+    names = extra.get("animation_names")
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        extra = {key: value for key, value in extra.items() if key != "animation_names"}
+    animated = _animated(extra)
+    variant = _pick_variant(list(desc.variants), animated)
     if variant is None:
         formats = sorted({variant.format for variant in desc.variants})
+        if animated and _pick_variant(list(desc.variants), False) is not None:
+            return _failed(f"An animated model must be a GLB or glTF, not {', '.join(formats)}", "unsupported_format")
         supported = ", ".join(sorted(IMPORTERS[suffix][0] for suffix in _STANDARD_SUFFIXES))
         return _failed(f"TouchDesigner imports {supported}, not {', '.join(formats)}", "unsupported_format")
 
@@ -589,7 +636,18 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
                 "unsupported_format", f"{Path(variant.local_path).name} leads to {model.name}, a loose USD layer"
             )
         model_format, op_type = IMPORTERS[model.suffix.lower()]
+        if animated and op_type != "gltfinCOMP":
+            # A link named .glb can lead to another format.
+            raise MeshyModelError("unsupported_format", f"An animated model must be a GLB or glTF, not {model_format}")
         _check_model(model)
+        file_animations = _gltf_document(model).get("animations") or [] if op_type == "gltfinCOMP" else []
+        if extra.get("animation") is False and (file_animations or op_type != "gltfinCOMP"):
+            warnings.append(
+                ImportWarning(
+                    code=ImportWarningCode.UNSUPPORTED_FEATURE,
+                    message="extra.animation false was ignored: the importer reads the animation the file has",
+                )
+            )
         parent = _operator(DEFAULT_PARENT, code="parent_not_found")
         if not callable(getattr(parent, "create", None)):
             raise MeshyModelError("parent_not_found", f"{DEFAULT_PARENT} is not a component that can hold operators")
@@ -633,6 +691,8 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         file_parameter.val = str(copy)
         pulse = _pulse_import(comp)
         readback = _inspect(comp)
+        file_names = [str(item.get("name") or "") for item in file_animations]
+        imported_animations = _imported_animations(comp, file_names)
     except Exception as exc:
         warnings.extend(_restore_timeline(owners, before))
         if comp is not None:
@@ -668,6 +728,10 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
                 f"project and will be missing once those files are gone: {', '.join(outside)}",
             )
         )
+    animation_fields: Dict[str, Any] = {}
+    if op_type == "gltfinCOMP" and imported_animations is not None:
+        animation_fields, animation_warnings = _check_animations(imported_animations, extra)
+        warnings.extend(animation_warnings)
     path = str(comp.path)
     result = ImportToSceneResult(
         success=True,
@@ -681,6 +745,7 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             "format": model_format,
             "importer": {"type": op_type, "pulse": pulse},
             "readback": readback,
+            **animation_fields,
         },
     )
     return skill_success(
