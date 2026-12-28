@@ -816,14 +816,15 @@ def test_a_take_that_does_not_come_back_is_logged(tmp_path, caplog):
 
 
 @pytest.mark.parametrize("keys", [b"\x07KeyTimel\x02\x00\x00\x00", b"KeyTime: *2 { a: 0,100 }"])
-def test_a_single_take_without_curves_is_not_a_plain_success(tmp_path, keys):
+def test_a_single_take_without_curves_is_not_a_plain_success(tmp_path, keys, monkeypatch):
+    monkeypatch.setenv("MODEL_DIR", str(tmp_path))
     path = tmp_path / "animated.fbx"
     path.write_bytes(keys)
     cmds = FakeCmds(adds=["|Golem"])
     cmds.nodes.append("existing_curve")
     cmds.types["existing_curve"] = "animCurve"
 
-    result = _call(cmds, FakeMel(), **_standard_request(str(path), "fbx"))
+    result = _call(cmds, FakeMel(), **_standard_request("$MODEL_DIR/animated.fbx", "fbx"))
 
     assert result["success"] is True, result
     (warning,) = result["context"]["warnings"]

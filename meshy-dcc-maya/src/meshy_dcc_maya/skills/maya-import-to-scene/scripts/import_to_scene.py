@@ -1218,7 +1218,7 @@ def _import_descriptor(  # noqa: PLR0913
                     )
                 )
                 return warnings
-            if not curves and has_animation_keys(variant.local_path):
+            if not curves and has_animation_keys(_normalize_path(variant.local_path)):
                 warnings.append(
                     ImportWarning(
                         code=ImportWarningCode.ANIMATION_STRIPPED,
