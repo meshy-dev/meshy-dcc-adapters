@@ -338,7 +338,7 @@ class LayerMax(_Max):
                 track[index - 1] = (track[index - 1][0], source.own(number))
 
     def _pose(self, nodes, frame):
-        return " ".join("{:.7g}".format(number) for node in nodes for row in node.world(frame) for number in row)
+        return " ".join("{:.7g}".format(round(number, 6) + 0.0) for node in nodes for row in node.world(frame) for number in row)
 
     def importFile(self, path, *args, **kwargs):  # noqa: N802 - pymxs naming.
         found, self.takes = read_models(path)

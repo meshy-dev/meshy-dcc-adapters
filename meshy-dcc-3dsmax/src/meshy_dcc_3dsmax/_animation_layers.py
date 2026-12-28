@@ -25,6 +25,7 @@ users: no error raised here holds one.
 from __future__ import annotations
 
 import base64
+import bisect
 import contextlib
 import json
 import math
@@ -128,10 +129,12 @@ def top_nodes(nodes: Sequence[Any]) -> List[Any]:
 
 def bones_of(runtime: Any, nodes: Sequence[Any]) -> List[Any]:
     """*nodes* without skinned meshes: the bones move those, whatever the transform of the mesh is."""
+    parents = {int(node.parent.handle) for node in nodes if node.parent is not None}
     return [
         node
         for node in nodes
-        if not any(
+        if int(node.handle) in parents  # It carries others along, skinned or not.
+        or not any(
             str(runtime.classOf(modifier)).lstrip("#") == "Skin" for modifier in getattr(node, "modifiers", None) or ()
         )
     ]
@@ -144,31 +147,37 @@ def pose(runtime: Any, nodes: Sequence[Any], frame: float) -> List[float]:
     return [float(number) for number in str(runtime.MeshyLayers_pose(_array(runtime, nodes), frame)).split()]
 
 
-def sample_frames(end: int) -> List[int]:
-    """A few frames from 0 to *end*, unevenly spread so that a repeating movement shows."""
-    return sorted({0, end} | {int(round(end * share)) for share in (0.13, 0.37, 0.5, 0.71)})
+def sample_frames(end: int, moments: Iterable[float] = (), rate: float = 1.0) -> List[float]:
+    """Frames that show whether the nodes move: a few from 0 to *end*, and *moments*, in seconds at *rate*.
+
+    The few are unevenly spread so that a repeating movement shows.
+    """
+    frames: Set[float] = {0, end} | {int(round(end * share)) for share in (0.13, 0.37, 0.5, 0.71)}
+    # Between two frames a hair late rather than early, since a key may hold its value from there on.
+    return sorted(frames | {math.ceil(moment * rate * 100 - 1e-4) / 100 for moment in moments})
 
 
-def _pairs(nodes: Sequence[Any], temporary: Sequence[Any]) -> List[Any]:
-    """For each of *nodes* the one in *temporary* that came from the same node of the file."""
+def _pairs(runtime: Any, nodes: Sequence[Any], model: Sequence[Any], temporary: Sequence[Any]) -> List[Any]:
+    """For each of *nodes*, the bones of *model*, the one in *temporary* that came from the same node of the file."""
+    bones = bones_of(runtime, temporary)
     # 3ds Max may add three digits to a name that the scene already has.
     for plain in (str, lambda name: re.sub(r"\d{3}$", "", str(name))):
-        found = _by_place(temporary, plain)
-        places = _by_place(nodes, plain)
+        found = _by_place(bones, temporary, plain)
+        places = _by_place(nodes, model, plain)
         if set(places) <= set(found):
             order = {int(node.handle): place for place, node in places.items()}
             return [found[order[int(node.handle)]] for node in nodes]
     raise LayerError("the animation has other bones than the model")
 
 
-def _by_place(nodes: Sequence[Any], plain: Callable[[Any], str]) -> Dict[Tuple[Any, ...], Any]:
-    """Nodes by their names from the top down, with a number for those that share all of it."""
-    by_handle = {int(node.handle): node for node in nodes}
+def _by_place(nodes: Sequence[Any], model: Sequence[Any], plain: Callable[[Any], str]) -> Dict[Tuple[Any, ...], Any]:
+    """*nodes* by their names from the top of *model* down, with a number for those that share all of it."""
+    inside = {int(node.handle) for node in model}
     seen: Counter = Counter()
     places = {}
     for node in nodes:
         path, at = [], node
-        while at is not None and int(at.handle) in by_handle:
+        while at is not None and int(at.handle) in inside:
             path.append(plain(at.name))
             at = at.parent
         seen[tuple(path)] += 1
@@ -209,10 +218,12 @@ def free_layer_name(wanted: str, taken: Iterable[str]) -> str:
 class LayeredRig:
     """The bones of one model, and the layers that hold its animations."""
 
-    def __init__(self, runtime: Any, nodes: Sequence[Any], layers: Sequence[AnimationLayer] = ()) -> None:
-        self.runtime, self.nodes, self.layers = runtime, list(nodes), list(layers)
-        #: Every node of the model, also those without layers.
-        self.model = self.nodes
+    def __init__(self, runtime: Any, model: Sequence[Any], layers: Sequence[AnimationLayer] = ()) -> None:
+        #: Every node of the model, and those that get layers.
+        self.model, self.nodes = list(model), bones_of(runtime, model)
+        self.runtime, self.layers = runtime, list(layers)
+        #: How many of the animations change more than a layer holds.
+        self.partial = 0
         _load_script(runtime)
 
     def prepare(self) -> None:
@@ -225,17 +236,17 @@ class LayeredRig:
             raise LayerError("3ds Max did not add animation layers to every bone")
         self.runtime.MeshyLayers_zero(nodes, 1)
 
-    def add(self, animation: str, seconds: float, temporary: Sequence[Any], moves: bool) -> None:
+    def add(self, animation: str, seconds: float, temporary: Sequence[Any], moments: Sequence[float]) -> None:
         """Copy the animation of the *temporary* skeleton into a layer of its own, and leave only that one on.
 
-        *moves* says whether anything in the file's animation changes. Raises
-        when the bones do not move like the temporary ones afterwards, and then
-        leaves no layer behind.
+        *moments* are those of :func:`movement`, none when nothing moves.
+        Raises when the bones do not move like the temporary ones afterwards,
+        and then leaves no layer behind.
         """
-        sources = _pairs(self.nodes, temporary)
-        frames = sample_frames(self._frames(seconds))
+        sources = _pairs(self.runtime, self.nodes, self.model, temporary)
+        frames = sample_frames(self._frames(seconds), moments, float(self.runtime.frameRate))
         wanted = [pose(self.runtime, sources, frame) for frame in frames]
-        if moves and all(other == wanted[0] for other in wanted[1:]):
+        if moments and all(other == wanted[0] for other in wanted[1:]):
             raise LayerError("3ds Max imported the skeleton without its animation")
         layer = free_layer_name(animation, scene_layers(self.runtime))
         try:
@@ -336,15 +347,16 @@ class LayeredRig:
 def add_animations(
     rig: LayeredRig,
     takes: Iterable[Tuple[Any, str]],
-    load: Callable[[str], Tuple[List[Any], bool]],
+    load: Callable[[str], List[Any]],
     failed: Callable[[Exception], None],
 ) -> None:
     """Add a layer to *rig* for every take that can be brought in, and switch the first one on.
 
     *takes* gives each take (``name``, ``start``, ``stop``) with a file that
-    holds only it. *load* imports such a file and returns the new nodes, and
-    whether anything in the file moves. *failed* hears of each try
-    that did not work; ``rig.layers`` holds what did.
+    holds only it. *load* imports such a file and returns the new nodes.
+    *failed* hears of each try that did not work; ``rig.layers`` holds what
+    did, and ``rig.partial`` counts those that change more than nodes, such as
+    the shape of a face: that part is not in the layer.
     """
     for take, path in takes:
         for bones_only in (True, False):
@@ -355,8 +367,12 @@ def add_animations(
                 copy = animation_copy(path, bones_only=bones_only)
                 if copy is None:
                     continue
-                loaded, moves = load(copy)
-                rig.add(take.name, take.stop - take.start, loaded, moves)
+                moments, more = movement(copy).moments, movement(path).more
+                if more and not moments:
+                    raise LayerError("the animation moves no nodes, and a layer holds nothing else")
+                loaded = load(copy)
+                rig.add(take.name, take.stop - take.start, loaded, moments)
+                rig.partial += more
                 break
             except Exception as exc:  # noqa: BLE001 - pymxs raises host-specific errors
                 failed(exc)
@@ -400,8 +416,13 @@ def rigs_in_scene(runtime: Any) -> List[LayeredRig]:
         with contextlib.suppress(ValueError, TypeError):  # Someone edited the property.
             text = base64.urlsafe_b64decode(coded[3:] + "=" * (-len(coded[3:]) % 4))
             layers = [AnimationLayer(*entry) for entry in json.loads(text)]
-            rig = LayeredRig(runtime, bones_of(runtime, nodes), [known for known in layers if known.layer in names])
-            rig.model = nodes
+            rig = LayeredRig(runtime, nodes, layers)
+            # Once a layer is gone, another model may have one of that name.
+            rig.layers = [
+                known
+                for known in layers
+                if known.layer in names and any(copies for copies, _index in rig._find(known.layer))
+            ]
             if rig.nodes and rig.layers:
                 rigs.append(rig)
     return rigs
@@ -478,6 +499,77 @@ def animation_copy(source: str, *, bones_only: bool) -> Optional[str]:
         with open(target, "wb") as out:
             fbx.write(out, dropped, start)
     return target
+
+
+class Movement(NamedTuple):
+    #: Seconds at which the nodes that move are somewhere else than at the first of them; empty when none moves.
+    moments: List[float]
+    #: Whether something else changes, such as the weight of a morph target.
+    more: bool
+
+
+def movement(source: str) -> Movement:
+    """What the animation curves of the FBX file *source* change."""
+    with open(source, "rb") as handle, contextlib.closing(
+        mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+    ) as data:
+        return _Fbx(data).movement()
+
+
+#: A pose is read at no more moments than this for each animation.
+_MAX_MOMENTS = 16
+#: Bits in the mode of a key: a cubic curve starts here, and its slopes come from the tension instead of the file.
+_CUBIC, _TENSION = 0x8, 0x200
+
+
+class _Curve:
+    """The keys of one animation curve, and how far each is from the first."""
+
+    def __init__(self, arrays: Dict[bytes, Sequence[Any]], turns: bool) -> None:
+        self.times, values = arrays.get(b"KeyTime", ()), arrays.get(b"KeyValueFloat", ())
+        #: A moment at which the curve is away from its first value, if there is one.
+        self.moment: Optional[float] = None
+        if not self.times or len(self.times) != len(values):
+            return  # A curve without keys changes nothing.
+        first = values[0]
+        # Whole turns end where they began.
+        self.off = [abs((v - first + 180) % 360 - 180) if turns else abs(v - first) for v in values]
+        least = max(1e-4 * max(1.0, *map(abs, values)), 0.01 if turns else 0.0)
+        #: Whether that is between two keys, because the keys themselves show nothing.
+        self.between = False
+        self.most = max(self.off)
+        if self.most > least:
+            self.moment = self.times[self.off.index(self.most)]
+            return
+        steps = [abs(b - a) for a, b in zip(values, values[1:])]
+        place = steps.index(max(steps)) if steps and max(steps) > least else self._swing(arrays)
+        if place is not None:
+            start, end = self.times[place], self.times[place + 1]
+            # Not where one, two or three turns are whole again.
+            self.moment = start + (end - start) * 0.37
+            self.between = True
+
+    def _swing(self, arrays: Dict[bytes, Sequence[Any]]) -> Optional[int]:
+        """The key after which the curve leaves the value that it has at that key and the next."""
+        numbers, modes = arrays.get(b"KeyAttrDataFloat", ()), arrays.get(b"KeyAttrFlags", ())
+        repeats = arrays.get(b"KeyAttrRefCount", ()) or (1,) * len(modes)
+        key = 0
+        for place, (mode, times) in enumerate(zip(modes, repeats)):
+            slopes = numbers[4 * place : 4 * place + 2]
+            if mode & _CUBIC and not mode & _TENSION and any(abs(slope) > 1e-4 for slope in slopes):
+                return key if key + 1 < len(self.times) else None
+            key += times
+        return None
+
+    def shows_at(self, moment: float) -> bool:
+        """Whether the curve is surely well away from its first value at *moment*."""
+        if self.between:
+            return self.moment == moment
+        after = bisect.bisect_left(self.times, moment)
+        if after == len(self.times):
+            return self.off[-1] * 2 >= self.most
+        around = self.off[after : after + 1] if self.times[after] == moment else self.off[max(after - 1, 0) : after + 1]
+        return min(around) * 2 >= self.most
 
 
 class _Fbx:
@@ -561,6 +653,41 @@ class _Fbx:
                             return int(values[4])
         return 0
 
+    def movement(self) -> Movement:
+        kinds = {self._values(record, 1)[0]: record for record in self.objects}
+        targets, curves = defaultdict(list), []
+        for root in self._root(b"Connections"):
+            for record in self._below(root):
+                values = self._values(record)
+                if len(values) == 4 and values[1] in kinds and values[2] in kinds:
+                    child, parent = kinds[values[1]], kinds[values[2]]
+                    if child.name == b"AnimationCurveNode":
+                        targets[values[1]].append(values[3] if parent.name == b"Model" else b"")
+                    elif child.name == b"AnimationCurve":
+                        curves.append((child, values[2]))
+        moving, more = [], False
+        for record, curve_node in curves:
+            for prop in targets[curve_node]:
+                arrays = {
+                    below.name: _numbers(self.data[below.props : below.children])
+                    for below in self._below(record)
+                    if below.name.startswith(b"Key") and self.data[below.props : below.props + 1] in _ARRAYS
+                }
+                curve = _Curve(arrays, prop == b"Lcl Rotation")
+                if curve.moment is None:
+                    continue
+                if prop in (b"Lcl Translation", b"Lcl Rotation", b"Lcl Scaling"):
+                    moving.append(curve)
+                else:
+                    more = True
+        moments: List[float] = []
+        for curve in moving:
+            if len(moments) < _MAX_MOMENTS and not any(map(curve.shows_at, moments)):
+                moments.append(curve.moment)
+        if moving:
+            moments.append(min(curve.times[0] for curve in moving))
+        return Movement(sorted({moment / _SECOND for moment in moments}), more)
+
     def write(self, out: Any, dropped: Set[int], start: int) -> None:
         gone = Counter(record.name for record in self.objects if self._values(record, 1)[0] in dropped)
 
@@ -642,14 +769,28 @@ class _Fbx:
             out.write(footer)
 
 
-def _earlier(props: bytes, by: int) -> bytes:
-    """A property that holds an array of times, with *by* taken off each."""
+#: Units of FBX time in a second.
+_SECOND = 46186158000
+#: The kinds of number array, and how struct calls them.
+_ARRAYS = {b"l": "q", b"i": "i", b"f": "f", b"d": "d"}
+
+
+def _numbers(props: bytes) -> Tuple[Any, ...]:
+    """The numbers of a property that holds an array."""
+    if props[:1] not in _ARRAYS or len(props) < 13:
+        raise LayerError("the FBX file is damaged")
     count, encoding, size = struct.unpack_from("<III", props, 1)
-    layout = "<{}q".format(count)
+    layout = "<{}{}".format(count, _ARRAYS[props[:1]])
     data = props[13 : 13 + size]
     if encoding:
         data = zlib.decompressobj().decompress(data, struct.calcsize(layout) + 1)
-    if props[:1] != b"l" or len(data) != struct.calcsize(layout):
+    if len(data) != struct.calcsize(layout):
         raise LayerError("the FBX file is damaged")
-    data = zlib.compress(struct.pack(layout, *(time - by for time in struct.unpack(layout, data))))
-    return b"l" + struct.pack("<III", count, 1, len(data)) + data
+    return struct.unpack(layout, data)
+
+
+def _earlier(props: bytes, by: int) -> bytes:
+    """A property that holds an array of times, with *by* taken off each."""
+    times = _numbers(props)
+    data = zlib.compress(struct.pack("<{}q".format(len(times)), *(time - by for time in times)))
+    return b"l" + struct.pack("<III", len(times), 1, len(data)) + data

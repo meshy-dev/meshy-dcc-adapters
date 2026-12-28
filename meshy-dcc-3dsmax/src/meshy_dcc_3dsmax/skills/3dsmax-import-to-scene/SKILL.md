@@ -73,13 +73,17 @@ an FBX with several animations brings in all of them: one skeleton and mesh, and
 one animation layer on the bones for each animation, named as in the file. When
 the scene already has a layer of that name, the new one gets `_2`, `_3` and so
 on; an animation without a name gets `Action`. All of them start at frame 0, and
-the first one is on. `Base Layer` holds a neutral pose and must stay on. Use
+the first one is on; with `timeline_mode` `source` or `union` the range covers
+the longest. `Base Layer` holds a neutral pose and must stay on. Use
 `switch_animation` of the `3dsmax-animation` skill to play another one.
 
 The result's `extra` lists the file's names in `imported_animations`, and the
 layer of each in `animation_layers`. An animation that did not arrive is
 reported as `missing_animations`, with the reasons in `animation_problems`; tell
-the user instead of reporting a clean import. When an import with several
+the user instead of reporting a clean import. A layer holds the position,
+rotation and scale of nodes: an `animation_stripped` warning says how many of
+the animations also change something else, such as morph targets, which is left
+out. When an import with several
 animations fails, everything it added is removed again. A request with neither
 hint gets only the last animation of the file, as before, and so do the `merge`
 and `exmerge` modes. Each animation is imported on its own, so many of them take
@@ -92,7 +96,7 @@ whose top node is itself animated, unless each comes in on its own as above), an
 confirmed (an ASCII FBX, or one older than version 7.0). Tell the user about
 either instead of reporting a clean import.
 
-Skinning and morphs are always imported. The user's FBX import settings,
+Skinning and morph targets are always imported. The user's FBX import settings,
 selection and time slider are put back after the import, also when it fails.
 
 An FBX comes in at its real size: it stores its own unit, so

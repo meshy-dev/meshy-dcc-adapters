@@ -137,6 +137,8 @@ def apply_source_timeline(
     file_path: Any,
     fbx_options: Optional[Dict[str, Any]] = None,
     moves: Callable[[Any], bool] = lambda _path: True,
+    *,
+    seconds: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Align the scene timeline with an FBX file's own time settings.
 
@@ -144,7 +146,9 @@ def apply_source_timeline(
     before and afterwards, so a caller can see whether frame numbers still line
     up even when nothing could be aligned. ``moves`` tells whether anything in
     the file moves; without that, frame numbers mean nothing and a timeline
-    left as it was needs no warning.
+    left as it was needs no warning. ``seconds`` is for animations that are
+    moved to frame 0: the length of the longest one, which then counts as the
+    range of the file.
     """
     options = fbx_options or {}
     mode = str(options.get("timeline_mode") or "source")
@@ -161,6 +165,9 @@ def apply_source_timeline(
         "warnings": [],
     }
     source = read_fbx_time_settings(file_path)
+    if source and source.get("frame_rate") and seconds:
+        end = int(round(seconds * _max_frame_rate(float(source["frame_rate"]))))
+        source = {**source, "start_frame": 0, "end_frame": max(end, 1), "has_animation": True}
     report["source"] = source
     if mode not in ("source", "union", "off"):
         report["warnings"].append("Unsupported timeline_mode '{}'; the scene timeline was left unchanged".format(mode))

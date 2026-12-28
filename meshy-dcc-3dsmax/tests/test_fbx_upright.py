@@ -40,7 +40,7 @@ TO_Y_UP = [(1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (0.0, 1.0, 0.0)]
 
 
 class Model:
-    def __init__(self, name, parent=None, kind="LimbNode", t=(0, 0, 0), r=(0, 0, 0), s=(1, 1, 1), pre=None, takes=(), take_scale=None, slope=0.0, key_flags=0x408, skinned=False):
+    def __init__(self, name, parent=None, kind="LimbNode", t=(0, 0, 0), r=(0, 0, 0), s=(1, 1, 1), pre=None, takes=(), take_scale=None, slope=0.0, key_flags=0x408, skinned=False, morph=()):
         self.name, self.parent, self.kind, self.pre = name, parent, kind, pre
         self.t, self.r, self.s = t, r, s
         #: One list of (frame, (rx, ry, rz)) keys per take.
@@ -48,6 +48,7 @@ class Model:
         #: The first two numbers of every key, and its mode: user-set slopes on a cubic curve unless told otherwise.
         self.slope, self.key_flags = slope, key_flags
         self.skinned = skinned  # A mesh that bones move.
+        self.morph = morph  # For each take the weight of its one morph target, at frames 0 and 10.
         self.take_scale = take_scale  # A scale every take holds throughout, unlike the one at rest.
 
 
@@ -90,6 +91,11 @@ def _write_fbx(path, models, up=1, takes=0, fps=None, names=()):
                 simple("Deformer", shape + 1, kind="Skin")
                 links.append(("OO", shape, ids[model.name], None))
                 links.append(("OO", shape + 1, shape, None))
+                if model.morph:
+                    simple("Deformer", shape + 2, kind="BlendShape")
+                    simple("Deformer", shape + 3, kind="BlendShapeChannel")
+                    links.append(("OO", shape + 2, shape, None))
+                    links.append(("OO", shape + 3, shape + 2, None))
         for take in range(takes):
             frames = [frame for model in models if model.takes for frame, _ in model.takes[take]] or [0]
 
@@ -102,6 +108,18 @@ def _write_fbx(path, models, up=1, takes=0, fps=None, names=()):
             simple("AnimationLayer", 2000 + take)
             links.append(("OO", 2000 + take, 1000 + take, None))
             for i, model in enumerate(models):
+                if model.morph:
+                    weights = 50000 + take * 1000 + i * 10
+
+                    def weight(values=model.morph[take]):
+                        writer.node("KeyTime", _array(b"l", "q", [0, 10 * SECOND // 30]), count=1)
+                        writer.node("KeyValueFloat", _array(b"f", "f", values), count=1)
+
+                    simple("AnimationCurveNode", weights)
+                    simple("AnimationCurve", weights + 1, weight)
+                    links.append(("OO", weights, 2000 + take, None))
+                    links.append(("OP", weights, 500 + 10 * ids[model.name] + 3, "DeformPercent"))
+                    links.append(("OP", weights + 1, weights, "d|DeformPercent"))
                 if not model.takes:
                     continue
                 curves = 10000 + take * 1000 + i * 10
@@ -196,7 +214,11 @@ class Node:
         if model.takes and self.take is not None:
             scale = model.take_scale or scale
             keys = model.takes[self.take]
-            angles = [a for f, a in keys if f <= max(frame, keys[0][0])][-1]
+            start, angles = [key for key in keys if key[0] <= max(frame, keys[0][0])][-1]
+            for end, after in keys:
+                if end > start and frame > start:
+                    angles = [a + (b - a) * (frame - start) / (end - start) for a, b in zip(angles, after)]
+                    break
         linear = _times([tuple(v * scale[i] for v in row) for i, row in enumerate(IDENTITY)], _euler(angles))
         return _times(linear, _euler(model.pre)) if model.pre else linear
 

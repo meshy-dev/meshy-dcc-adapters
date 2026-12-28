@@ -37,8 +37,8 @@ def main(
     rig.show(number)
     end = rig.end_frame(number)
     start = int(time_settings(runtime)["frame_start"])
-    # The animations begin at frame 0. A range that starts after the end would show none of it.
-    timeline = set_timeline(runtime, start_frame=start if start < end else 0, end_frame=end)
+    # The animations begin at frame 0. A range that starts later would leave out the beginning.
+    timeline = set_timeline(runtime, start_frame=min(start, 0), end_frame=end)
     if not timeline["success"]:
         return timeline
     return anim_success("Switched the animation", model=_summary(rig), settings=timeline["data"]["settings"])

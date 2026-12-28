@@ -96,6 +96,10 @@ Ask your agent to switch, or use 3ds Max's own toolbar, opened with
   lost. Do this once for each animation.
 - **Delete.** Deleting the model removes its layers.
 
+A layer holds the position, rotation and scale of the nodes. When an animation
+also changes something else, such as the morph targets of a face, that part is
+not imported, and the import says so. A file with one animation keeps it.
+
 ## Other installers
 
 `meshy-dcc-3dsmax` (`install_cli.py`, pip into 3ds Max's Python) and

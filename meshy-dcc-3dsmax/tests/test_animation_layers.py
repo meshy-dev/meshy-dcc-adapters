@@ -208,6 +208,82 @@ def test_a_bone_without_curves_stays_where_the_file_has_it(make_host, alone, sen
         close(poses(ours(host)), wanted[number])
 
 
+def test_a_skinned_mesh_that_carries_the_skeleton_keeps_carrying_it(make_host, alone, send):
+    models = [
+        Model("Armature", kind="Null", r=(-90, 0, 0)),
+        Model("Body", "Armature", kind="Mesh", t=(0, 1, 0), skinned=True, takes=[WAVE, STEP, SPIN]),
+        Model("Hips", "Body", t=(0, 0, 1), takes=[STEP, SPIN, WAVE]),
+        Model("Head", "Hips", t=(0, 0.2, 0)),
+    ]
+    wanted = alone(models)
+    host = make_host()
+
+    result = send(host, models)
+
+    assert result["data"]["extra"]["imported_animations"] == NAMES
+    assert "animation_problems" not in result["data"]["extra"]
+    for number, name in enumerate(NAMES):
+        assert switch(animation=name, node_name="Head")["success"]
+        close(poses(ours(host)), wanted[number])
+
+
+#: Moves only around frame 10, and none of the usual frames is near.
+BRIEF = [(0, (0, 0, 0)), (9, (0, 0, 0)), (10, (0, 40, 0)), (11, (0, 0, 0)), (40, (0, 0, 0))]
+#: Moves only between two keys, and is back after a whole turn.
+TURN = [(0, (0, 0, 0)), (9, (0, 0, 0)), (12, (0, 360, 0)), (40, (0, 360, 0))]
+
+
+def one_moving_bone(*takes):
+    return [Model("Armature", kind="Null", r=(-90, 0, 0)), Model("Hips", "Armature", takes=list(takes))]
+
+
+@pytest.mark.parametrize("take", [BRIEF, TURN], ids=["brief", "whole-turn"])
+@pytest.mark.parametrize("count", [1, 2])
+def test_a_short_movement_is_not_taken_for_none(host, send, take, count):
+    result = send(host, one_moving_bone(*[take] * count), ["Blink", "Nod"][:count])
+
+    assert result["data"]["extra"]["imported_animations"] == ["Blink", "Nod"][:count]
+    assert result["data"]["warnings"] == []
+
+
+def test_a_short_movement_that_does_not_reach_the_layer_is_noticed(host, send):
+    write = host._write
+
+    def still(nodes, sources, index):
+        for source in sources:
+            source.model = types.SimpleNamespace(**{**vars(source.model), "takes": ()})
+        write(nodes, sources, index)
+
+    host._write = still
+
+    result = send(host, one_moving_bone(BRIEF, BRIEF), ["Blink", "Nod"])
+
+    assert result["data"]["extra"]["imported_animations"] == []
+
+
+def test_an_animation_that_also_changes_a_face_says_what_is_left_out(host, send):
+    models = rig()
+    models[1].morph = [(0, 100), (30, 30), (0, 0)]
+
+    result = send(host, models)
+
+    assert result["data"]["extra"]["imported_animations"] == NAMES
+    ((code, message),) = [(w["code"], w["message"]) for w in result["data"]["warnings"]]
+    assert code == "animation_stripped"
+    assert message.startswith("1 of 3 animations") and "morph targets" in message
+
+
+def test_an_animation_that_only_changes_a_face_is_missing(host, send):
+    models = rig((WAVE, STILL, STEP))
+    models[1].morph = [(0, 0), (0, 100), (0, 0)]
+
+    result = send(host, models)
+
+    assert result["data"]["extra"]["imported_animations"] == [NAMES[0], NAMES[2]]
+    assert result["data"]["extra"]["animation_problems"] == ["the animation moves no nodes, and a layer holds nothing else"]
+    assert [w["code"] for w in result["data"]["warnings"]] == ["missing_animations"]
+
+
 # ── when 3ds Max behaves otherwise ─────────────────────────────────────────
 
 
@@ -403,6 +479,10 @@ def test_the_same_model_twice_plays_on_its_own(make_host, alone, send):
 
 @pytest.mark.parametrize("mode", ["off", "source", "union"])
 def test_the_timeline_follows_the_same_rule_as_for_one_animation(make_host, tmp_path, mode):
+    scene = make_host()
+    old = (scene.frameRate, scene.animationRange.start, scene.animationRange.end)
+    # The file says one second. The longest of the animations takes 40 frames at 30 fps, or 32 at 24.
+    wanted = {"off": [old, old], "source": [(24, 0, 24), (24, 0, 32)], "union": [(24, min(old[1], 0), max(old[2], 24)), (24, min(old[1], 0), max(old[2], 32))]}
     ranges = []
     for count in (1, 3):
         host = make_host()
@@ -414,7 +494,18 @@ def test_the_timeline_follows_the_same_rule_as_for_one_animation(make_host, tmp_
         assert result["success"]
         ranges.append((host.frameRate, host.animationRange.start, host.animationRange.end))
         assert not [w for w in result["data"]["warnings"] if "not imported" in w["message"]]
-    assert ranges[0] == ranges[1]
+    assert ranges == wanted[mode]
+
+
+@pytest.mark.parametrize(("mode", "wanted"), [("source", (0, 10)), ("union", (-5, 12))])
+def test_the_timeline_shows_animations_that_the_file_has_later(host, send, mode, wanted):
+    host.animationRange = host.Interval(-5, 12)
+    late = [(frame + 15, angles) for frame, angles in WAVE]
+
+    result = send(host, one_moving_bone(late, late), ["Run", "Walk"], extra={"animation": True, "timeline_mode": mode})
+
+    assert result["data"]["warnings"] == []
+    assert (host.animationRange.start, host.animationRange.end) == wanted
 
 
 def test_a_placement_moves_the_model_in_every_animation(make_host, alone, send):
@@ -621,13 +712,14 @@ def test_switching_changes_the_layers_and_the_end_of_the_timeline(host, send):
     assert (after["muted"]["Walk"], after["muted"]["Off"], after["muted"][BASE]) == (False, True, False)
 
 
-def test_a_timeline_that_starts_after_the_animation_is_moved_to_its_start(host, send):
+@pytest.mark.parametrize(("start", "wanted"), [(1001, 0), (5, 0), (0, 0), (-10, -10)])
+def test_the_timeline_never_starts_after_the_animation(host, send, start, wanted):
     send(host)
-    host.animationRange = host.Interval(1001, 1100)
+    host.animationRange = host.Interval(start, 1100)
 
     switch(animation="Run")
 
-    assert (host.animationRange.start, host.animationRange.end) == (0, 40)
+    assert (host.animationRange.start, host.animationRange.end) == (wanted, 40)
 
 
 def test_the_animations_can_be_listed_without_changing_anything(host, send):
@@ -668,6 +760,25 @@ def test_layers_the_user_added_or_deleted_are_left_alone(host, send):
     assert manager.muted.get("My fixes", False) is False
 
 
+def test_a_model_loses_its_claim_on_a_layer_that_was_deleted(host, send):
+    send(host)
+    first = ours(host)
+    manager = host.AnimLayerManager
+    bones = [node for name, node in first.items() if name != "Body"]
+    manager.deleteLayerNodes(manager.names().index("Run") + 1, bones)
+    send(host)  # Its first layer gets the name that is free again.
+    second = ours(host, 6)
+    assert "Run" in [n for n, _ in second["Hips"].layers[0]]
+    before = poses(second)
+
+    result = switch(animation="Walk", handle=first["Head"].handle)
+
+    assert result["success"], result
+    assert [entry["layer"] for entry in result["data"]["model"]["animations"]] == ["Walk_2", "奔跑 (1)/2"]
+    close(poses(second), before)
+    assert switch(animation="Run", handle=first["Head"].handle)["success"] is False
+
+
 # ── declarations ───────────────────────────────────────────────────────────
 
 
@@ -683,6 +794,14 @@ def test_the_import_may_take_as_long_as_many_animations_need():
 def test_the_layer_file_needs_nothing_else_of_this_package():
     text = Path(_animation_layers.__file__).read_text(encoding="utf-8")
     assert "import meshy" not in text and "from meshy" not in text
+
+
+def test_a_curve_without_keys_changes_nothing(tmp_path):
+    path = _write_fbx(tmp_path / "model.fbx", one_moving_bone(BRIEF, []), takes=2, names=["Run", "Still"])
+    folder = tmp_path / "copies"
+    folder.mkdir()
+    with split_takes(path, folder, fill_takes=False) as copies:
+        assert [_animation_layers.movement(copy).moments for _take, copy in copies] == [[0, pytest.approx(10 / 30)], []]
 
 
 def test_a_damaged_file_is_refused(tmp_path):

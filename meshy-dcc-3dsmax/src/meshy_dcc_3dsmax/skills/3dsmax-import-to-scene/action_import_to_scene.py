@@ -44,8 +44,8 @@ from meshy_dcc_3dsmax._animation_layers import (
     LayeredRig,
     LayerError,
     add_animations,
-    bones_of,
     delete_nodes,
+    movement,
     pose,
     remove_new_layers,
     sample_frames,
@@ -219,7 +219,7 @@ class _SceneBefore:
         runtime = self.runtime
         nodes = _new_scene_nodes(runtime, self.nodes)
         with contextlib.suppress(Exception):
-            remove_new_layers(runtime, self.animation_layers, bones_of(runtime, nodes))
+            remove_new_layers(runtime, self.animation_layers, nodes)
         # Their materials go with them.
         delete_nodes(runtime, nodes)
         with contextlib.suppress(Exception):
@@ -257,7 +257,9 @@ def _import_variant(
     if layered and timeline_mode != "off":
         # The importer sees no animation, so the file's timeline is taken over here.
         options = {"timeline_mode": timeline_mode, "include_animation": True}
-        report = apply_source_timeline(runtime, variant.local_path, options, fbx_moves)
+        # Every animation is moved to frame 0, wherever the file has it.
+        longest = max(take.stop - take.start for take in takes or ())
+        report = apply_source_timeline(runtime, variant.local_path, options, fbx_moves, seconds=longest)
         warnings.extend(_warnings_from_result(report))
         timeline_mode = "off"
     timeline_before = scene_time_settings(runtime)
@@ -372,12 +374,22 @@ def _import_variant(
 
     # Last, since the steps above would write into the layer that is on.
     if layered:
-        fields, problems = _add_layers(runtime, imported_nodes, variant, request_obj, tilt is None)
+        fields, problems, partial = _add_layers(runtime, imported_nodes, variant, request_obj, tilt is None)
+        if partial:
+            message = (
+                "{} of {} animations also change more than the position, rotation and scale of nodes, for example "
+                "morph targets; that part was not imported".format(partial, len(takes or ()))
+            )
+            warnings.append(ImportWarning(code=ImportWarningCode.ANIMATION_STRIPPED, message=message))
         if len(fields["imported_animations"]) < len(takes or ()):
             fields["animation_problems"] = problems
         warnings.extend(_restore_timeline(runtime, timeline_before))
     else:
-        fields = {"imported_animations": _arrived_animations(runtime, imported_nodes, takes, animated, fbx_scene)}
+        fields = {
+            "imported_animations": _arrived_animations(
+                runtime, imported_nodes, variant.local_path, takes, animated, fbx_scene
+            )
+        }
     fields, animation_warnings = _check_animations(request_obj, takes, fields)
     warnings.extend(animation_warnings)
 
@@ -431,8 +443,12 @@ def _add_layers(
     variant: AssetFileVariant,
     request: ImportToSceneRequest,
     upright: bool,
-) -> Tuple[Dict[str, Any], List[str]]:
-    """Bring every take into a layer of its own; returns fields for the result, and what went wrong on the way."""
+) -> Tuple[Dict[str, Any], List[str], int]:
+    """Bring every take into a layer of its own.
+
+    Returns fields for the result, what went wrong on the way, and how many
+    of the animations a layer holds only in part.
+    """
     timeline, slider, selected = scene_time_settings(runtime), _slider_frame(runtime), _selection(runtime)
     problems: List[str] = []
 
@@ -443,10 +459,10 @@ def _add_layers(
         if problem not in problems:
             problems.append(problem)
 
-    def load(path: str) -> Tuple[List[Any], bool]:
+    def load(path: str) -> List[Any]:
         return _import_take(runtime, path, request, timeline, upright)
 
-    rig = LayeredRig(runtime, bones_of(runtime, nodes))
+    rig = LayeredRig(runtime, nodes)
     folder = tempfile.mkdtemp(prefix="meshy_dcc_takes_")
     try:
         rig.prepare()
@@ -469,13 +485,13 @@ def _add_layers(
         "imported_animations": [known.animation for known in arrived],
         "animation_layers": [{"animation": known.animation, "layer": known.layer} for known in arrived],
     }
-    return fields, problems
+    return fields, problems, rig.partial
 
 
 def _import_take(
     runtime: Any, path: str, request: ImportToSceneRequest, timeline: Mapping[str, Any], upright: bool
-) -> Tuple[List[Any], bool]:
-    """Import a file with one take beside the model, placed as the model is; returns its nodes and whether they move."""
+) -> List[Any]:
+    """Import a file with one take beside the model, placed as the model is, and return its nodes."""
     scene = read_fbx_scene(path)
     before = _scene_keys(iter_scene_nodes(runtime))
     up_axis = importer_up_axis(scene, adds_nodes=True, animated=True)
@@ -495,21 +511,30 @@ def _import_take(
     except Exception:
         delete_nodes(runtime, _new_scene_nodes(runtime, before))
         raise
-    return nodes, scene is None or scene.moves
+    return nodes
 
 
 def _arrived_animations(
-    runtime: Any, nodes: Sequence[Any], takes: Optional[List[FbxTake]], animated: bool, scene: Optional[FbxScene]
+    runtime: Any,
+    nodes: Sequence[Any],
+    path: Any,
+    takes: Optional[List[FbxTake]],
+    animated: bool,
+    scene: Optional[FbxScene],
 ) -> Optional[List[str]]:
     """The animation 3ds Max imported by itself; ``None`` when there is one whose name is not known."""
     if not animated or takes == []:
         return []
     if scene is None or scene.moves:
         # The importer may leave the animation out without a word.
-        end = int(round(takes[-1].stop * float(runtime.frameRate))) if takes else 100
+        rate = float(runtime.frameRate)
+        end = int(round(takes[-1].stop * rate)) if takes else 100
+        moments: List[float] = []
+        with contextlib.suppress(Exception):  # Then the usual frames have to do.
+            moments = movement(str(path)).moments
         poses: List[Any] = []
         with contextlib.suppress(Exception):  # Not being able to look must not fail a finished import.
-            poses = [pose(runtime, nodes, frame) for frame in sample_frames(max(end, 1))]
+            poses = [pose(runtime, nodes, frame) for frame in sample_frames(max(end, 1), moments, rate)]
         if poses and all(other == poses[0] for other in poses[1:]):
             return []
     # Of several takes 3ds Max reads the last.
