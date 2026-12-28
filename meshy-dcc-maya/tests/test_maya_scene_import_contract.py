@@ -719,6 +719,7 @@ class FakeMel:
         self.settings[ANIMATION] = False
         self.saved = None
         self.takes: List[str] = []
+        self.ignore_unknown_take = False
         self.fail = ""
 
     def eval(self, command: str) -> Any:
@@ -727,6 +728,8 @@ class FakeMel:
             if take.group(1) is None:
                 return self.settings["take"]
             if take.group(1) not in ["No Animation", *self.takes]:
+                if self.ignore_unknown_take:
+                    return None
                 raise RuntimeError("bad value")
             self.settings["take"] = take.group(1)
             return None
@@ -743,7 +746,8 @@ class FakeMel:
         elif name == "FBXResetImport":
             self.settings = dict(FACTORY)
         elif name.startswith("FBXImportSetTake -takeIndex "):
-            self.settings["take"] = {-1: "", 0: "No Animation", 1: "Walk"}[int(command.split()[-1])]
+            # In Maya 2027.3 both zero and -1 can read back as an empty string.
+            self.settings["take"] = {-1: "", 0: "", 1: "Walk"}[int(command.split()[-1])]
         elif name == UNIT:
             self.settings[name] = value.strip('"')
         elif name in self.settings:
@@ -830,30 +834,37 @@ def test_geometry_keeps_explicit_options_and_restores_the_empty_take(tmp_path, t
     )
 
     assert result["success"] is True, result
-    assert during["take"] == ("Walk" if take else "No Animation")
+    assert during["take"] == ("Walk" if take else "")
+    assert during[ANIMATION] is bool(take)
     assert during["FBXImportGenerateLog"] is True
     assert mel.settings == before
 
 
-@pytest.mark.parametrize("geometry", [False, True])
+@pytest.mark.parametrize("take", [None, 0, 1], ids=["animation-false", "take-0", "take-1"])
+@pytest.mark.parametrize("silent", [False, True], ids=["raises", "ignored"])
 @pytest.mark.parametrize("fails", [False, True])
-def test_a_take_from_another_file_never_becomes_no_animation(tmp_path, caplog, geometry, fails):
+def test_a_take_from_another_file_falls_back_to_the_last_take(tmp_path, caplog, take, silent, fails):
     mel = FakeMel()
     mel.settings["take"] = "Running"
     mel.takes = ["Running"]
+    mel.ignore_unknown_take = silent
     before = dict(mel.settings)
     cmds = FakeCmds(adds=["|Golem"])
     path = _model(tmp_path)
+    during = {}
 
     def read(*args, **kwargs):
-        mel.takes = ["Walk"] if geometry else []
+        during.update(mel.settings)
+        mel.takes = ["Walk"] if take == 1 else []
+        # Reading a file can change the selection after the take index was set.
+        mel.settings["take"] = "Walk" if take == 1 else "No Animation"
         if fails:
             raise RuntimeError("could not import the model")
         cmds._file(*args, **kwargs)
 
     cmds.file.side_effect = read
-    if geometry:
-        result = load_and_call_with_mel("maya-geometry/scripts/import_fbx.py", cmds, mel, path=path, take=1)
+    if take is not None:
+        result = load_and_call_with_mel("maya-geometry/scripts/import_fbx.py", cmds, mel, path=path, take=take)
     else:
         request = _standard_request(path, "fbx")
         request["extra"]["animation"] = False
@@ -861,23 +872,28 @@ def test_a_take_from_another_file_never_becomes_no_animation(tmp_path, caplog, g
 
     assert result["success"] is not fails
     assert mel.settings == dict(before, take="")
+    assert during[ANIMATION] is (take == 1)
+    assert during["take"] == ("Walk" if take == 1 else "")
     assert "of another file" in caplog.text
     assert "Running" not in caplog.text
 
 
-def test_a_take_that_does_not_come_back_is_logged(tmp_path, caplog):
+def test_failed_take_fallback_is_detected_by_readback(tmp_path, caplog):
     mel = FakeMel()
-    mel.settings["take"] = "Walk"
+    mel.settings["take"] = "Running"
+    mel.ignore_unknown_take = True
     real = mel.eval
 
     def ignores(command):
-        return None if "-v" in command and "|Take" in command else real(command)
+        return None if command == "FBXImportSetTake -takeIndex -1" else real(command)
 
     mel.eval = ignores
-    _call(FakeCmds(adds=["|Golem"]), mel, **_standard_request(_model(tmp_path), "fbx"))
+    load_and_call_with_mel(
+        "maya-geometry/scripts/import_fbx.py", FakeCmds(adds=["|Golem"]), mel, path=_model(tmp_path), take=1
+    )
 
     assert "Could not restore the take" in caplog.text
-    assert "Walk" not in caplog.text
+    assert "Running" not in caplog.text
 
 
 @pytest.mark.parametrize("keys", [b"\x07KeyTimel\x02\x00\x00\x00", b"KeyTime: *2 { a: 0,100 }"])

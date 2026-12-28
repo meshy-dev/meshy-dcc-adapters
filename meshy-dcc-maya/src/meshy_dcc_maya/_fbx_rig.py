@@ -24,10 +24,14 @@ def fbx_import_settings(
     mel: Any, animation: bool, *, take_index: Optional[int] = None, generate_log: bool = False
 ) -> Iterator[None]:
     """Import with known FBX settings, and give the user's own back afterwards."""
+    if take_index is None:
+        take_index = _LAST_TAKE if animation else _NO_TAKE
+    take_index = int(take_index)
     # Maya has just one FBXPushSettings slot. Another tool may already own it.
     options = {
         "FBXImportMode": "add",
-        'FBXProperty "Import|IncludeGrp|Animation"': True,
+        # Index zero alone can still leave animation enabled.
+        'FBXProperty "Import|IncludeGrp|Animation"': take_index != _NO_TAKE,
         "FBXImportSkins": True,
         "FBXImportShapes": True,
         # Maya's defaults for the bones and normals of a file.
@@ -49,9 +53,7 @@ def fbx_import_settings(
     try:
         for name, value in options.items():
             _set_option(mel, name, value)
-        if take_index is None:
-            take_index = _LAST_TAKE if animation else _NO_TAKE
-        _set_take(mel, int(take_index))
+        _set_take(mel, take_index)
         yield
     finally:
         # A rejected setting must not prevent restoring the others or hide an import error.
@@ -80,20 +82,23 @@ def _set_option(mel: Any, name: str, value: Any) -> None:
 
 def _restore_take(mel: Any, take: str) -> None:
     """Maya starts with an empty take, which the property cannot accept directly."""
-    if mel.eval(_TAKE + " -q") == take:
-        return
-    try:
-        if take:
+    if take:
+        if mel.eval(_TAKE + " -q") == take:
+            return
+        try:
             mel.eval("{} -v {}".format(_TAKE, json.dumps(take, ensure_ascii=False)))
-    except RuntimeError:
-        # Maya only accepts names from the file it read last.
-        # Better the last take than "No Animation" for the user's next import.
-        take = ""
+            if mel.eval(_TAKE + " -q") == take:
+                return
+        except RuntimeError:
+            # Some versions reject a name from another file, others silently ignore it.
+            pass
+        if take == "No Animation":
+            logger.warning("Could not restore the No Animation setting")
+            return
         logger.warning("The take in the FBX import settings is of another file, so the last one is chosen")
-    if not take:
-        # The property cannot be set to nothing. This does it.
-        _set_take(mel, _LAST_TAKE)
-    if mel.eval(_TAKE + " -q") != take:
+    # Both index 0 and -1 can read as empty. Explicitly select the last take.
+    _set_take(mel, _LAST_TAKE)
+    if mel.eval(_TAKE + " -q") != "":
         logger.warning("Could not restore the take that the FBX import settings had")
 
 
