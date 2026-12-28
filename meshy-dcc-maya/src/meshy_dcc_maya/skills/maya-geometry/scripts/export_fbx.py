@@ -64,7 +64,7 @@ def _coerce_bool_param(value: Any, name: str) -> bool:
     raise ValueError("Parameter '{}' must be a boolean, got {!r}".format(name, value))
 
 
-def _fbx_options(  # noqa: PLR0913
+def _fbx_options(
     cmds: Any,
     *,
     bake_animation: bool,
@@ -135,6 +135,8 @@ def _export_settings(mel: Any, options: Dict[str, Any]) -> Iterator[None]:
     saved = {}
     for name in options:
         value = mel.eval(name + " -q")
+        if name == "FBXExportFileVersion" and (not isinstance(value, str) or not value.strip()):
+            raise RuntimeError("Maya did not return a usable FBX file version")
         if value is None:
             raise RuntimeError("Could not read " + name)
         saved[name] = value

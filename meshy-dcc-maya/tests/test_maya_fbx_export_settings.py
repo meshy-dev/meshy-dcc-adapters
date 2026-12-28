@@ -117,3 +117,13 @@ def test_consecutive_exports_do_not_reuse_the_previous_format_or_range(tmp_path)
     assert mel.exported["FBXExportInAscii"] is False
     assert mel.exported["FBXExportBakeComplexStart"] == 12
     assert mel.settings == before
+
+
+@pytest.mark.parametrize("previous", [None, "", 0])
+def test_export_does_not_change_an_unreadable_file_version(tmp_path, previous):
+    mel = ExportMel(tmp_path / "out.fbx")
+    mel.settings["FBXExportFileVersion"] = previous
+    result = export(mel, fbx_version="FBX202000")
+    assert not result["success"]
+    assert not mel.writes
+    assert mel.exported is None
