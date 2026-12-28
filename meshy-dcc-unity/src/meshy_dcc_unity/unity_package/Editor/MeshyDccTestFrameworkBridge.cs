@@ -18,6 +18,10 @@ namespace MeshyDcc.Unity
         private const string ResultsCallbackTypeName =
             "UnityEditor.TestTools.TestRunner.CommandLineTest.ResultsSavingCallbacks";
         private const string CallbackNamePrefix = "Meshy DCC Test Results ";
+        // The two objects of the current test run. Unity keeps a ScriptableObject until it is destroyed,
+        // also across a script reload, which clears these fields.
+        private static UnityEngine.Object runnerApi;
+        private static UnityEngine.Object runCallback;
 
         internal static void ValidateContract()
         {
@@ -69,10 +73,8 @@ namespace MeshyDcc.Unity
             var filterType = RequireType(assembly, FilterTypeName);
             var testModeType = RequireType(assembly, TestModeTypeName);
 
-            var api = CreateScriptableObject(apiType, "Meshy DCC Test Runner API");
             RegisterCallbackIfMissing(
                 apiType,
-                api,
                 callbackType,
                 (string)parameters["request_id"],
                 reportPath);
@@ -101,7 +103,7 @@ namespace MeshyDcc.Unity
                 throw new InvalidOperationException(
                     "Unity Test Framework does not expose the expected Execute contract.");
             }
-            Invoke(execute, api, new[] { settings });
+            Invoke(execute, RunnerApi(apiType), new[] { settings });
         }
 
         internal static void EnsureCallback(string requestId, string reportPath)
@@ -109,8 +111,7 @@ namespace MeshyDcc.Unity
             var assembly = LoadTestRunnerAssembly();
             var apiType = RequireType(assembly, TestRunnerApiTypeName);
             var callbackType = RequireType(assembly, ResultsCallbackTypeName);
-            var api = CreateScriptableObject(apiType, "Meshy DCC Test Runner Callback API");
-            RegisterCallbackIfMissing(apiType, api, callbackType, requestId, reportPath);
+            RegisterCallbackIfMissing(apiType, callbackType, requestId, reportPath);
         }
 
         internal static bool IsCallbackRegistered(string requestId, string reportPath = null)
@@ -144,11 +145,46 @@ namespace MeshyDcc.Unity
                     UnityEngine.Object.DestroyImmediate(callback);
                 }
             }
+            DestroyRunnerApi();
+        }
+
+        // Called before a script reload. A test run that goes on after it gets new objects from EnsureCallback.
+        internal static void ReleaseAll()
+        {
+            if (runCallback)
+            {
+                var callbacks = GetCallbacks(LoadTestRunnerAssembly());
+                for (var index = callbacks.Count - 1; index >= 0; index--)
+                {
+                    if (GetCallback(callbacks[index]) == runCallback)
+                    {
+                        callbacks.RemoveAt(index);
+                    }
+                }
+                UnityEngine.Object.DestroyImmediate(runCallback);
+            }
+            DestroyRunnerApi();
+        }
+
+        private static UnityEngine.Object RunnerApi(Type apiType)
+        {
+            if (!runnerApi)
+            {
+                runnerApi = CreateScriptableObject(apiType, "Meshy DCC Test Runner API");
+            }
+            return runnerApi;
+        }
+
+        private static void DestroyRunnerApi()
+        {
+            if (runnerApi)
+            {
+                UnityEngine.Object.DestroyImmediate(runnerApi);
+            }
         }
 
         private static void RegisterCallbackIfMissing(
             Type apiType,
-            object api,
             Type callbackType,
             string requestId,
             string reportPath)
@@ -183,7 +219,8 @@ namespace MeshyDcc.Unity
                 callbackType,
                 CallbackNamePrefix + requestId);
             SetRequiredMember(registeredCallback, "m_ResultFilePath", reportPath);
-            RegisterCallback(apiType, api, callbackType, registeredCallback);
+            runCallback = registeredCallback;
+            RegisterCallback(apiType, RunnerApi(apiType), callbackType, registeredCallback);
         }
 
         private static bool MatchesCallback(

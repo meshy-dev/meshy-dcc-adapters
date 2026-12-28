@@ -34,6 +34,8 @@ namespace MeshyDcc.Unity
             ".cs", ".json", ".txt", ".shader", ".cginc", ".asmdef", ".xml", ".uss", ".uxml",
         };
         private static bool IsTicking;
+        // The stored jobs when none of them was active, so an idle Editor does not parse them on every update.
+        private static string IdleStore;
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern uint GetFinalPathNameByHandle(
@@ -170,6 +172,11 @@ namespace MeshyDcc.Unity
             IsTicking = true;
             try
             {
+                var serialized = SessionState.GetString(SessionStateKey, string.Empty);
+                if (string.Equals(serialized, IdleStore, StringComparison.Ordinal))
+                {
+                    return;
+                }
                 var store = LoadStore();
                 JObject active = null;
                 foreach (JObject job in (JArray)store["jobs"])
@@ -183,6 +190,7 @@ namespace MeshyDcc.Unity
                 }
                 if (active == null)
                 {
+                    IdleStore = serialized;
                     return;
                 }
 
@@ -1998,6 +2006,7 @@ namespace MeshyDcc.Unity
         {
             EditorApplication.update -= Tick;
             AssemblyReloadEvents.beforeAssemblyReload -= Stop;
+            MeshyDccTestFrameworkBridge.ReleaseAll();
         }
     }
 }
