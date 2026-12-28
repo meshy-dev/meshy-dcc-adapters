@@ -88,6 +88,10 @@ _NAME_STOPS = frozenset(range(32)) | {ord('"')}
 # A Windows reparse point that stands for another path (a junction, a symbolic link) has this bit
 # in its tag; a cloud placeholder such as a OneDrive file does not.
 _NAME_SURROGATE = 0x20000000
+# An entry of a glTF In COMP's Animation menu is Walk:animation1, numbered from 0 in the file's order.
+_MENU_NUMBER = re.compile(r":animation(\d+)\Z")
+# The entry TouchDesigner adds to play no animation.
+_NO_ANIMATION = "None:animation"
 
 
 def run_import_tool(**arguments: Any) -> Dict[str, Any]:
@@ -182,13 +186,38 @@ def _unapplied(arguments: Dict[str, Any], extra: Dict[str, Any]) -> List[ImportW
 
 
 def _imported_animations(comp: Any, names: List[str]) -> Optional[List[str]]:
-    """Which of the file's *names* the component's Animation menu offers, or None when it has no menu."""
-    parameter = _par(comp, "animation")
-    menu = [getattr(parameter, attribute, None) for attribute in ("menuNames", "menuLabels")]
-    if not any(isinstance(entries, (list, tuple)) for entries in menu):
+    """Which of the file's animations the component's Animation menu offers, or None when it has no menu.
+
+    *names* holds one entry for each animation in the file, empty for one without a name.
+    """
+    menu = getattr(_par(comp, "animation"), "menuNames", None)
+    if not isinstance(menu, (list, tuple)):
         return None
-    offered = {str(entry) for entries in menu for entry in entries or ()}
-    return [name for name in names if name in offered]
+    entries = [str(entry) for entry in menu if entry != _NO_ANIMATION]
+    numbers = [_MENU_NUMBER.search(entry) for entry in entries]
+    if all(number and int(number[1]) < len(names) for number in numbers):
+        # By number, since the menu leaves colons out of the name.
+        arrived = {int(number[1]) for number in numbers}
+        return [name for index, name in enumerate(names) if name and index in arrived]
+    return [name for name in names if name and name in entries]
+
+
+def _numbered(names: List[str]) -> List[str]:
+    """*names* with their count in front, so that animations with the same name differ."""
+    seen: Dict[str, int] = {}
+    numbered = []
+    for name in names:
+        seen[name] = seen.get(name, 0) + 1
+        numbered.append(f"{seen[name]} {name}")
+    return numbered
+
+
+def _check_animations(imported: List[str], extra: Dict[str, Any]) -> Tuple[Dict[str, Any], List[ImportWarning]]:
+    """Core's comparison, which looks at different names only, counting animations with the same name one by one."""
+    names = extra.get("animation_names")
+    expected = {} if names is None else {"animation_names": _numbered(names)}
+    fields, warnings = check_imported_animations(_numbered(imported), expected)
+    return {**fields, "imported_animations": imported}, warnings
 
 
 def _component_name(text: str, taken: set) -> str:
@@ -662,7 +691,7 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         file_parameter.val = str(copy)
         pulse = _pulse_import(comp)
         readback = _inspect(comp)
-        file_names = [str(item["name"]) for item in file_animations if item.get("name")]
+        file_names = [str(item.get("name") or "") for item in file_animations]
         imported_animations = _imported_animations(comp, file_names)
     except Exception as exc:
         warnings.extend(_restore_timeline(owners, before))
@@ -701,7 +730,7 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         )
     animation_fields: Dict[str, Any] = {}
     if op_type == "gltfinCOMP" and imported_animations is not None:
-        animation_fields, animation_warnings = check_imported_animations(imported_animations, extra)
+        animation_fields, animation_warnings = _check_animations(imported_animations, extra)
         warnings.extend(animation_warnings)
     path = str(comp.path)
     result = ImportToSceneResult(

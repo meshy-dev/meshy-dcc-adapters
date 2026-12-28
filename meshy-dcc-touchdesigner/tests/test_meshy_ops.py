@@ -149,8 +149,7 @@ class _Td:
         if self.fail_import:
             raise RuntimeError("importer crashed")
         if self.animations:
-            comp.par.animation.menuNames = [f"anim{index}" for index, _ in enumerate(self.animations)]
-            comp.par.animation.menuLabels = self.animations
+            comp.par.animation.menuNames = comp.par.animation.menuLabels = list(self.animations)
         textures = comp.create("baseCOMP", "touchTextures")
         tops = {}
         for index, map_name in enumerate(self.imported_maps):

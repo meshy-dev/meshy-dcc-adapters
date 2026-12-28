@@ -343,9 +343,38 @@ def _animation_fields(result):
     return {key: value for key, value in result["context"]["extra"].items() if "animation" in key}
 
 
-def test_the_animations_that_arrived_are_reported(fake_td, download):
-    names = ["Walking", "Running"]
-    fake_td.animations = names
+BIPED = ["Running", "Walking", "runnn", "t9_hy_jump_arms", "test001", "qa_r2_kimodo", "qa_r2_hymotion", "qa_r2_uthana"]
+
+
+@pytest.mark.parametrize(
+    "names, menu",
+    [
+        # Menus of TouchDesigner 2025.33550.
+        (BIPED, [f"{name}:animation{index}" for index, name in enumerate(BIPED)] + ["None:animation"]),
+        (
+            ["dog_dog_over", "Dance Moves (1)", "dog_walk"],
+            ["dog_dog_over:animation0", "Dance Moves (1):animation1", "dog_walk:animation2", "None:animation"],
+        ),
+        # TouchDesigner leaves the colons of a name out.
+        (
+            ["a:b", "Jump:animation3", "Walk", "None", "None:animation"],
+            [
+                "ab:animation0",
+                "Jumpanimation3:animation1",
+                "Walk:animation2",
+                "None:animation3",
+                "Noneanimation:animation4",
+                "None:animation",
+            ],
+        ),
+        (["Walk", "Walk"], ["Walk:animation0", "Walk:animation1", "None:animation"]),
+        # A menu that shows the bare names.
+        (["Walking", "a:b", "Jump:animation3"], ["Walking", "a:b", "Jump:animation3"]),
+        (["Jump:animation3"], ["Jump:animation3"]),
+    ],
+)
+def test_the_animations_that_arrived_are_reported(fake_td, download, names, menu):
+    fake_td.animations = menu
     model = _glb_model(download, animations=names)
 
     result = _tool(SCRIPTING)(**_request(model, extra={"animation": True, "animation_names": names}))
@@ -353,14 +382,15 @@ def test_the_animations_that_arrived_are_reported(fake_td, download):
     assert result["context"]["warnings"] == []
     assert _animation_fields(result) == {
         "imported_animations": names,
-        "imported_animation_count": 2,
-        "expected_animation_count": 2,
+        "imported_animation_count": len(names),
+        "expected_animation_count": len(names),
     }
 
 
 def test_a_missing_animation_is_reported_without_its_name(fake_td, download):
-    names = ["Walking", "Secret Dance"]
-    fake_td.animations = ["Walking"]
+    # TouchDesigner leaves an animation it cannot load out of the menu and keeps the numbers of the others.
+    names = ["Secret Dance", "Walking"]
+    fake_td.animations = ["Walking:animation1", "None:animation"]
     model = _glb_model(download, animations=names)
 
     result = _tool(SCRIPTING)(**_request(model, extra={"animation": True, "animation_names": names}))
@@ -371,9 +401,23 @@ def test_a_missing_animation_is_reported_without_its_name(fake_td, download):
     ]
 
 
+def test_one_of_two_animations_with_the_same_name_is_missing(fake_td, download):
+    fake_td.animations = ["Walk:animation1", "None:animation"]
+    names = ["Walk", "Walk"]
+
+    result = _tool(SCRIPTING)(
+        **_request(_glb_model(download, animations=names), extra={"animation": True, "animation_names": names})
+    )
+
+    assert result["context"]["warnings"] == [
+        {"code": "missing_animations", "message": "1 of 2 animations were imported"}
+    ]
+    assert _animation_fields(result)["imported_animations"] == ["Walk"]
+
+
 def test_a_rig_without_animations_reports_none(fake_td, download):
-    # An entry the menu shows for no animation is not one from the file.
-    fake_td.animations = ["default"]
+    # TouchDesigner's own entry for no animation is not one from the file.
+    fake_td.animations = ["None:animation"]
 
     result = _tool(SCRIPTING)(**_request(_glb_model(download), extra={"animation": False, "animation_names": []}))
 
@@ -463,7 +507,7 @@ def test_names_that_are_not_a_list_of_text_count_as_not_given(fake_td, download,
 
 
 def test_an_animation_without_a_name_is_not_reported_as_an_empty_one(fake_td, download):
-    fake_td.animations = ["", "Walk"]
+    fake_td.animations = ["_:animation0", "Walk:animation1", "None:animation"]
     model = _glb_model(download, animations=[None, "Walk"])
 
     result = _tool(SCRIPTING)(**_request(model, extra={"animation": True}))

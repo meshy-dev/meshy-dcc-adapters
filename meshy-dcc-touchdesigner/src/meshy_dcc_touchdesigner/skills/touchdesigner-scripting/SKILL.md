@@ -73,9 +73,12 @@ there (also behind a link with another name), since its sublayers and
 textures would not come with the copy. With `extra.animation: true`, or
 names in `extra.animation_names`, only a GLB or glTF is taken: the FBX COMP
 gives every animation in a file the same length, and nothing checks those of
-a USDZ. Pick one with the component's Animation parameter. The result's
-`extra` lists the names in `imported_animations`, and those of
-`extra.animation_names` (the names in the file) that did not arrive are
+a USDZ. To play one, set the component's `animation` parameter to an entry of
+`par.animation.menuNames`, such as `Walk:animation1`: the number counts the
+file's animations from 0, and colons in the name are left out. The name alone
+plays nothing, and `None:animation` is no animation. The result's `extra`
+lists the names as they are in the file in `imported_animations`, and those of
+`extra.animation_names` (also the names in the file) that did not arrive are
 reported as `missing_animations`. The result has `success`,
 `imported_nodes` (the component path) and `warnings`. An import that builds
 no points or primitives fails and leaves nothing behind. The cook rate,
