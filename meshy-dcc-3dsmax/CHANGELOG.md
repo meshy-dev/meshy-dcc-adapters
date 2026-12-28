@@ -8,7 +8,7 @@
 - When an import with several animations fails halfway, everything it added is removed again.
 - Requires Meshy DCC Core 0.4.3. The installer and the connector refuse an older one and say which version they need.
 
-## 0.1.7 (unreleased)
+## 0.1.7 (2026-12-28)
 
 - FBX models sent to 3ds Max stand upright instead of lying on their back, with or without a skeleton and with one or several animations. After each import the connector compares the new nodes with the file, and warns you when the model is not upright or it cannot tell.
 - FBX imports always bring skinning and morphs, even when another tool had switched them off in 3ds Max's FBX import settings.
