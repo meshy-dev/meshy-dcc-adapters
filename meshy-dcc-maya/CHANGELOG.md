@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.7 (2026-12-28)
+
+- Fixed a problem that could leave an animated FBX model standing still in Maya. If you request animation and Maya imports no curves from a file with keyframes, the connector now warns you.
+- The scene and geometry import tools now restore your FBX import settings, even when an import fails.
+
 ## 0.1.6 (2026-12-25)
 
 - A failed model import now returns a stable error code, with the exception name when Maya raised one.

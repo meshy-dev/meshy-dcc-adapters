@@ -4,8 +4,9 @@
 from __future__ import annotations
 
 # Import built-in modules
+import re
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock
 
 # Import third-party modules
@@ -676,3 +677,171 @@ def test_server_start_declares_scene_import_right_away(monkeypatch):
     (extras,), _ = handle.update_gateway_extras.call_args
     assert extras["capabilities"]["timeline"] == {"version": 1}
     assert extras["capabilities"]["scene_import"]["tool"] == "maya_import_to_scene__import_to_scene"
+
+
+FACTORY = {"mode": "merge", "take": "No Animation", "frame_rate": True, "fill": True}
+
+
+class FakeMel:
+    """The FBX plug-in's MEL commands, with a user's own settings in place."""
+
+    def __init__(self) -> None:
+        self.settings: Dict[str, Any] = {"mode": "exmerge", "take": "No Animation", "frame_rate": True, "fill": True}
+        self.stack: List[Dict[str, Any]] = []
+        #: The takes of the file that was read last, the only ones one can choose by name.
+        self.takes: List[str] = []
+        #: The command that raises.
+        self.fail = ""
+
+    def eval(self, command: str) -> Optional[str]:
+        name, *arguments = command.split()
+        take = re.fullmatch(r'FBXProperty "Import\|IncludeGrp\|Animation\|ExtraGrp\|Take" (?:-q|-v "(.*)")', command)
+        if take:
+            if take.group(1) is None:
+                return self.settings["take"]
+            if take.group(1) not in ["No Animation", *self.takes]:
+                raise RuntimeError("bad value")
+            self.settings["take"] = take.group(1)
+            return None
+        if name == self.fail:
+            raise RuntimeError("Maya said no")
+        value = arguments[-1] if arguments else None
+        if name == "FBXPushSettings":
+            self.stack.append(dict(self.settings))
+        elif name == "FBXPopSettings":
+            now, self.settings = self.settings, self.stack.pop()
+            self.settings["take"] = self.settings["take"] or now["take"]
+        elif name == "FBXResetImport":
+            self.settings = dict(FACTORY)
+        elif name == "FBXImportMode":
+            self.settings["mode"] = value
+        elif name == "FBXImportSetTake":
+            self.settings["take"] = {-1: "", 0: "No Animation", 1: "Walk"}[int(value)]
+        elif name == "FBXImportSetMayaFrameRate":
+            self.settings["frame_rate"] = value == "true"
+        elif name == "FBXImportFillTimeline":
+            self.settings["fill"] = value == "true"
+        elif name == "FBXImportGenerateLog":
+            self.settings["log"] = value == "true"
+        elif name != "FBXImportMergeAnimationLayers":
+            raise RuntimeError("Cannot find procedure " + name)
+        return None
+
+
+@pytest.mark.parametrize("shape", ["descriptor", "asset", "geometry"])
+def test_a_single_take_keeps_its_curves(tmp_path, shape):
+    mel = FakeMel()
+    before = dict(mel.settings)
+    cmds = FakeCmds(adds=["|Golem"])
+    path = _model(tmp_path)
+    Path(path).write_bytes(b"KeyTime: *2 { a: 0,100 }")
+
+    def read(*args, **kwargs):
+        cmds._file(*args, **kwargs)
+        if mel.settings["take"] != "No Animation":
+            cmds.nodes.append("hips_rotateX")
+            cmds.types["hips_rotateX"] = "animCurve"
+
+    cmds.file.side_effect = read
+    if shape == "geometry":
+        result = load_and_call_with_mel("maya-geometry/scripts/import_fbx.py", cmds, mel, path=path)
+    elif shape == "asset":
+        result = _call(cmds, mel, asset={"path": path, "format": "fbx"})
+    else:
+        result = _call(cmds, mel, **_standard_request(path, "fbx"))
+        assert result["context"]["warnings"] == []
+
+    assert result["success"] is True, result
+    assert "hips_rotateX" in cmds.nodes
+    assert mel.settings == before
+    assert not mel.stack
+
+
+@pytest.mark.parametrize("take", ["", "No Animation", "Walk"])
+@pytest.mark.parametrize("fails", ["", "file", "FBXImportMode"])
+def test_the_users_settings_are_back_after_every_import(tmp_path, take, fails):
+    mel = FakeMel()
+    mel.settings["take"] = take
+    before = dict(mel.settings)
+    cmds = FakeCmds(adds=["|Golem"])
+    if fails == "file":
+        cmds.file.side_effect = RuntimeError("could not read file")
+    else:
+        mel.fail = fails
+
+    result = _call(cmds, mel, **_standard_request(_model(tmp_path), "fbx"))
+
+    assert result["success"] is not bool(fails)
+    assert mel.settings == before
+    assert not mel.stack
+
+
+@pytest.mark.parametrize("take", [0, 1])
+def test_geometry_keeps_explicit_options_and_restores_the_empty_take(tmp_path, take):
+    mel = FakeMel()
+    mel.settings["take"] = ""
+    before = dict(mel.settings)
+    cmds = FakeCmds(adds=["|Golem"])
+    during = {}
+
+    def read(*args, **kwargs):
+        during.update(mel.settings)
+        cmds._file(*args, **kwargs)
+
+    cmds.file.side_effect = read
+    result = load_and_call_with_mel(
+        "maya-geometry/scripts/import_fbx.py", cmds, mel, path=_model(tmp_path), generate_log=True, take=take
+    )
+
+    assert result["success"] is True, result
+    assert during["take"] == ("Walk" if take else "No Animation")
+    assert during["log"] is True
+    assert mel.settings == before
+
+
+def test_a_take_that_does_not_come_back_is_logged(tmp_path, caplog):
+    mel = FakeMel()
+    mel.settings["take"] = "Walk"
+    real = mel.eval
+
+    def ignores(command):
+        return None if "-v" in command and "|Take" in command else real(command)
+
+    mel.eval = ignores
+    mel.fail = "FBXPopSettings"
+    _call(FakeCmds(adds=["|Golem"]), mel, **_standard_request(_model(tmp_path), "fbx"))
+
+    assert "Could not restore the take" in caplog.text
+    assert "Walk" not in caplog.text
+
+
+@pytest.mark.parametrize("keys", [b"\x07KeyTimel\x02\x00\x00\x00", b"KeyTime: *2 { a: 0,100 }"])
+def test_a_single_take_without_curves_is_not_a_plain_success(tmp_path, keys):
+    path = tmp_path / "animated.fbx"
+    path.write_bytes(keys)
+    cmds = FakeCmds(adds=["|Golem"])
+    cmds.nodes.append("existing_curve")
+    cmds.types["existing_curve"] = "animCurve"
+
+    result = _call(cmds, FakeMel(), **_standard_request(str(path), "fbx"))
+
+    assert result["success"] is True, result
+    (warning,) = result["context"]["warnings"]
+    assert warning["code"] == "animation_stripped"
+    assert "animation" in warning["message"]
+
+
+@pytest.mark.parametrize("requested", [True, False, None])
+def test_no_missing_animation_warning_for_static_or_unrequested_animation(tmp_path, requested):
+    path = tmp_path / "model.fbx"
+    path.write_bytes(b"KeyTime: *0" if requested else b"KeyTime: *2")
+    request = _standard_request(str(path), "fbx")
+    request["extra"] = {} if requested is None else {"animation": requested}
+    mel = FakeMel()
+    mel.settings["take"] = ""
+
+    result = _call(FakeCmds(adds=["|Golem"]), mel, **request)
+
+    assert result["success"] is True, result
+    assert result["context"]["warnings"] == []
+    assert mel.settings["take"] == ""
