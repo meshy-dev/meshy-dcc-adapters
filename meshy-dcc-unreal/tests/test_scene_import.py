@@ -105,6 +105,7 @@ class FakeEditor:
             self.folders[folder] = [
                 (f"{folder}/{names[path]}.{names[path]}" if path in names else path, kind) for path, kind in assets
             ]
+        return True
 
     def delete_assets(self, paths):
         for folder, assets in self.folders.items():
@@ -494,6 +495,7 @@ def test_names_that_differ_only_in_case_are_not_given_to_two_assets(downloads):
 
     leaves = sorted(path.rsplit(".", 1)[-1] for path in result["context"]["extra"]["animations"])
     assert leaves == ["Stone_Golemwalk", "Walk"]
+    assert _codes(result) == ["unsupported_feature"]
 
 
 def test_an_error_after_the_assets_are_saved_removes_them(downloads, monkeypatch):
@@ -511,6 +513,10 @@ def test_an_error_after_the_assets_are_saved_removes_them(downloads, monkeypatch
     assert editor.folders == {}
 
 
+def _kept_names(result):
+    return [warning["message"] for warning in result["context"]["warnings"]]
+
+
 def test_a_failed_rename_keeps_the_animations_and_logs_no_name(downloads, caplog):
     editor = FakeEditor()
     editor.animations = ["Walk", "Secret"]
@@ -521,8 +527,53 @@ def test_a_failed_rename_keeps_the_animations_and_logs_no_name(downloads, caplog
 
     assert result["success"] is True
     assert result["context"]["extra"]["imported_animation_count"] == 2
-    assert _codes(result) == []
+    assert _codes(result) == ["unsupported_feature"]
+    assert _kept_names(result) == ["2 of 2 animations keep the names Unreal gave them, not the names in the file"]
     assert "RuntimeError" in caplog.text and "Secret" not in caplog.text
+
+
+@pytest.mark.parametrize("renamed_first, kept", [(0, 2), (1, 1)])
+def test_a_rename_unreal_turns_down_is_reported_by_count(downloads, renamed_first, kept):
+    editor = FakeEditor()
+    editor.animations = ["Walk", "Secret"]
+    rename = editor.rename_assets
+
+    def turn_down(names):
+        rename(dict(list(names.items())[:renamed_first]))
+        return False
+
+    editor.rename_assets = turn_down
+    model = _ascii_fbx(downloads / "rig.fbx")
+
+    result = scene_import.import_to_scene(_request(model, animation=True, animation_names=["Walk", "Secret"]), editor)
+
+    assert result["success"] is True
+    assert _codes(result) == ["unsupported_feature"]
+    assert _kept_names(result) == [f"{kept} of 2 animations keep the names Unreal gave them, not the names in the file"]
+
+
+def test_an_import_stays_when_the_names_cannot_be_read_after_a_failed_rename(downloads):
+    editor = FakeEditor()
+    editor.animations = ["Walk", "Secret"]
+    listing = editor.assets
+
+    def turn_down(names):
+        def fail_once(folder):
+            editor.assets = listing
+            raise RuntimeError("Secret")
+
+        editor.assets = fail_once
+        return False
+
+    editor.rename_assets = turn_down
+    model = _ascii_fbx(downloads / "rig.fbx")
+
+    result = scene_import.import_to_scene(_request(model, animation=True, animation_names=["Walk", "Secret"]), editor)
+
+    assert result["success"] is True
+    assert editor.deleted == []
+    assert _codes(result) == ["unsupported_feature"]
+    assert _kept_names(result) == ["Could not check which of 2 animations got the names in the file"]
 
 
 def test_an_animation_named_like_the_mesh_keeps_unreals_name(downloads):
@@ -537,6 +588,16 @@ def test_an_animation_named_like_the_mesh_keeps_unreals_name(downloads):
     extra = result["context"]["extra"]
     assert extra["imported_animation_count"] == 2
     assert [path.rsplit(".", 1)[-1] for path in extra["animations"]] == ["Stone_GolemStone_Golem", "Walk"]
+    assert _kept_names(result) == ["1 of 2 animations keep the names Unreal gave them, not the names in the file"]
+
+
+def test_an_animation_that_has_the_files_name_already_is_not_reported(downloads):
+    editor = FakeEditor()
+    model = _ascii_fbx(downloads / "rig.fbx")
+
+    result = scene_import.import_to_scene(_request(model, animation=True, animation_names=["Stone_Golem_Anim"]), editor)
+
+    assert _codes(result) == []
 
 
 def test_an_asset_is_renamed_within_its_folder():

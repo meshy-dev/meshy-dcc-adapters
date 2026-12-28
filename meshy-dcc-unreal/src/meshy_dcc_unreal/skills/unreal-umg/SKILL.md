@@ -8,7 +8,7 @@ description: >-
   operations. Not for general Blueprint node editing — use unreal-blueprints
   for that.
 license: MIT
-compatibility: "Unreal Engine 5.4+; Python 3.9+; meshy-dcc-core 0.17+"
+compatibility: "Unreal Engine 5.4+; Python 3.9+; meshy-dcc-core 0.4.3 or a later 0.4.x"
 allowed-tools: Bash Read Write Edit
 metadata:
   meshy-dcc:

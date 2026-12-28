@@ -8,6 +8,8 @@
 - With `extra.animation: false`, an animation the file has is not kept.
 - Requires Meshy DCC Core 0.4.3. With an older one the installer and the plugin say so and stop, instead of failing on the first import.
 - An import that fails after Unreal saved its assets removes them again.
+- The result warns, with a count, when animations keep the names Unreal gave them. The UMG skill names Core 0.4.3 as
+  required.
 
 ## 0.1.6 (2026-12-25)
 

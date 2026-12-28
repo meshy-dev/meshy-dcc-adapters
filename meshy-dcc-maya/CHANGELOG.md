@@ -15,6 +15,7 @@
 - When you import without animation, Maya warns you if any imported motion remains.
 - Exporting an FBX restores your export settings, even if the export fails.
 - Requires Meshy DCC Core 0.4.3. With an older one the installer and the plug-in stop and name both versions.
+- The `meshy-maya` skill names that required version too.
 
 ## 0.1.7 (2026-12-28)
 
