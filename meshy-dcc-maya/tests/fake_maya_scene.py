@@ -7,7 +7,10 @@ Editor. A command it does not know raises ``AttributeError``.
 Seen in Maya 2027 and copied here: ``ls(uuid=True)`` without objects gives
 names, asking for the active composition of a scene without one is an error,
 a clip refuses a name a node cannot have, a track drops what comes before a
-colon or a bar and leading digits, and names in use get a number.
+colon or a bar and leading digits, and names in use get a number. The FBX
+plug-in starts without a take and has "No Animation" after a reset,
+``FBXPopSettings`` does not bring an empty take back, and the setting takes
+no name that the last file does not have.
 """
 
 from __future__ import annotations
@@ -17,11 +20,12 @@ import itertools
 import re
 import struct
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from types import SimpleNamespace
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from meshy_dcc_core.fbx_takes import FbxParseError, FbxTake, list_takes
 
-FACTORY = {"mode": "merge", "take": None, "frame_rate": True, "fill": True}
+FACTORY = {"mode": "merge", "take": "No Animation", "frame_rate": True, "fill": True}
 
 #: (path in the file, type) of every node of the rig in a test FBX file.
 RIG = (
@@ -80,32 +84,66 @@ class FakeMel:
     """The FBX plug-in's MEL commands, with a user's own settings in place."""
 
     def __init__(self) -> None:
-        self.settings: Dict[str, Any] = {"mode": "exmerge", "take": 0, "frame_rate": True, "fill": True}
+        self.settings: Dict[str, Any] = {"mode": "exmerge", "take": "No Animation", "frame_rate": True, "fill": True}
         self.stack: List[Dict[str, Any]] = []
+        #: The takes of the file that was read last, the only ones one can choose by name.
+        self.takes: List[str] = []
         #: The command that raises.
         self.fail = ""
 
-    def eval(self, command: str) -> None:
+    def eval(self, command: str) -> Optional[str]:
         name, *arguments = command.split()
+        take = re.fullmatch(r'FBXProperty "Import\|IncludeGrp\|Animation\|ExtraGrp\|Take" (?:-q|-v "(.*)")', command)
+        if take:
+            if take.group(1) is None:
+                return self.settings["take"]
+            if take.group(1) not in ["No Animation", *self.takes]:
+                raise RuntimeError("bad value")
+            self.settings["take"] = take.group(1)
+            return None
         if name == self.fail:
             raise RuntimeError("Maya said no")
         value = arguments[-1] if arguments else None
         if name == "FBXPushSettings":
             self.stack.append(dict(self.settings))
         elif name == "FBXPopSettings":
-            self.settings = self.stack.pop()
+            now, self.settings = self.settings, self.stack.pop()
+            self.settings["take"] = self.settings["take"] or now["take"]
         elif name == "FBXResetImport":
             self.settings = dict(FACTORY)
         elif name == "FBXImportMode":
             self.settings["mode"] = value
         elif name == "FBXImportSetTake":
-            self.settings["take"] = int(value)
+            self.settings["take"] = {-1: "", 0: "No Animation"}[int(value)]
         elif name == "FBXImportSetMayaFrameRate":
             self.settings["frame_rate"] = value == "true"
         elif name == "FBXImportFillTimeline":
             self.settings["fill"] = value == "true"
         elif name not in ("FBXImportMergeAnimationLayers", "FBXImportGenerateLog"):
             raise RuntimeError("Cannot find procedure " + name)
+        return None
+
+
+def open_maya(uuids: Callable[[], List[str]]) -> Any:
+    """``maya.api.OpenMaya`` with what it takes to list the UUIDs of all nodes."""
+
+    class Iterator:
+        def __init__(self) -> None:
+            self._left = uuids()
+
+        def isDone(self) -> bool:
+            return not self._left
+
+        def thisNode(self) -> str:
+            return self._left[0]
+
+        def next(self) -> None:
+            self._left.pop(0)
+
+    return SimpleNamespace(
+        MItDependencyNodes=Iterator,
+        MFnDependencyNode=lambda node: SimpleNamespace(uuid=lambda: SimpleNamespace(asString=lambda: node)),
+    )
 
 
 class FakeScene:
@@ -125,6 +163,8 @@ class FakeScene:
         self.fail: Dict[str, int] = {}
         self.error = "Maya said no"
         self.calls: List[str] = []
+        #: How many names each ``ls`` got.
+        self.asked: List[int] = []
         self.read: List[Tuple[str, Dict[str, Any]]] = []
         #: Takes without a single curve, and whether the importer ignores "no animation".
         self.empty_takes: set = set()
@@ -165,18 +205,18 @@ class FakeScene:
         return self.nodes[uid]["type"] in ("transform", "joint", "mesh")
 
     def _free(self, uid: str, name: str) -> str:
-        """Siblings differ in name; so do all nodes outside the hierarchy."""
-        taken = {
-            node["name"]
-            for other, node in self.nodes.items()
-            if other != uid
-            and self._is_dag(other) == self._is_dag(uid)
-            and (not self._is_dag(uid) or node["parent"] == self.nodes[uid]["parent"])
-        }
-        wanted, index = name, 1
-        while name in taken:
-            name = re.sub(r"\d+$", "", wanted) + str(index)
-            index += 1
+        """Siblings differ in name. So do the top level, all nodes outside the hierarchy, and compositions."""
+        parent = self.nodes[uid]["parent"]
+        taken = {node["name"] for other, node in self.nodes.items() if other != uid and node["parent"] == parent}
+        return self._numbered(name, taken if parent else taken.union(self.compositions))
+
+    @staticmethod
+    def _numbered(name: str, taken: Any) -> str:
+        stem, digits = re.fullmatch(r"(.*?)(\d*)", name).groups()
+        for number in itertools.count(int(digits or 0) + 1):
+            if name not in taken:
+                break
+            name = stem + str(number).zfill(len(digits))
         return name
 
     def path(self, uid: str) -> str:
@@ -256,11 +296,12 @@ class FakeScene:
     def ls(self, *names: Any, long: bool = False, uuid: bool = False, type: Optional[str] = None, **_kw: Any) -> Any:
         wanted = list(names[0]) if names and isinstance(names[0], (list, tuple)) else list(names)
         uuid = uuid and bool(names)
+        self.asked.append(len(wanted))
         found = []
         for uid in list(self.nodes):
             if names and uid not in wanted and not any(self._matches(uid, name) for name in wanted):
                 continue
-            if type and not self.nodes[uid]["type"].startswith(type):
+            if self.nodes[uid]["type"] == "unlisted" or type and not self.nodes[uid]["type"].startswith(type):
                 continue
             found.append(uid if uuid else self.path(uid) if long else self._short(uid))
         return found
@@ -350,6 +391,7 @@ class FakeScene:
             takes = list_takes(path) or self.ascii_takes
         except FbxParseError:
             takes = self.ascii_takes
+        self.mel.takes = [take.name for take in takes]
         self.read.append((path, dict(settings, namespace=namespace)))
         if settings["mode"] != "add":
             raise AssertionError("anything but add changes nodes that are already there")
@@ -360,10 +402,8 @@ class FakeScene:
             made[name] = self._add(prefix + short, kind, made.get(parent))
         self.time["time"] = "ntsc"
         self.playback["maxTime"] = 48.0
-        # A reset plug-in finds no take in a file that does not list them.
-        index = settings["take"]
-        take = takes[-1] if takes and index == -1 else None
-        if takes and index == 0 and self.keeps_placeholder:
+        take = takes[-1] if takes and not settings["take"] else None
+        if takes and settings["take"] and self.keeps_placeholder:
             take = takes[-1]
         for target, attribute, kind in CURVES if take and take.name not in self.empty_takes else ():
             curve = self._add(
@@ -404,6 +444,8 @@ class FakeScene:
             self.active = None if self.active == name else self.active
         elif not query and not edit:
             assert kwargs == {"createTrack": False}
+            top = {node["name"] for node in self.nodes.values() if not node["parent"]}
+            name = self._numbered(name, top.union(self.compositions))
             self.compositions[name] = {"node": name + "_Tracks", "tracks": []}
         return None
 

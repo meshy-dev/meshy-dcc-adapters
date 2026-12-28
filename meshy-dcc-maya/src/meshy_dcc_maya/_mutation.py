@@ -14,25 +14,27 @@ def node_uuid(cmds, node):
     return values[0]
 
 
-def all_node_uuids(cmds):
+def all_node_uuids():
     # type: (...) -> list
-    """Return the UUIDs of all nodes, or fail closed when a node has none.
+    """Return the UUIDs of all nodes, in Maya's order.
 
-    ``ls(uuid=True)`` without objects returns names, so it gets the names here.
+    ``ls(uuid=True)`` without objects returns names, and looking all of those up
+    takes seconds in a large scene.
     """
-    names = cmds.ls(long=True) or []
-    values = (cmds.ls(names, uuid=True) or []) if names else []
-    if len(values) < len(names):
-        values = [value for name in names for value in (cmds.ls(name, uuid=True) or [None])]
-        if None in values:
-            raise RuntimeError("Maya did not return a UUID for every node")
-    return [str(value) for value in values]
+    import maya.api.OpenMaya as om  # noqa: PLC0415
+
+    values = []
+    nodes = om.MItDependencyNodes()
+    while not nodes.isDone():
+        values.append(om.MFnDependencyNode(nodes.thisNode()).uuid().asString())
+        nodes.next()
+    return values
 
 
-def uuid_inventory(cmds):
+def uuid_inventory():
     # type: (...) -> set
     """Snapshot all Maya UUIDs for exact creation and rollback proofs."""
-    return set(all_node_uuids(cmds))
+    return set(all_node_uuids())
 
 
 def shape_uuids(cmds, transform):

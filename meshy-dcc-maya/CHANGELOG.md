@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.7 (Unreleased)
+## 0.1.8 (Unreleased)
 
 - An FBX with several animations brings in all of them: one skeleton, and for each animation a Time Editor clip with
   its name from the file. The first one plays, the others are muted. Before, only the last one arrived.
@@ -9,7 +9,7 @@
 - A rig without animations no longer gets curves from its placeholder take.
 - Importing a rig next to one with the same bone names, or the same model twice, keeps the bone names and leaves the
   existing rig, its animation and the Time Editor content alone.
-- Your own FBX import settings are back after every import, and an import that fails leaves nothing in the scene.
+- Your own FBX import settings, the chosen take included, are back after every import, and an import that fails leaves nothing in the scene.
 - Requires Meshy DCC Core 0.4.3. With an older one the installer and the plug-in stop and name both versions.
 
 ## 0.1.6 (2026-12-25)

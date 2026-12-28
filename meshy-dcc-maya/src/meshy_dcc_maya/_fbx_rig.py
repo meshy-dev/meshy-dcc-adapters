@@ -14,6 +14,7 @@ into a log or an error message.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import re
 import shutil
@@ -30,6 +31,8 @@ logger = logging.getLogger(__name__)
 #: ``FBXImportSetTake`` indices: no animation, and the last take of the file.
 _NO_TAKE = 0
 _LAST_TAKE = -1
+#: The FBX setting that holds the choice; empty for the last take.
+_TAKE = 'FBXProperty "Import|IncludeGrp|Animation|ExtraGrp|Take"'
 
 
 class RigImport(NamedTuple):
@@ -54,6 +57,7 @@ def file_takes(path: str) -> List[FbxTake]:
 @contextlib.contextmanager
 def fbx_import_settings(mel: Any, animation: bool) -> Iterator[None]:
     """Import with known FBX settings, and give the user's own back afterwards."""
+    take = mel.eval(_TAKE + " -q")
     mel.eval("FBXPushSettings")
     try:
         mel.eval("FBXResetImport")
@@ -67,7 +71,26 @@ def fbx_import_settings(mel: Any, animation: bool) -> Iterator[None]:
         _set_take(mel, _LAST_TAKE if animation else _NO_TAKE)
         yield
     finally:
-        mel.eval("FBXPopSettings")
+        try:
+            mel.eval("FBXPopSettings")
+        finally:
+            _best_effort(_restore_take, mel, take)
+
+
+def _restore_take(mel: Any, take: str) -> None:
+    """``FBXPopSettings`` does not bring back an empty take, with which the plug-in starts.
+
+    "No Animation" would stay, and the user's next import would have none.
+    """
+    if mel.eval(_TAKE + " -q") == take:
+        return
+    if take:
+        mel.eval("{} -v {}".format(_TAKE, json.dumps(take, ensure_ascii=False)))
+    else:
+        # The property cannot be set to nothing. This does it.
+        _set_take(mel, _LAST_TAKE)
+    if mel.eval(_TAKE + " -q") != take:
+        logger.warning("Could not restore the take that the FBX import settings had")
 
 
 def _set_take(mel: Any, index: int) -> None:
@@ -82,7 +105,7 @@ class SceneSnapshot:
 
     def __init__(self, cmds: Any) -> None:
         self._cmds = cmds
-        self._nodes = set(all_node_uuids(cmds))
+        self._nodes = set(all_node_uuids())
         self._namespaces = self._list_namespaces()
         self.undo: List[Callable[[], None]] = []
 
@@ -91,7 +114,8 @@ class SceneSnapshot:
 
     def new_nodes(self) -> List[str]:
         """UUIDs of the nodes added since."""
-        return [value for value in all_node_uuids(self._cmds) if value not in self._nodes]
+        # Maya has nodes that its commands do not show; those are its own.
+        return [value for value in all_node_uuids() if value not in self._nodes and self._cmds.ls(value)]
 
     def remove_new(self) -> None:
         """Take out everything added since."""
@@ -103,7 +127,7 @@ class SceneSnapshot:
 
 
 def _best_effort(command: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
-    """Run one step of a cleanup; the steps after it matter as much."""
+    """Run one step of a cleanup; what comes after it matters as much."""
     try:
         command(*args, **kwargs)
     except Exception as exc:  # noqa: BLE001

@@ -175,7 +175,8 @@ def test_an_asset_id_that_starts_with_a_digit_gives_valid_node_names(scene, tmp_
     assert result["success"] is True, result
     assert result["context"]["extra"]["imported_animations"] == NAMES
     name = "Meshy_0195b3c4_1234_7000_8000_000000000001"
-    assert list(scene.compositions) == [name]
+    # The group comes first, and the composition gets a number.
+    assert list(scene.compositions) == [name[:-1] + "2" if same_names else name]
     sources = [scene.nodes[uid]["name"] for uid in _types(scene, "timeEditorAnimSource")]
     assert sources == ["{}_take{}_AnimSource".format(name, number) for number in (1, 2, 3)]
     assert ("|" + name in _dag(scene)) is same_names
@@ -326,8 +327,9 @@ def test_the_same_model_twice_gives_two_that_both_play(scene, tmp_path):
     assert [track["muted"] for track in tracks] == [False, True, True, False, True, True]
     second = scene.clips[tracks[3]["clips"][0]]
     assert set(_plays(scene, second)) == {
-        "|Meshy_Hero_1|Rig|root|hips.translateY",
-        "|Meshy_Hero_1|Rig|root|hips|mixamorig:Spine.rotateX",
+        # The first import's composition has the group's name.
+        "|Meshy_Hero_2|Rig|root|hips.translateY",
+        "|Meshy_Hero_2|Rig|root|hips|mixamorig:Spine.rotateX",
     }
 
 
@@ -364,6 +366,78 @@ def test_time_and_fbx_settings_are_the_users_again(scene, tmp_path, takes):
     assert _codes(result).count("unsupported_feature") == 1
 
 
+@pytest.mark.parametrize(
+    "take, fails",
+    [(take, fails) for take in ("", "No Animation") for fails in ("", "file", "FBXPopSettings")]
+    + [("Walking", ""), ("Walking", "file")],
+)
+@pytest.mark.parametrize(
+    "takes, extra",
+    [
+        (TAKES, None),
+        (TAKES[:1], None),
+        ([], None),
+        ([], {"animation": False}),
+        ([], {}),
+    ],
+    ids=["several", "one", "rig", "static", "no hints"],
+)
+def test_the_users_choice_of_take_is_back_after_every_import(scene, tmp_path, take, fails, takes, extra):
+    """Without it, the user's own next import of one animation has none."""
+    scene.mel.settings["take"] = take
+    if fails == "FBXPopSettings":
+        scene.mel.fail = fails
+    elif fails:
+        scene.fail = {fails: 1}
+
+    result = _import(scene, tmp_path, takes=takes, extra=extra)
+
+    assert result["success"] is not bool(fails)
+    assert scene.mel.settings["take"] == take
+
+
+def test_a_take_that_does_not_come_back_is_logged(scene, tmp_path, caplog):
+    scene.mel.settings["take"] = "Walking"
+    real = scene.mel.eval
+
+    def ignores(command: str) -> Optional[str]:
+        return None if "-v" in command and "|Take" in command else real(command)
+
+    scene.mel.eval = ignores
+    scene.mel.fail = "FBXPopSettings"
+
+    _import(scene, tmp_path)
+
+    assert "Could not restore the take" in caplog.text
+    assert "Walking" not in caplog.text
+
+
+def test_nodes_are_listed_without_asking_for_each(scene, tmp_path):
+    """``ls`` takes seconds for the UUIDs of a large scene."""
+    for index in range(300):
+        scene._add("mine{}".format(index), "transform")
+
+    result = _import(scene, tmp_path)
+
+    assert result["success"] is True, result
+    assert max(sizes for sizes in scene.asked) < 100
+
+
+def test_nodes_that_ls_does_not_show_are_left_alone(scene, tmp_path, monkeypatch):
+    real = scene.file
+
+    def file(*args: Any, **options: Any) -> None:
+        real(*args, **options)
+        scene._add("internal", "unlisted")
+
+    monkeypatch.setattr(scene, "file", file)
+
+    result = _import(scene, tmp_path)
+
+    assert result["success"] is True, result
+    assert result["context"]["extra"]["imported_animations"] == NAMES
+
+
 def test_no_namespace_of_the_import_is_left(scene, tmp_path):
     _import(scene, tmp_path)
 
@@ -391,25 +465,6 @@ def test_nodes_that_share_a_name_are_told_apart(scene, tmp_path, takes):
     assert result["success"] is True, result
     assert {uid: scene.path(uid) for uid in before} == before
     assert "|Rig|root|hips" in _dag(scene)
-
-
-@pytest.mark.parametrize("without_uuid", [False, True])
-def test_an_incomplete_list_of_nodes_never_costs_the_user_one(scene, tmp_path, monkeypatch, without_uuid):
-    """A node missing from the list from before would count as a part of the import."""
-    mine = scene._add("mine", "transform")
-    real = scene.ls
-
-    def ls(*names: Any, **options: Any) -> List[str]:
-        found = real(*names, **options)
-        several = bool(names) and not isinstance(names[0], str)
-        return [uid for uid in found if uid != mine or not options.get("uuid") or not (several or without_uuid)]
-
-    monkeypatch.setattr(scene, "ls", ls)
-
-    result = _import(scene, tmp_path)
-
-    assert result["success"] is not without_uuid
-    assert scene.path(mine) == "|mine"
 
 
 # ── failures ───────────────────────────────────────────────────────────────
