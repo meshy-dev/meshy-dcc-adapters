@@ -35,7 +35,7 @@ dependencies = [
     # dependency resolution is louder and cheaper than failing the whole test
     # matrix. Runtime installs into a user's Blender stay permissive via
     # MIN_CORE_VERSION in install.py.
-    "meshy-dcc-core>=0.2.0,<0.5.0",
+    "meshy-dcc-core>=0.4.3,<0.5.0",
 ]
 
 [project.optional-dependencies]

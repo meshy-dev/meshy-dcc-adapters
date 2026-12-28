@@ -33,7 +33,8 @@ tools:
           type: object
           additionalProperties: true
           description: >-
-            Caller hints from the ImportToSceneRequest (for example animation).
+            Caller hints from the ImportToSceneRequest. animation false keeps no
+            animation; animation_names lists the file's animations to check.
             The scene's frame rate and frame range are never changed.
     output_schema:
       type: object

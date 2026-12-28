@@ -32,7 +32,7 @@ def register():
 
     with capture_bootstrap_errors(
         "blender",
-        min_core_version="0.20.0",
+        min_core_version="0.4.3",
         phase="startup",
     ):
         from meshy_dcc_blender import get_server, start_server

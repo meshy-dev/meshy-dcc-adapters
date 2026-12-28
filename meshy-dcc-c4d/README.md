@@ -140,6 +140,8 @@ not answered even when its request had arrived.
   (a modal dialog, a render) is dropped and fails with `timeout`; it never
   runs later.
 - Animated glTF and FBX files keep their tracks (`accepts_animation: true`).
+  A file with several animations is not supported
+  (`accepts_multiple_animations: false`).
 
 When `meshy-dcc start-instance` started Cinema 4D, `meshy-dcc stop-instance`
 refuses while a document has unsaved changes and quits without saving only

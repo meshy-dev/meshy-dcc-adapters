@@ -83,7 +83,7 @@ def _host_dispatcher_from(dispatcher: Any) -> Any | None:
 
 @dataclass
 class BlenderServerOptions:
-    """Adapter-local options collapsed for the meshy-dcc-core 0.17+ server contract."""
+    """Adapter-local options collapsed for the meshy-dcc-core server contract."""
 
     port: Optional[int] = None
     extra_skill_paths: Optional[List[str]] = None
@@ -99,12 +99,12 @@ class BlenderServerOptions:
     metrics_enabled: Optional[bool] = None
     job_storage_path: Optional[str] = None
     enable_workflows: Optional[bool] = None
-    # Diagnostics options (new in 0.17+)
+    # Diagnostics options
     dcc_pid: Optional[int] = None
     dcc_window_title: Optional[str] = None
     dcc_window_handle: Optional[int] = None
     snapshot_provider: Optional[Any] = None
-    # Execution options (new in 0.17+)
+    # Execution options
     dispatcher: Optional[Any] = None  # BaseDccCallableDispatcher
     execution_bridge: Optional[Any] = None  # HostExecutionBridge
     #: Budget (ms) for the default main-thread dispatcher; ``None`` resolves through
@@ -156,12 +156,12 @@ class BlenderServerOptions:
                 and _env.resolve_job_storage(self.job_storage_path) is not None
             ),
             enable_telemetry=True,  # default
-            # Diagnostics kwargs (new in 0.17+)
+            # Diagnostics kwargs
             dcc_pid=self.dcc_pid,
             dcc_window_title=self.dcc_window_title,
             dcc_window_handle=self.dcc_window_handle,
             snapshot_provider=self.snapshot_provider,
-            # Execution kwargs (new in 0.17+)
+            # Execution kwargs
             dispatcher=dispatcher,
             execution_bridge=execution_bridge,
         )
