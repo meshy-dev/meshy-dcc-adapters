@@ -39,11 +39,12 @@ TO_Y_UP = [(1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (0.0, 1.0, 0.0)]
 
 
 class Model:
-    def __init__(self, name, parent=None, kind="LimbNode", t=(0, 0, 0), r=(0, 0, 0), s=(1, 1, 1), pre=None, takes=(), take_scale=None):
+    def __init__(self, name, parent=None, kind="LimbNode", t=(0, 0, 0), r=(0, 0, 0), s=(1, 1, 1), pre=None, takes=(), take_scale=None, slope=0.0):
         self.name, self.parent, self.kind, self.pre = name, parent, kind, pre
         self.t, self.r, self.s = t, r, s
         #: One list of (frame, (rx, ry, rz)) keys per take.
         self.takes = takes
+        self.slope = slope  # Of the curves at every key; they can swing out between two equal keys.
         self.take_scale = take_scale  # A scale every take holds throughout, unlike the one at rest.
 
 
@@ -95,9 +96,10 @@ def _write_fbx(path, models, up=1, takes=0, fps=None):
                     times = [frame * SECOND // 30 for frame, _ in model.takes[take]]
                     values = [angles[axis] for _, angles in model.takes[take]]
 
-                    def keys(times=times, values=values):
+                    def keys(times=times, values=values, slope=model.slope):
                         writer.node("KeyTime", _array(b"l", "q", times), count=1)
                         writer.node("KeyValueFloat", _array(b"f", "f", values), count=1)
+                        writer.node("KeyAttrDataFloat", _array(b"f", "f", [slope, slope, 0.0, 0.0]), count=1)
 
                     simple("AnimationCurve", curves + 1 + axis, keys)
                     links.append(("OP", curves + 1 + axis, curves, "d|" + "XYZ"[axis]))
@@ -717,7 +719,11 @@ def test_undo_leaves_the_model_standing_and_goes_back_to_the_users_last_step(hos
     _assert_upright(host)
 
 
-def test_the_scene_is_marked_as_changed_although_nothing_can_be_undone(host, load):
+@pytest.mark.parametrize("outcome", [True, False, RuntimeError("unreadable file")], ids=["ok", "refused", "raised"])
+def test_the_scene_is_marked_as_changed_although_nothing_can_be_undone(host, load, outcome):
+    # A failed import may have changed the timeline already.
+    host.outcome = outcome
+
     load(STATIC)
 
     assert host.save_required is True
@@ -742,6 +748,16 @@ def test_a_moving_file_at_another_frame_rate_still_brings_the_warning(host, load
     (message,) = _frame_rate_warnings(load(*SHAPES["one-take"], fps=24))
 
     assert "30 fps but the FBX source is 24 fps" in message
+
+
+def test_equal_keys_with_a_swing_between_them_are_motion(host, load):
+    swing = [(-10, (0, 0, 0)), (10, (0, 0, 0))]
+
+    result = load([Model("Hips", takes=[swing], slope=90.0)], takes=1, fps=24)
+
+    assert len(_frame_rate_warnings(result)) == 1
+    assert host.during["UpAxis"] == "Z"  # A moving top node is left to 3ds Max.
+    assert "Could not confirm" in _orientation_warnings(result)[0]
 
 
 def test_the_frame_rate_does_not_matter_when_the_animation_is_left_out(host, load):

@@ -134,6 +134,9 @@ def _import_to_scene(
     try:
         dispatch_result = _dispatch_import(runtime, variant, format_name, request_obj, up_axis, warnings)
     finally:
+        # Without an undo record 3ds Max may not see that the scene changed. A failed import may have changed it too.
+        with contextlib.suppress(Exception):
+            runtime.setSaveRequired(True)
         # Also when the importer raises after it changed the frame rate.
         if _timeline_mode(request_obj) == "off":
             restored = _restore_timeline(runtime, timeline_before)
@@ -182,9 +185,6 @@ def _import_to_scene(
             error="nothing_imported",
         )
 
-    # Nothing of this is in the undo record, and without one 3ds Max may not see that the scene changed.
-    with contextlib.suppress(Exception):
-        runtime.setSaveRequired(True)
     asset_id = request_obj.descriptor.asset_id
     # The nodes are in the scene now: tag them first, so skip_existing finds
     # them whatever the steps below do. Those steps are best effort.

@@ -209,14 +209,19 @@ def _property_table(handle: Any, wide: bool, end: int) -> Props:
 def _read_curve(handle: Any, wide: bool, end: int) -> Curve:
     times: Sequence[Any] = ()
     values: Sequence[Any] = ()
+    slopes: Sequence[Any] = ()
     for name, _header in _iter_nodes(handle, wide, end):
         if name == "KeyTime":
             times = _read_array(handle)
         elif name == "KeyValueFloat":
             values = _read_array(handle)
+        elif name == "KeyAttrDataFloat":
+            slopes = _read_array(handle)
     if not times or len(times) != len(values):
         raise _FbxReadError("animation curve without matching times and values")
-    return _value_at_zero(times, values), _differ(min(values), max(values))
+    # Four numbers per entry, the slopes on both sides of a key first: equal keys may swing out between them.
+    swings = len(times) > 1 and any(abs(slope) > 1e-4 for i, slope in enumerate(slopes) if i % 4 < 2)
+    return _value_at_zero(times, values, swings), swings or _differ(min(values), max(values))
 
 
 def _read_array(handle: Any) -> Sequence[Any]:
@@ -236,13 +241,13 @@ def _read_array(handle: Any) -> Sequence[Any]:
     return struct.unpack(layout, data)
 
 
-def _value_at_zero(times: Sequence[int], values: Sequence[float]) -> float:
+def _value_at_zero(times: Sequence[int], values: Sequence[float], swings: bool) -> float:
     """The value at time zero, or NaN when only the interpolation between two keys would tell.
 
     NaN spreads to every node below, and nodes without a known rotation are not used as evidence.
     """
     after = next((i for i, time in enumerate(times) if time >= 0), len(times) - 1)
-    if after == 0 or times[after] <= 0 or not _differ(values[after - 1], values[after]):
+    if after == 0 or times[after] <= 0 or not (swings or _differ(values[after - 1], values[after])):
         return values[after]
     return math.nan
 
