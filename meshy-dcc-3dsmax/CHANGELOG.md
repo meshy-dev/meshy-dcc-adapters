@@ -3,8 +3,8 @@
 ## 0.1.8 (unreleased)
 
 - A model sent with several animations brings in all of them, not only the last. There is one skeleton and mesh, and one animation layer named after each animation. All of them start at frame 0, and the first one is on.
-- Ask your agent to switch to another animation: it changes the layers and the end of the timeline in one step. 3ds Max's Animation Layers toolbar works too; see "Models with several animations" in the README.
-- The result says which animations arrived, and warns when some are missing. It also warns when an animation changes more than the position, rotation and scale of nodes, such as morph targets: with several animations that part is left out.
+- Ask your agent to switch to another animation: it changes the layers and the end of the timeline in one step. 3ds Max's Animation Layers toolbar works too; see "Models with several animations" in the README. When some bones do not follow a switch, which happens after 3ds Max broke their layers, the switch fails and says so.
+- The result says which animations arrived, and warns when some are missing. Animations of the same name count one by one. It also warns when an animation changes more than the position, rotation and scale of nodes, such as morph targets: with several animations that part is left out.
 - When an import with several animations fails halfway, everything it added is removed again.
 - Bones of an imported FBX no longer hide the model behind long white lines and large boxes. They show as small boxes without lines; what was in the scene before keeps its display.
 - A model whose texture file has the wrong ending, such as a JPEG named `.png`, no longer comes in grey. The copy in your project gets the right ending; your own file stays as it is.

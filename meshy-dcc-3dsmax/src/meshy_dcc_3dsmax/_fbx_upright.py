@@ -16,6 +16,7 @@ for each take, and the pose the scene agrees with counts.
 from __future__ import annotations
 
 import contextlib
+import functools
 import math
 import os
 import re
@@ -71,9 +72,12 @@ class FbxScene:
         self, up: Vector, models: Dict[int, _Model], poses: List[Dict[int, Props]], top_moves: bool, moves: bool
     ) -> None:
         self.up, self.models, self.poses, self.top_moves, self.moves = up, models, poses, top_moves, moves
+        self._rotations: Dict[int, Dict[int, Matrix]] = {}
 
     def rotations(self, pose: Dict[int, Props]) -> Dict[int, Matrix]:
-        """World rotation of every node, mirrored where the node's scale is negative."""
+        """World rotation of every node in one of :attr:`poses`, mirrored where the node's scale is negative."""
+        if id(pose) in self._rotations:
+            return self._rotations[id(pose)]
         world: Dict[int, Matrix] = {0: _IDENTITY}
         for start in self.models:
             chain, node = [], start
@@ -85,6 +89,7 @@ class FbxScene:
             for node in reversed(chain):
                 model = self.models[node]
                 world[node] = _multiply(world[model.parent], _local_rotation(dict(model.props, **pose.get(node, {}))))
+        self._rotations[id(pose)] = world
         return world
 
 
@@ -94,14 +99,21 @@ class FbxScene:
 def read_fbx_scene(file_path: Any) -> Optional[FbxScene]:
     """Read the nodes of a binary FBX (version 7.0 or newer); ``None`` when that is not possible."""
     try:
-        with open(os.path.expanduser(str(file_path)), "rb") as handle:
-            if handle.read(21) != _BINARY_MAGIC:
-                return None
-            handle.read(2)
-            version = struct.unpack("<I", handle.read(4))[0]
-            return _read_scene(handle, version >= 7500) if version >= 7000 else None
+        path = os.path.abspath(os.path.expanduser(str(file_path)))
+        status = os.stat(path)
+        return _read_file(path, status.st_mtime_ns, status.st_size)
     except Exception:  # noqa: BLE001 - 3ds Max may still import a file this reader cannot follow
         return None
+
+
+@functools.lru_cache(maxsize=1)  # Several steps of one import ask for the same file.
+def _read_file(path: str, _changed: int, _size: int) -> Optional[FbxScene]:
+    with open(path, "rb") as handle:
+        if handle.read(21) != _BINARY_MAGIC:
+            return None
+        handle.read(2)
+        version = struct.unpack("<I", handle.read(4))[0]
+        return _read_scene(handle, version >= 7500) if version >= 7000 else None
 
 
 def fbx_moves(file_path: Any) -> bool:

@@ -552,8 +552,20 @@ def _check_animations(
     if imported is None:
         # One animation, and which one it is cannot be told when the caller knows of several.
         imported = (names or [])[:1]
-    checked, warnings = check_imported_animations(imported, {} if names is None else {"animation_names": names})
-    return {**fields, **checked}, warnings
+    # Core compares the names as a set. With their numbers, two animations of one name are two here.
+    checked, warnings = check_imported_animations(
+        _numbered(imported), {} if names is None else {"animation_names": _numbered(names)}
+    )
+    return {**fields, **checked, "imported_animations": list(imported)}, warnings
+
+
+def _numbered(names: Sequence[str]) -> List[str]:
+    seen: Dict[str, int] = {}
+    numbered = []
+    for name in names:
+        seen[name] = seen.get(name, 0) + 1
+        numbered.append("{} {}".format(seen[name], name))
+    return numbered
 
 
 def _coerce_request(request: Any) -> ImportToSceneRequest:

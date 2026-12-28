@@ -53,7 +53,9 @@ A model that was imported with several animations keeps each one in an
 animation layer of its own. `switch_animation` plays another one: it switches
 the layers, makes the new one active and ends the timeline where the animation
 ends; a timeline that starts after frame 0 then starts there. Call it without
-`animation` to list what there is. Editing a bone changes the active layer only.
+`animation` to list what there is. It fails when some bones do not follow the
+switch: 3ds Max breaks their layers when the first animation layer is taken off
+the bones one by one, and only importing the model again repairs that. Editing a bone changes the active layer only.
 To export an animation, switch to it, select the model and export an FBX with
 `Bake Animation` on; without baking almost all of the curves are lost.
 

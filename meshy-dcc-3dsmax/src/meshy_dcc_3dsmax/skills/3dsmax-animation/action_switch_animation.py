@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from meshy_dcc_3dsmax._animation_layers import LayeredRig, rigs_in_scene, top_nodes
+from meshy_dcc_3dsmax._animation_layers import LayeredRig, LayerError, rigs_in_scene, top_nodes
 from meshy_dcc_3dsmax._animation_utils import anim_error, anim_success, set_timeline, time_settings
 from meshy_dcc_3dsmax.api import get_runtime, with_max
 
@@ -17,11 +17,12 @@ def main(
     runtime = get_runtime()
     rigs = rigs_in_scene(runtime)
     if not rigs:
-        return anim_error("No model in the scene was imported with several animations", models=[])
+        return _error("animation_not_found", "No model in the scene was imported with several animations", [])
     if node_name is not None or handle is not None:
         rigs = [rig for rig in rigs if _has_node(rig, node_name, handle)]
         if not rigs:
-            return anim_error("That node belongs to no model that was imported with several animations", models=[])
+            message = "That node belongs to no model that was imported with several animations"
+            return _error("animation_not_found", message, [])
     if animation is None:
         return anim_success("Listed the animations", models=[_summary(rig) for rig in rigs])
 
@@ -32,16 +33,23 @@ def main(
             if found
             else "No model has that animation"
         )
-        return anim_error(message, models=[_summary(rig) for rig in rigs])
+        return _error("ambiguous_animation" if found else "animation_not_found", message, rigs)
     rig, number = found[0]
-    rig.show(number)
+    try:
+        rig.show(number)
+    except LayerError as exc:
+        return _error("animation_switch_failed", str(exc), [rig])
     end = rig.end_frame(number)
     start = int(time_settings(runtime)["frame_start"])
     # The animations begin at frame 0. A range that starts later would leave out the beginning.
     timeline = set_timeline(runtime, start_frame=min(start, 0), end_frame=end)
     if not timeline["success"]:
-        return timeline
+        return {**timeline, "error": "animation_switch_failed"}
     return anim_success("Switched the animation", model=_summary(rig), settings=timeline["data"]["settings"])
+
+
+def _error(code: str, message: str, rigs: List[LayeredRig]) -> Dict[str, Any]:
+    return {**anim_error(message, models=[_summary(rig) for rig in rigs]), "error": code}
 
 
 def _has_node(rig: LayeredRig, node_name: Optional[str], handle: Optional[int]) -> bool:

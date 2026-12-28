@@ -16,7 +16,7 @@ from meshy_dcc_core.fbx_takes import FbxParseError, list_takes, split_takes
 from test_fbx_upright import SCRIPT, SKILLS, STATIC, STEP, STILL, WAVE, Model, _write_fbx
 
 from meshy_dcc_3dsmax import _animation_layers, _executor
-from meshy_dcc_3dsmax._animation_layers import animation_copy, free_layer_name
+from meshy_dcc_3dsmax._animation_layers import LayeredRig, LayerError, animation_copy, free_layer_name
 from meshy_dcc_3dsmax._scene_import_capability import SCENE_IMPORT_CAPABILITY
 
 SWITCH = str(SKILLS / "3dsmax-animation" / "action_switch_animation.py")
@@ -472,8 +472,30 @@ def test_odd_names_come_back_as_the_file_has_them(host, send):
     assert host.AnimLayerManager.names()[3:] == ["Action", "x" * 64, "Walk_2"]
 
 
+def test_switching_reads_the_names_of_the_layers_once(host, send):
+    # Reading them takes 0.7 seconds with 30 animations; once for each of those made a switch take 20.
+    send(host, rig([WAVE, STEP, SPIN] * 4), ["Take {}".format(number) for number in range(12)])
+    host.calls.clear()
+
+    assert switch(animation="Take 7")["success"]
+
+    assert host.calls.count("names") + host.calls.count("find") + host.calls.count("playing") == 2
+
+
+def test_a_switch_that_the_bones_do_not_follow_is_an_error(host, send):
+    send(host)
+    bones, manager = [node for node in host.objects[1:] if node.layers], host.AnimLayerManager
+    manager.deleteLayerNodes(manager.names().index("Run") + 1, bones)
+
+    result = switch(animation="奔跑 (1)/2")
+
+    assert not result["success"]
+    assert result["error"] == "animation_switch_failed"
+    assert "some bones do not follow" in str(result) and "奔跑" not in str(result.get("message"))
+    assert switch(animation="Walk_2")["success"] is False
+
+
 def test_only_layers_that_have_to_change_are_switched(host, send):
-    # Each time 3ds Max goes through every layer of every bone: with 30 animations that adds up to minutes.
     manager, writes = host.AnimLayerManager, []
     mute = manager.setLayerMute
     manager.setLayerMute = lambda index, muted: writes.append((index, manager.getLayerMute(index), muted)) or mute(index, muted)
@@ -488,11 +510,42 @@ def test_only_layers_that_have_to_change_are_switched(host, send):
     assert [muted for _index, _before, muted in writes] == [True, False]
 
 
-def test_two_animations_of_the_same_name_both_arrive(host, send):
-    result = send(host, names=["Run", "Run", "Jump"])
+def test_animations_of_one_name_count_one_by_one(host, send, monkeypatch):
+    models, names = rig([WAVE, STEP, SPIN]), ["Run", "Run", "Jump"]
 
+    result = send(host, models, names)
+
+    extra = result["data"]["extra"]
     assert result["data"]["warnings"] == []
     assert host.AnimLayerManager.names()[3:] == ["Run", "Run_2", "Jump"]
+    assert extra["imported_animations"] == names
+    assert extra["imported_animation_count"] == extra["expected_animation_count"] == 3
+
+    add, calls = LayeredRig.add, []
+
+    def second_fails(rig, *args, **kwargs):
+        calls.append(1)
+        if len(calls) in (2, 3):  # The second animation, which is tried twice.
+            raise LayerError("no")
+        return add(rig, *args, **kwargs)
+
+    monkeypatch.setattr(LayeredRig, "add", second_fails)
+    result = send(host, models, names)
+
+    assert result["data"]["extra"]["imported_animations"] == ["Run", "Jump"]
+    assert result["data"]["extra"]["imported_animation_count"] == 2
+    assert [entry["message"] for entry in result["data"]["warnings"]] == ["2 of 3 animations were imported"]
+
+
+def test_a_file_is_read_once_for_each_time_it_is_imported(host, send, monkeypatch):
+    from meshy_dcc_3dsmax import _fbx_upright
+
+    reads, read = [], _fbx_upright._read_scene
+    monkeypatch.setattr(_fbx_upright, "_read_scene", lambda *args: reads.append(1) or read(*args))
+
+    send(host)
+
+    assert len(reads) == 1 + len(NAMES)
 
 
 # ── the user's things ──────────────────────────────────────────────────────
@@ -808,15 +861,16 @@ def test_the_animations_can_be_listed_without_changing_anything(host, send):
 
 
 def test_switching_says_what_it_needs_to_know(host, send):
-    assert switch(animation="Run")["success"] is False
+    assert switch(animation="Run")["error"] == "animation_not_found"
     send(host)
     send(host)
 
     ambiguous = switch(animation="Run")
 
     assert ambiguous["success"] is False and len(ambiguous["data"]["models"]) == 2
-    assert switch(animation="Swim")["success"] is False
-    assert switch(animation="Run", node_name="user_box")["success"] is False
+    assert ambiguous["error"] == "ambiguous_animation"
+    for failed in (switch(animation="Swim"), switch(animation="Run", node_name="user_box")):
+        assert failed["success"] is False and failed["error"] == "animation_not_found"
 
 
 def test_layers_the_user_added_or_deleted_are_left_alone(host, send):
@@ -824,7 +878,7 @@ def test_layers_the_user_added_or_deleted_are_left_alone(host, send):
     manager = host.AnimLayerManager
     bones = [node for name, node in ours(host).items() if name != "Body"]
     manager.addLayer("My fixes", bones[:1], True)
-    manager.deleteLayerNodes(manager.names().index("Run") + 1, bones)
+    manager.deleteLayer(manager.names().index("Run") + 1)
 
     result = switch(animation="Walk")
 
@@ -837,8 +891,7 @@ def test_a_model_loses_its_claim_on_a_layer_that_was_deleted(host, send):
     send(host)
     first = ours(host)
     manager = host.AnimLayerManager
-    bones = [node for name, node in first.items() if name != "Body"]
-    manager.deleteLayerNodes(manager.names().index("Run") + 1, bones)
+    manager.deleteLayer(manager.names().index("Run") + 1)
     send(host)  # Its first layer gets the name that is free again.
     second = ours(host, 6)
     assert "Run" in [n for n, _ in second["Hips"].layers[0]]
@@ -857,9 +910,8 @@ def test_two_models_whose_layers_have_the_same_names_are_two(host, send, reopene
     send(host)
     first = ours(host)
     manager = host.AnimLayerManager
-    bones = [node for name, node in first.items() if name != "Body"]
     for layer in ("Run", "Walk_2", "奔跑 (1)/2"):
-        manager.deleteLayerNodes(manager.names().index(layer) + 1, bones)
+        manager.deleteLayer(manager.names().index(layer) + 1)
     send(host)
     second = ours(host, 6)
     if reopened:  # Handles may change; what is on the nodes does not.

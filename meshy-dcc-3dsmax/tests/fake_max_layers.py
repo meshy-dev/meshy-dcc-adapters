@@ -10,6 +10,9 @@
 - ``deleteLayerNodes`` takes the layer off each node it is given, and it is gone from the scene once no node has it.
   Deleting the nodes themselves leaves it in the scene.
 
+- When it takes off the first layer above the base and others follow, bones are left with one of those twice and the
+  last not at all; not all bones, so the others still follow it. ``deleteLayer``, which takes a layer off every node there is, does not do that.
+
 Not measured, so a guess: ``deleteLayerNodes`` takes off one copy at a time.
 """
 
@@ -203,11 +206,18 @@ class Manager:
                 place = next((i for i, (known, _) in enumerate(track) if known == name), None)
                 if place is not None:
                     del track[place]
+                    if place == 1 and len(track) > 2 and node.parent is not None:
+                        track[-1] = (track[1][0], None)
         if not self._used(name):
             self.order.remove(name)
 
     def deleteLayer(self, index):  # noqa: N802 - pymxs naming.
-        raise AssertionError("no node should be left with {}".format(self._name(index)))
+        name = self._name(index)
+        assert name != BASE
+        for node in self.runtime.objects:
+            for track in getattr(node, "layers", None) or ():
+                track[:] = [entry for entry in track if entry[0] != name]
+        self.order.remove(name)
 
     def setLayerMute(self, index, muted):  # noqa: N802 - pymxs naming.
         assert self._name(index) != BASE, "that would switch it off for the user's nodes too"
@@ -326,7 +336,7 @@ class LayerMax(_Max):
 
     def execute(self, code):
         if "fn MeshyLayers_find" in code:
-            for name in ("find", "zero", "write", "pose"):
+            for name in ("find", "names", "playing", "zero", "write", "pose"):
                 setattr(self, "MeshyLayers_" + name, self.counted(name, getattr(self, "_" + name)))
             return None
         return super().execute(code)
@@ -338,6 +348,14 @@ class LayerMax(_Max):
                 places = [i for i, (name, _) in enumerate(track, 1) if name.casefold() == wanted.casefold()]
                 numbers += [len(places), (places or [0])[0]]
         return " ".join(map(str, numbers)) + " "
+
+    def _names(self, nodes):
+        return "".join(name + "\n" for name in dict.fromkeys(name for node in nodes for name, _ in (node.layers or [[]])[0]))
+
+    def _playing(self, nodes, wanted):
+        muted = self.AnimLayerManager.muted
+        tracks = [[name for name, _ in track] for node in nodes for track in node.layers or [[]] * 3]
+        return sum(track.count(wanted) == 1 and not muted.get(wanted) for track in tracks)
 
     def _zero(self, nodes, index):
         for node in nodes:

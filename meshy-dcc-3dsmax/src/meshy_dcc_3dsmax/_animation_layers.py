@@ -16,6 +16,9 @@ As measured in 3ds Max 2027:
   layer once for every ancestor in the list as well, so only the topmost nodes
   are passed, and the result is counted on every bone.
 - A layer with an empty name breaks the controllers that have it.
+- ``deleteLayerNodes`` breaks the layers of some bones when it takes off the
+  first layer above the base while others follow. Those bones no longer react to
+  switches, and nothing repairs them. The last layer comes off without harm.
 - The importer leaves out the animation of a take without a name.
 
 This file needs only 3ds Max and the standard library, so that a plugin without
@@ -50,7 +53,8 @@ _TRACKS = 3  # Position, rotation and scale.
 
 #: pymxs does not reach the controllers of a node, so this part runs in MAXScript.
 _SCRIPT = r"""
-global MeshyLayers_ctl, MeshyLayers_find, MeshyLayers_zero, MeshyLayers_write, MeshyLayers_pose
+global MeshyLayers_ctl, MeshyLayers_find, MeshyLayers_names, MeshyLayers_playing, MeshyLayers_zero, MeshyLayers_write
+global MeshyLayers_pose
 fn MeshyLayers_ctl n t = (
     case t of (
         1: n.position.controller
@@ -78,6 +82,38 @@ fn MeshyLayers_find nodes wanted = (
         format "% % " copies place to:ss
     )
     ss as string
+)
+fn MeshyLayers_names nodes = (
+    local names = #()
+    for n in nodes do (
+        local c = MeshyLayers_ctl n 1
+        local k = 0
+        try (k = c.count) catch ()
+        if k == undefined do k = 0
+        for i = 1 to k do try (appendIfUnique names (c.getLayerName i)) catch ()
+    )
+    local ss = stringStream ""
+    for name in names do format "%\n" name to:ss
+    ss as string
+)
+fn MeshyLayers_playing nodes wanted = (
+    local good = 0
+    for n in nodes do for t = 1 to 3 do (
+        local c = MeshyLayers_ctl n t
+        local k = 0
+        local copies = 0
+        local sounding = 0
+        try (k = c.count) catch ()
+        if k == undefined do k = 0
+        for i = 1 to k do try (
+            if (c.getLayerName i) == wanted do (
+                copies += 1
+                if not (c.getLayerMute i) do sounding += 1
+            )
+        ) catch ()
+        if copies == 1 and sounding == 1 do good += 1
+    )
+    good
 )
 fn MeshyLayers_zero nodes index = (
     for n in nodes do for t = 1 to 3 do (
@@ -255,7 +291,7 @@ class LayeredRig:
             index = self._add_layer(layer)
             self.runtime.MeshyLayers_write(_array(self.runtime, self.nodes), _array(self.runtime, sources), index)
             self.layers.append(AnimationLayer(layer, animation, seconds))
-            self.show(len(self.layers) - 1)
+            self._switch(len(self.layers) - 1)
             size = _size(wanted[0])
             for frame, expected in zip(frames, wanted):
                 if not _same_pose(pose(self.runtime, self.nodes, frame), expected, size):
@@ -266,14 +302,26 @@ class LayeredRig:
             raise
 
     def show(self, number: int) -> None:
-        """Switch one of the model's animations on and the others off. No other layer is touched."""
+        """Switch one of the model's animations on and the others off. No other layer is touched.
+
+        Raises when some bones do not follow, whatever the scene's list of layers says.
+        """
+        self._switch(number)
+        playing = int(self.runtime.MeshyLayers_playing(_array(self.runtime, self.nodes), self.layers[number].layer))
+        if playing != _TRACKS * len(self.nodes):
+            raise LayerError(
+                "some bones do not follow the animation layer that was switched on; "
+                "this happens after a layer was deleted from the bones, and importing the model again is the way out"
+            )
+
+    def _switch(self, number: int) -> None:
         manager, names = self.runtime.AnimLayerManager, scene_layers(self.runtime)
         try:
             places = [names.index(known.layer) + 1 for known in self.layers]
         except ValueError:
             raise LayerError("an animation layer of the model is gone") from None
         for place, index in enumerate(places):
-            # Only what changes: a write takes longer the more layers there are, a second with 30 of them.
+            # Only what changes.
             if bool(manager.getLayerMute(index)) != (place != number):
                 manager.setLayerMute(index, place != number)
         # New keys go into the active layer.
@@ -416,7 +464,7 @@ def rigs_in_scene(runtime: Any) -> List[LayeredRig]:
         coded = str(runtime.getUserProp(node, _LAYERS_PROP) or "")
         if coded.startswith("v1_"):
             models[coded].append(node)
-    names, rigs = set(scene_layers(runtime)), []
+    in_scene, rigs = set(scene_layers(runtime)), []
     for coded, nodes in models.items():
         with contextlib.suppress(ValueError, TypeError):  # Someone edited the property.
             text = base64.urlsafe_b64decode(coded[3:] + "=" * (-len(coded[3:]) % 4))
@@ -424,11 +472,8 @@ def rigs_in_scene(runtime: Any) -> List[LayeredRig]:
             layers = [AnimationLayer(*entry) for entry in entries]
             rig = LayeredRig(runtime, nodes, layers)
             # Once a layer is gone, another model may have one of that name.
-            rig.layers = [
-                known
-                for known in layers
-                if known.layer in names and any(copies for copies, _index in rig._find(known.layer))
-            ]
+            own = in_scene.intersection(str(runtime.MeshyLayers_names(_array(runtime, rig.nodes))).split("\n"))
+            rig.layers = [known for known in layers if known.layer in own]
             if rig.nodes and rig.layers:
                 rigs.append(rig)
     return rigs
@@ -449,7 +494,7 @@ def delete_nodes(runtime: Any, nodes: Iterable[Any]) -> None:
 def remove_new_layers(runtime: Any, before: Sequence[str], nodes: Sequence[Any]) -> None:
     """Take the layers off *nodes* that the scene did not have *before*. Call it before deleting the nodes."""
     rig = LayeredRig(runtime, nodes)
-    for layer in scene_layers(runtime):
+    for layer in reversed(scene_layers(runtime)):
         if layer not in before and layer != BASE_LAYER:
             rig._remove_layer(layer)
 
