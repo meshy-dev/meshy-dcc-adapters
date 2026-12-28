@@ -444,7 +444,6 @@ def test_what_the_user_leaves_out_of_other_files_still_comes_in(scene, tmp_path,
         assert during["FBXImportShapes"] and during["FBXImportSkins"]
         assert during["FBXImportConvertDeformingNullsToJoint"] and during["FBXImportMergeBackNullPivots"]
         assert not during["FBXImportUnlockNormals"] and not during["FBXImportHardEdges"]
-        assert not during["FBXImportAxisConversionEnable"]
 
 
 @pytest.mark.parametrize("extra", [None, {}], ids=["rig", "no hints"])

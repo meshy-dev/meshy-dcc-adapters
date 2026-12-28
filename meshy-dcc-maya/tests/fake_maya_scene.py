@@ -94,7 +94,6 @@ class FakeMel:
             "FBXImportMergeBackNullPivots": False,
             "FBXImportUnlockNormals": True,
             "FBXImportHardEdges": True,
-            "FBXImportAxisConversionEnable": True,
             "FBXImportMergeAnimationLayers": False,
             "FBXImportGenerateLog": True,
             "FBXImportSetMayaFrameRate": True,
