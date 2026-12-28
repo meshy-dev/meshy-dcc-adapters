@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from conftest import load_and_call
+from conftest import load_and_call, maya_ls
 from meshy_dcc_core import scan_and_load_strict, yaml_loads
 from meshy_dcc_core.recipes import register_recipes_tools
 from jsonschema import Draft202012Validator, ValidationError
@@ -281,13 +281,6 @@ def test_radial_array_executes_verified_world_pivot_before_bounded_instances():
         "rotor_blade_02": "transform-02",
     }
 
-    def _ls(*args, **kwargs):
-        if not kwargs.get("uuid"):
-            return list(args)
-        if args:
-            return [uuid_by_node[str(args[0])]]
-        return ["transform-source", "shape-source"]
-
     rotations = {
         "rotor_blade": [0.0, 0.0, 0.0],
         "rotor_blade_01": [0.0, 120.0, 0.0],
@@ -301,7 +294,7 @@ def test_radial_array_executes_verified_world_pivot_before_bounded_instances():
             return rotations[node]
         return None
 
-    array_cmds.ls.side_effect = _ls
+    array_cmds.ls.side_effect = maya_ls(["rotor_blade", "rotor_bladeShape"], uuid_by_node.__getitem__)
     array_cmds.xform.side_effect = _xform
     array_result = _execute_typed_test_step(applied["context"]["steps"][1], inputs, array_cmds)
 

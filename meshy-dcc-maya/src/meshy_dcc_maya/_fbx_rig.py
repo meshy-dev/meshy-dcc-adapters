@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Se
 
 from meshy_dcc_core.fbx_takes import FbxParseError, FbxTake, list_takes, split_takes
 
-from meshy_dcc_maya._mutation import uuid_inventory
+from meshy_dcc_maya._mutation import all_node_uuids
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +82,7 @@ class SceneSnapshot:
 
     def __init__(self, cmds: Any) -> None:
         self._cmds = cmds
-        self._nodes = uuid_inventory(cmds)
+        self._nodes = set(all_node_uuids(cmds))
         self._namespaces = self._list_namespaces()
         self.undo: List[Callable[[], None]] = []
 
@@ -91,13 +91,13 @@ class SceneSnapshot:
 
     def new_nodes(self) -> List[str]:
         """UUIDs of the nodes added since."""
-        return [value for value in self._cmds.ls(uuid=True) or [] if value not in self._nodes]
+        return [value for value in all_node_uuids(self._cmds) if value not in self._nodes]
 
     def remove_new(self) -> None:
         """Take out everything added since."""
         for step in self.undo:
             _best_effort(step)
-        delete_nodes(self._cmds, self.new_nodes())
+        _best_effort(lambda: delete_nodes(self._cmds, self.new_nodes()))
         for namespace in sorted(self._list_namespaces() - self._namespaces, key=len, reverse=True):
             _best_effort(self._cmds.namespace, removeNamespace=":" + namespace, deleteNamespaceContent=True)
 
@@ -123,8 +123,8 @@ def delete_animation(cmds: Any, uuids: Sequence[str]) -> None:
 
 
 def _curves(cmds: Any, uuids: Sequence[str]) -> List[str]:
-    curves = set(cmds.ls(type="animCurve", uuid=True) or [])
-    return [value for value in uuids if value in curves]
+    curves = set(cmds.ls(type="animCurve", long=True) or [])
+    return [value for value in uuids if curves.intersection(cmds.ls(value, long=True) or [])]
 
 
 def _long_name(cmds: Any, node: str) -> str:
@@ -255,9 +255,39 @@ def _move_curves(
     return driven
 
 
-def _add_clips(cmds: Any, snapshot: SceneSnapshot, name: str, sources: Sequence[Tuple[str, str]]) -> List[str]:
-    """Put each (take name, animation source) on a track of its own; return the names that drive the rig.
+def _clip_names(takes: Sequence[str]) -> List[str]:
+    """A name for the clip of each take, with only what Maya allows in one.
 
+    A clip refuses other names, and a track cuts off what is before a colon.
+    """
+    names: List[str] = []
+    for take in takes:
+        name = re.sub(r"[^A-Za-z0-9_]", "_", take)
+        if not name.strip("_"):
+            name = "Action"
+        elif name[0].isdigit():
+            name = "_" + name
+        base, number = name, 0
+        while name in names:
+            number += 1
+            name = "{}{}".format(base, number)
+        names.append(name)
+    return names
+
+
+def _active_tracks(cmds: Any) -> str:
+    """The tracks node of the active composition, or nothing without one."""
+    try:
+        return cmds.timeEditorComposition(query=True, active=True) or ""
+    except RuntimeError:
+        # Maya's answer when no composition is active.
+        return ""
+
+
+def _add_clips(cmds: Any, snapshot: SceneSnapshot, name: str, sources: Sequence[Tuple[str, str]]) -> List[str]:
+    """Put each (take name, animation source) on a track of its own; return the takes that drive the rig.
+
+    Maya numbers a clip or track whose name is in use, so neither tells which take it holds.
     Maya evaluates one composition at a time. Tracks therefore go into the
     active one, so that what already plays there keeps playing.
     """
@@ -277,7 +307,7 @@ def _add_clips(cmds: Any, snapshot: SceneSnapshot, name: str, sources: Sequence[
             _best_effort(cmds.timeEditorComposition, created, edit=True, delete=True)
 
     existing = compositions()
-    tracks = cmds.timeEditorComposition(query=True, active=True)
+    tracks = _active_tracks(cmds)
     first = track_count() if tracks else 0
     snapshot.undo.append(undo)
     if not tracks:
@@ -286,16 +316,16 @@ def _add_clips(cmds: Any, snapshot: SceneSnapshot, name: str, sources: Sequence[
         cmds.timeEditorComposition(created, edit=True, active=True)
         tracks = cmds.timeEditorComposition(created, query=True, tracksNode=True)
     imported = []
-    for take_name, source in sources:
-        cmds.timeEditorClip(take_name, animSource=source, track="{}:-1".format(tracks), startTime=0)
+    for (take_name, source), clip_name in zip(sources, _clip_names([take_name for take_name, _ in sources])):
+        cmds.timeEditorClip(clip_name, animSource=source, track="{}:-1".format(tracks), startTime=0)
         index = track_count() - 1
-        cmds.timeEditorTracks(tracks, edit=True, trackIndex=index, trackName=take_name)
+        cmds.timeEditorTracks(tracks, edit=True, trackIndex=index, trackName=clip_name)
         # Clearing every solo flag of the composition would touch the user's tracks.
         cmds.timeEditorTracks(tracks, edit=True, trackIndex=index, trackSolo=False)
         cmds.timeEditorTracks(tracks, edit=True, trackIndex=index, trackMuted=index != first)
         (clip,) = cmds.timeEditorTracks(tracks, trackIndex=index, query=True, allClips=True)
-        if cmds.timeEditorClip(clip, query=True, name=True) != take_name:
-            cmds.timeEditorClip(edit=True, clipId=clip, name=take_name)
+        if cmds.timeEditorClip(clip, query=True, name=True) != clip_name:
+            cmds.timeEditorClip(edit=True, clipId=clip, name=clip_name)
         if cmds.timeEditorClip(clip, query=True, drivenObjects=True):
             imported.append(take_name)
     return imported
@@ -314,7 +344,8 @@ def without_animation_names(message: str, path: str, names: Sequence[str]) -> st
     if takes is None:
         return "Maya's message is left out: it may name an animation, and the names in this file cannot be read"
     private = {name for name in [*names, *(take.name for take in takes)] if name}
-    # Maya replaces what a node name cannot have.
-    private.update([re.sub(r"\W", "_", name) for name in private])
+    # Maya replaces what a node name cannot have, and so does this module.
+    for pattern in (r"\W", r"[^A-Za-z0-9_]"):
+        private.update([name for name in [re.sub(pattern, "_", name) for name in private] if name.strip("_")])
     longest_first = sorted(private, key=len, reverse=True)
     return re.sub("|".join(map(re.escape, longest_first)), "<animation>", message) if private else message

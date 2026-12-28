@@ -96,8 +96,11 @@ scene with the same names is not touched. When the scene's top level already
 has one of the names, the import goes under a `Meshy_<asset_id>` transform.
 
 - Several animations: one skeleton, and a Time Editor track and clip for each
-  animation, named as in the file. The first track plays and the others are
-  muted; mute and unmute tracks to switch. They go into the active
+  animation, in the file's order and named as in the file. A character Maya
+  does not allow in a name becomes `_`, a name without any other becomes
+  `Action`, and a name in use gets a number; the result has the file's names.
+  The first track plays and the others are muted; mute and unmute tracks to
+  switch. They go into the active
   composition, or into a new `Meshy_<asset_id>` one when there is none.
 - One animation: ordinary curves on the skeleton, no Time Editor clip.
 - `animation: false`: no curves, also when the file has a placeholder take.

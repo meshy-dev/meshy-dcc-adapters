@@ -317,3 +317,13 @@ def maya_instance_manager(temp_registry_dir):
         manager.cleanup()
     except RuntimeError as exc:
         pytest.skip(f"No suitable instance manager available: {exc}")
+
+
+def maya_ls(names, uuid_of):
+    """``cmds.ls`` over the nodes *names*. As in Maya, ``uuid=True`` without objects gives names."""
+
+    def ls(*args, **kwargs):
+        asked = [name for arg in args for name in ([arg] if isinstance(arg, str) else arg)]
+        return [uuid_of(name) for name in asked] if asked and kwargs.get("uuid") else asked or list(names)
+
+    return ls

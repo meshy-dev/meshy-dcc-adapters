@@ -16,6 +16,8 @@ from meshy_dcc_core.fbx_takes import FbxTake
 SCRIPT = "maya-import-to-scene/scripts/import_to_scene.py"
 TAKES = [("Walking", 1.0), ("我的动作", 2.5), ("Jump: high", 0.5)]
 NAMES = [name for name, _ in TAKES]
+#: The same as Maya can have them.
+CLIP_NAMES = ["Walking", "Action", "Jump__high"]
 RIG_PATHS = {"|Rig", "|Rig|root", "|Rig|root|hips", "|Rig|root|hips|mixamorig:Spine", "|Body", "|Body|BodyShape"}
 
 
@@ -83,9 +85,9 @@ def test_every_take_becomes_a_clip_on_one_skeleton(scene, tmp_path):
     assert len(_types(scene, "skinCluster")) == 1
     (composition,) = scene.compositions.values()
     assert scene.active == "Meshy_Hero_1"
-    assert [track["name"] for track in composition["tracks"]] == NAMES
+    assert [track["name"] for track in composition["tracks"]] == CLIP_NAMES
     clips = [scene.clips[clip] for track in composition["tracks"] for clip in track["clips"]]
-    assert [clip["name"] for clip in clips] == NAMES
+    assert [clip["name"] for clip in clips] == CLIP_NAMES
     for clip, (name, seconds) in zip(clips, TAKES):
         assert clip["start"] == 0
         assert _plays(scene, clip) == {
@@ -175,8 +177,25 @@ def test_an_asset_id_that_starts_with_a_digit_gives_valid_node_names(scene, tmp_
     name = "Meshy_0195b3c4_1234_7000_8000_000000000001"
     assert list(scene.compositions) == [name]
     sources = [scene.nodes[uid]["name"] for uid in _types(scene, "timeEditorAnimSource")]
-    assert sources == [name + "_take1", name + "_take2", name + "_take3"]
+    assert sources == ["{}_take{}_AnimSource".format(name, number) for number in (1, 2, 3)]
     assert ("|" + name in _dag(scene)) is same_names
+
+
+def test_names_maya_cannot_have_are_changed_in_the_scene_only(scene, tmp_path):
+    names = ["Jump: high 1", "01 walk", "动作|b", "a:b", "a|b", "跑步", "::", "Action", "wa-lk", "wa lk"]
+    takes = [(name, 1.0 + index) for index, name in enumerate(names)]
+
+    result = _import(scene, tmp_path, takes=takes)
+
+    assert result["success"] is True, result
+    assert result["context"]["extra"]["imported_animations"] == names
+    tracks = scene.compositions["Meshy_Hero_1"]["tracks"]
+    clean = ["Jump__high_1", "_01_walk", "___b", "a_b", "a_b1", "Action", "Action1", "Action2", "wa_lk", "wa_lk1"]
+    assert [track["name"] for track in tracks] == clean
+    clips = [scene.clips[clip] for track in tracks for clip in track["clips"]]
+    assert [clip["name"] for clip in clips] == clean
+    # Each clip holds the take at its place in the list.
+    assert [{take for take, _ in _plays(scene, clip).values()} for clip in clips] == [{name} for name in names]
 
 
 # ── one animation, or none ─────────────────────────────────────────────────
@@ -301,7 +320,9 @@ def test_the_same_model_twice_gives_two_that_both_play(scene, tmp_path):
     assert {uid: scene.path(uid) for uid in before} == before
     tracks = scene.compositions["Meshy_Hero_1"]["tracks"]
     assert tracks[:3] == first
-    assert [track["name"] for track in tracks[3:]] == NAMES
+    # Maya numbers what is there already; the result still has the file's names.
+    assert [track["name"] for track in tracks[3:]] == [name + "1" for name in CLIP_NAMES]
+    assert result["context"]["extra"]["imported_animations"] == NAMES
     assert [track["muted"] for track in tracks] == [False, True, True, False, True, True]
     second = scene.clips[tracks[3]["clips"][0]]
     assert set(_plays(scene, second)) == {
@@ -357,6 +378,38 @@ def test_a_requested_namespace_holds_the_rig(scene, tmp_path):
     assert result["success"] is True, result
     assert "|golem1:Rig|golem1:root|golem1:hips|golem1:mixamorig:Spine" in _dag(scene)
     assert result["context"]["extra"]["imported_animations"] == NAMES
+
+
+@pytest.mark.parametrize("takes", [TAKES, TAKES[:1]], ids=["several", "one"])
+def test_nodes_that_share_a_name_are_told_apart(scene, tmp_path, takes):
+    for parent in ("a", "b"):
+        scene._add("hips", "joint", scene._add(parent, "transform"))
+    before = {uid: scene.path(uid) for uid in scene.nodes}
+
+    result = _import(scene, tmp_path, takes=takes)
+
+    assert result["success"] is True, result
+    assert {uid: scene.path(uid) for uid in before} == before
+    assert "|Rig|root|hips" in _dag(scene)
+
+
+@pytest.mark.parametrize("without_uuid", [False, True])
+def test_an_incomplete_list_of_nodes_never_costs_the_user_one(scene, tmp_path, monkeypatch, without_uuid):
+    """A node missing from the list from before would count as a part of the import."""
+    mine = scene._add("mine", "transform")
+    real = scene.ls
+
+    def ls(*names: Any, **options: Any) -> List[str]:
+        found = real(*names, **options)
+        several = bool(names) and not isinstance(names[0], str)
+        return [uid for uid in found if uid != mine or not options.get("uuid") or not (several or without_uuid)]
+
+    monkeypatch.setattr(scene, "ls", ls)
+
+    result = _import(scene, tmp_path)
+
+    assert result["success"] is not without_uuid
+    assert scene.path(mine) == "|mine"
 
 
 # ── failures ───────────────────────────────────────────────────────────────

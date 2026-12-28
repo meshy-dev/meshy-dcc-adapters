@@ -3,6 +3,11 @@
 It has the parts of Maya an FBX import touches: nodes with UUIDs, parents and
 namespaces, connections, the FBX plug-in's settings stack, and the Time
 Editor. A command it does not know raises ``AttributeError``.
+
+Seen in Maya 2027 and copied here: ``ls(uuid=True)`` without objects gives
+names, asking for the active composition of a scene without one is an error,
+a clip refuses a name a node cannot have, a track drops what comes before a
+colon or a bar and leading digits, and names in use get a number.
 """
 
 from __future__ import annotations
@@ -180,6 +185,15 @@ class FakeScene:
             return node["name"]
         return (self.path(node["parent"]) if node["parent"] else "") + "|" + node["name"]
 
+    def _short(self, uid: str) -> str:
+        """The shortest path no other node has, which is what most commands return."""
+        parts = self.path(uid).split("|")
+        for count in range(1, len(parts)):
+            name = "|".join(parts[-count:])
+            if sum(self._matches(other, name) for other in self.nodes) == 1:
+                return name
+        return self.path(uid)
+
     def _uid(self, name: str) -> str:
         found = [uid for uid in self.nodes if name in (uid, self.path(uid))]
         if not found:
@@ -241,13 +255,14 @@ class FakeScene:
 
     def ls(self, *names: Any, long: bool = False, uuid: bool = False, type: Optional[str] = None, **_kw: Any) -> Any:
         wanted = list(names[0]) if names and isinstance(names[0], (list, tuple)) else list(names)
+        uuid = uuid and bool(names)
         found = []
         for uid in list(self.nodes):
             if names and uid not in wanted and not any(self._matches(uid, name) for name in wanted):
                 continue
             if type and not self.nodes[uid]["type"].startswith(type):
                 continue
-            found.append(uid if uuid else self.path(uid))
+            found.append(uid if uuid else self.path(uid) if long else self._short(uid))
         return found
 
     def _matches(self, uid: str, name: str) -> bool:
@@ -260,7 +275,7 @@ class FakeScene:
         return self.nodes[self._uid(name)]["type"]
 
     def createNode(self, kind: str, name: str, skipSelect: bool = False) -> str:
-        return self.path(self._add(name, kind))
+        return self._short(self._add(name, kind))
 
     def parent(self, nodes: Any, parent: str, relative: bool = False) -> List[str]:
         moved = [self._uid(node) for node in ([nodes] if isinstance(nodes, str) else nodes)]
@@ -268,7 +283,7 @@ class FakeScene:
         for uid in moved:
             self.nodes[uid]["parent"] = target
             self.nodes[uid]["name"] = self._free(uid, self.nodes[uid]["name"])
-        return [self.nodes[uid]["name"] for uid in moved]
+        return [self._short(uid) for uid in moved]
 
     def rename(self, node: str, name: str, ignoreShape: bool = False) -> str:
         assert ignoreShape, "Maya renames the shapes too"
@@ -278,7 +293,7 @@ class FakeScene:
         if space:
             self.namespaces.add(space)
         self.nodes[uid]["name"] = self._free(uid, name[1:])
-        return self.nodes[uid]["name"]
+        return self._short(uid)
 
     def delete(self, node: str) -> None:
         self._remove(self._uid(node))
@@ -300,7 +315,9 @@ class FakeScene:
     def listConnections(self, plug: str, **_kwargs: Any) -> Optional[List[str]]:
         uid = self._uid(plug.rpartition(".")[0])
         return [
-            "{}.{}".format(self.path(target), attribute) for source, _, target, attribute in self.wires if source == uid
+            "{}.{}".format(self._short(target), attribute)
+            for source, _, target, attribute in self.wires
+            if source == uid
         ] or None
 
     def connectAttr(self, source: str, target: str, force: bool = False) -> None:
@@ -361,7 +378,7 @@ class FakeScene:
 
     def timeEditorAnimSource(self, name: str, addObjects: str, removeSceneAnimation: bool) -> str:
         assert removeSceneAnimation
-        source = self._add(name, "timeEditorAnimSource", targets=[])
+        source = self._add(name + "_AnimSource", "timeEditorAnimSource", targets=[])
         for path in addObjects.split(";"):
             uid = self._uid(path)
             for curve, _, target, attribute in list(self.wires):
@@ -373,7 +390,9 @@ class FakeScene:
 
     def timeEditorComposition(self, name: str = "", query: bool = False, edit: bool = False, **kwargs: Any) -> Any:
         if query and kwargs.get("active"):
-            return self.compositions[self.active]["node"] if self.active else ""
+            if not self.active:
+                raise RuntimeError("No active composition")
+            return self.compositions[self.active]["node"]
         if query and kwargs.get("allCompositions"):
             return list(self.compositions) or None
         if query and kwargs.get("tracksNode"):
@@ -406,26 +425,43 @@ class FakeScene:
                 del self.clips[clip]
         else:
             (key,) = kwargs
-            tracks[index][{"trackName": "name", "trackSolo": "solo", "trackMuted": "muted"}[key]] = kwargs[key]
+            value = self._track_name(tracks[index], kwargs[key]) if key == "trackName" else kwargs[key]
+            tracks[index][{"trackName": "name", "trackSolo": "solo", "trackMuted": "muted"}[key]] = value
+
+    def _track_name(self, track: Dict[str, Any], name: str) -> str:
+        name = re.sub(r"[^A-Za-z0-9_]", "_", re.sub(r"^[^A-Za-z_]+", "", re.split(r"[:|]", name)[-1]))
+        others = {
+            other["name"] for value in self.compositions.values() for other in value["tracks"] if other is not track
+        }
+        return next(
+            free for free in itertools.chain([name], (name + str(i) for i in itertools.count(1))) if free not in others
+        )
+
+    def _clip_name(self, uid: str, name: str) -> str:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            raise RuntimeError("New name contains invalid characters.")
+        self.nodes[uid]["name"] = self._free(uid, name)
+        return self.nodes[uid]["name"]
 
     def timeEditorClip(self, target: Any = None, query: bool = False, edit: bool = False, **kwargs: Any) -> Any:
         if query and kwargs.get("name"):
             return self.clips[target]["name"]
         if query and kwargs.get("drivenObjects"):
             source = self._uid(self.clips[target]["source"])
-            return [self.path(uid) for uid in self.nodes[source]["targets"]] or None
+            return [self._short(uid) for uid in self.nodes[source]["targets"]] or None
         if edit:
-            self.clips[kwargs["clipId"]]["name"] = kwargs["name"]
+            clip = self.clips[kwargs["clipId"]]
+            clip["name"] = self._clip_name(clip["node"], kwargs["name"])
             return None
         node, _, index = kwargs["track"].rpartition(":")
         assert index == "-1"
+        uid = self._add("clip", "timeEditorClip")
         clip = next(self._ids)
-        # A node is made after the clip, so the clip starts out with a node's kind of name.
         self.clips[clip] = {
-            "name": re.sub(r"\W", "_", target),
+            "name": self._clip_name(uid, target),
             "source": kwargs["animSource"],
             "start": kwargs["startTime"],
-            "node": self._add("clip", "timeEditorClip"),
+            "node": uid,
         }
         self._tracks(node).append({"name": "Track", "solo": False, "muted": False, "clips": [clip]})
         return clip

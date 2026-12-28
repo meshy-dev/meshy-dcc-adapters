@@ -14,10 +14,25 @@ def node_uuid(cmds, node):
     return values[0]
 
 
+def all_node_uuids(cmds):
+    # type: (...) -> list
+    """Return the UUIDs of all nodes, or fail closed when a node has none.
+
+    ``ls(uuid=True)`` without objects returns names, so it gets the names here.
+    """
+    names = cmds.ls(long=True) or []
+    values = (cmds.ls(names, uuid=True) or []) if names else []
+    if len(values) < len(names):
+        values = [value for name in names for value in (cmds.ls(name, uuid=True) or [None])]
+        if None in values:
+            raise RuntimeError("Maya did not return a UUID for every node")
+    return [str(value) for value in values]
+
+
 def uuid_inventory(cmds):
     # type: (...) -> set
     """Snapshot all Maya UUIDs for exact creation and rollback proofs."""
-    return {str(value) for value in (cmds.ls(uuid=True) or [])}
+    return set(all_node_uuids(cmds))
 
 
 def shape_uuids(cmds, transform):
