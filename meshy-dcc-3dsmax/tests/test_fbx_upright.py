@@ -639,10 +639,21 @@ def test_a_last_take_without_a_name_leaves_no_model_lying(host, load, rest, walk
     host.nameless_leaves_rest = at_rest
     still = [walk[0]]  # A top node that moves is converted by 3ds Max.
 
-    load([Model("Body", kind="Mesh", r=(rest, 0, 0), takes=[still, still])], takes=2, names=["Walk", ""])
+    result = load([Model("Body", kind="Mesh", r=(rest, 0, 0), takes=[still, still])], takes=2, names=["Walk", ""])
 
+    assert _orientation_warnings(result) == []
     assert host.writes, "nothing converted the model, so it has to be turned"
     _assert_upright(host)
+
+
+@pytest.mark.parametrize("at_rest", [True, False], ids=["left at rest", "left in the take before"])
+def test_a_turn_that_fails_is_reported_when_the_last_take_has_no_name(host, load, at_rest):
+    host.nameless_leaves_rest = at_rest
+    host.after_import = lambda nodes: [setattr(node, "locked", True) for node in nodes.values()]
+
+    (message,) = _orientation_warnings(load([Model("Body", kind="Mesh", takes=[[LYING[0]]] * 2)], takes=2, names=["Walk", ""]))
+
+    assert "is not upright" in message
 
 
 def test_without_animation_the_rest_pose_does_not_stand_in_for_an_unknown_one(host, load):

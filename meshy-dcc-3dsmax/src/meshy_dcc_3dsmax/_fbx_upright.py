@@ -370,18 +370,24 @@ def _matching_nodes(nodes: Sequence[Any], scene: FbxScene) -> List[Tuple[int, An
     ]
 
 
-def _file_up_in_scene(nodes: Sequence[Any], scene: FbxScene, animated: bool) -> Optional[Vector]:
-    """Where the file's up axis points in the scene, or ``None`` when the nodes do not agree on it."""
+def _possible_poses(scene: FbxScene, animated: bool) -> List[Dict[int, Props]]:
+    """The poses of the file that 3ds Max may have left the nodes in, the likeliest last."""
+    if animated and scene.last_left_out:
+        return scene.poses  # Whether the nodes are then at rest or in a take before it was not measured.
+    # The nodes follow a take, the last one so far as measured. Without animation 3ds Max 2027 leaves them as they
+    # are at frame 0 of the last take (range_from_0 sees to the frame), and at rest only when there is no take.
+    return (scene.poses[1:] if animated else scene.poses[1:][-1:]) or scene.poses
+
+
+def _file_up_by_pose(
+    nodes: Sequence[Any], scene: FbxScene, poses: Sequence[Dict[int, Props]]
+) -> List[Tuple[Dict[int, Props], Vector]]:
+    """Where the file's up axis points in the scene, for each of *poses* in which the nodes agree on it."""
     pairs = sorted(_matching_nodes(nodes, scene), key=lambda pair: scene.models[pair[0]].parent != 0)
     with _at_frame(0):
         placed = [(model_id, _rows(node)) for model_id, node in pairs]
-    # The nodes follow a take, the last one so far as measured. Without animation 3ds Max 2027 leaves them as they
-    # are at frame 0 of the last take (range_from_0 sees to the frame), and at rest only when there is no take.
-    takes = scene.poses[1:] if animated else scene.poses[1:][-1:]
-    if animated and scene.last_left_out:
-        takes = scene.poses  # Whether the nodes are then at rest or in a take before it was not measured.
-    agreed: List[Vector] = []
-    for pose in reversed(takes or scene.poses):
+    agreed: List[Tuple[Dict[int, Props], Vector]] = []
+    for pose in reversed(poses):
         rotations = scene.rotations(pose)
         top, all_nodes = [], []
         for model_id, rows in placed:
@@ -391,17 +397,22 @@ def _file_up_in_scene(nodes: Sequence[Any], scene: FbxScene, animated: bool) -> 
                 if scene.models[model_id].parent == 0:
                     top.append(direction)
         if not all_nodes:
-            return None
+            return []
         # The median is one of the many when no top node was found and a few helper bones point elsewhere.
         found = top[0] if top else tuple(statistics.median(axis) for axis in zip(*all_nodes))
         agreeing = sum(_same(direction, found) for direction in all_nodes)
         if all(_same(direction, found) for direction in top) and agreeing >= _AGREEMENT * len(all_nodes):
-            agreed.append(found)
+            agreed.append((pose, found))
+    return agreed
+
+
+def _one_direction(agreed: Sequence[Vector]) -> Optional[Vector]:
+    """The direction the poses give together, or ``None`` when they contradict each other or give none."""
     # A moving node on its own agrees with itself in any pose; only the right pose gives a clean axis.
     clean = [up for up in agreed if _same(up, _SCENE_UP) or _same(up, _LYING_UP)]
     if clean and not all(_same(up, clean[0]) for up in clean):
         return None  # Which take 3ds Max imported decides, and the nodes do not say.
-    return next(iter(clean + agreed), None)
+    return next(iter(clean + list(agreed)), None)
 
 
 def _carried(rotation: Matrix, rows: Sequence[Vector], up: Vector) -> Optional[Vector]:
@@ -441,12 +452,17 @@ def stand_up(
     """
     if scene is None:
         return not_confirmed("the positions stored in the FBX file could not be read")
-    up = _file_up_in_scene(nodes, scene, animated)
+    poses = _possible_poses(scene, animated)
+    found = _file_up_by_pose(nodes, scene, poses)
+    up = _one_direction([direction for _pose, direction in found])
     problem = "3ds Max did not convert the file's up axis"
     # With Y the importer converted nothing, so nodes that do not tell are lying down too.
     if up_axis == "Y" and (up is None or _same(up, _LYING_UP)):
         problem = _turn(runtime, nodes) or problem
-        up = _file_up_in_scene(nodes, scene, animated)
+        # For the same reason the nodes are in a pose that had them lying, and the others prove nothing.
+        lying = [pose for pose, direction in found if _same(direction, _LYING_UP)]
+        found = _file_up_by_pose(nodes, scene, lying or poses)
+        up = _one_direction([direction for _pose, direction in found])
     if up is None:
         return not_confirmed("the imported nodes do not match the FBX file")
     if _same(up, _SCENE_UP):
