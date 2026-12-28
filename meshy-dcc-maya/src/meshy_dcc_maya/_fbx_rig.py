@@ -32,6 +32,8 @@ def fbx_import_settings(
         "FBXImportMode": "add",
         # Index zero alone can still leave animation enabled.
         'FBXProperty "Import|IncludeGrp|Animation"': take_index != _NO_TAKE,
+        # The parent switch overrides both Skins and Shapes, even when they are on.
+        'FBXProperty "Import|IncludeGrp|Animation|Deformation"': True,
         "FBXImportSkins": True,
         "FBXImportShapes": True,
         # Maya's defaults for the bones and normals of a file.

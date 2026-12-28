@@ -122,8 +122,10 @@ class FakeCmds(MagicMock):
         return [short]
 
     def _ls(self, *args, **kwargs):
+        if kwargs.get("uuid") and kwargs.get("type") == "animCurve":
+            return ["uuid-" + node for node in self.nodes if self._object_type(node) == "animCurve"]
         if args and isinstance(args[0], (list, tuple)):
-            found = [self._find(name) for name in args[0]]
+            found = [self._find(name.removeprefix("uuid-")) for name in args[0]]
             if "type" in kwargs:
                 found = [name for name in found if name and self._object_type(name) == kwargs["type"]]
             return found
@@ -680,6 +682,7 @@ def test_server_start_declares_scene_import_right_away(monkeypatch):
 
 
 ANIMATION = 'FBXProperty "Import|IncludeGrp|Animation"'
+DEFORMATION = 'FBXProperty "Import|IncludeGrp|Animation|Deformation"'
 AUTO_UNITS = 'FBXProperty "Import|AdvOptGrp|UnitsGrp|DynamicScaleConversion"'
 UNIT = 'FBXProperty "Import|AdvOptGrp|UnitsGrp|UnitsSelector"'
 FACTORY = {
@@ -695,6 +698,7 @@ FACTORY = {
     "FBXImportGenerateLog": False,
     "FBXImportMergeAnimationLayers": True,
     ANIMATION: True,
+    DEFORMATION: True,
     AUTO_UNITS: True,
     UNIT: "Centimeters",
     "take": "No Animation",
@@ -717,6 +721,7 @@ class FakeMel:
             FBXImportGenerateLog=True,
         )
         self.settings[ANIMATION] = False
+        self.settings[DEFORMATION] = False
         self.saved = None
         self.takes: List[str] = []
         self.ignore_unknown_take = False
@@ -784,11 +789,52 @@ def test_a_single_take_keeps_its_curves(tmp_path, shape):
 
     assert result["success"] is True, result
     assert "hips_rotateX" in cmds.nodes
-    assert during["FBXImportShapes"] and during["FBXImportSkins"]
+    assert during[DEFORMATION] and during["FBXImportShapes"] and during["FBXImportSkins"]
     assert during["FBXImportConvertDeformingNullsToJoint"] and during["FBXImportMergeBackNullPivots"]
     assert not during["FBXImportUnlockNormals"] and not during["FBXImportHardEdges"]
     assert mel.settings == before
     assert mel.saved is None
+
+
+@pytest.mark.parametrize("listed_take", [True, False])
+@pytest.mark.parametrize("animation", [False, True, None])
+def test_fbx_motion_is_optional_even_when_the_file_lists_no_takes(tmp_path, listed_take, animation):
+    mel = FakeMel()
+    before = dict(mel.settings)
+    cmds = FakeCmds(adds=["|Golem"])
+    cmds.nodes.append("existing_curve")
+    cmds.types.update(existing_curve="animCurve", hips_rotateX="animCurve", skin="skinCluster", smile="blendShape")
+    request = _standard_request(_model(tmp_path), "fbx")
+    request["extra"] = {} if animation is None else {"animation": animation}
+
+    def read(*args, **kwargs):
+        cmds._file(*args, **kwargs)
+        if mel.settings[DEFORMATION]:
+            if mel.settings["FBXImportSkins"]:
+                cmds.nodes.append("skin")
+            if mel.settings["FBXImportShapes"]:
+                cmds.nodes.append("smile")
+        # Maya ignores the no-animation settings when the Takes section is empty.
+        if not listed_take or (mel.settings[ANIMATION] and mel.settings["take"] != "No Animation"):
+            cmds.nodes.append("hips_rotateX")
+
+    def delete(nodes):
+        for node in nodes:
+            cmds.nodes.remove(node)
+
+    cmds.file.side_effect = read
+    cmds.delete.side_effect = delete
+    result = _call(cmds, mel, **request)
+
+    assert result["success"] is True, result
+    assert result["context"]["warnings"] == []
+    assert ("hips_rotateX" in cmds.nodes) is (animation is not False)
+    assert {"existing_curve", "skin", "smile", "|Golem"}.issubset(cmds.nodes)
+    if not listed_take and animation is False:
+        cmds.delete.assert_called_once_with(["hips_rotateX"])
+    else:
+        cmds.delete.assert_not_called()
+    assert mel.settings == before
 
 
 @pytest.mark.parametrize("take", ["", "No Animation", "Walk"])
@@ -836,6 +882,7 @@ def test_geometry_keeps_explicit_options_and_restores_the_empty_take(tmp_path, t
     assert result["success"] is True, result
     assert during["take"] == ("Walk" if take else "")
     assert during[ANIMATION] is bool(take)
+    assert during[DEFORMATION]
     assert during["FBXImportGenerateLog"] is True
     assert mel.settings == before
 
@@ -929,21 +976,22 @@ def test_no_missing_animation_warning_for_static_or_unrequested_animation(tmp_pa
     assert mel.settings["take"] == ""
 
 
-def test_one_rejected_setting_does_not_prevent_restoring_the_others(tmp_path, caplog):
+@pytest.mark.parametrize("setting", ["FBXImportSkins", DEFORMATION])
+def test_one_rejected_setting_does_not_prevent_restoring_the_others(tmp_path, caplog, setting):
     mel = FakeMel()
     before = dict(mel.settings)
     real = mel.eval
 
     def ignores(command):
-        if command != "FBXImportSkins -v false":
+        if command != setting + " -v false":
             return real(command)
 
     mel.eval = ignores
     result = _call(FakeCmds(adds=["|Golem"]), mel, **_standard_request(_model(tmp_path), "fbx"))
 
     assert result["success"] is True, result
-    assert "Could not restore FBXImportSkins" in caplog.text
-    assert mel.settings == dict(before, FBXImportSkins=True)
+    assert "Could not restore " + setting in caplog.text
+    assert mel.settings == {**before, setting: True}
 
 
 @pytest.mark.parametrize("fails", [False, True])

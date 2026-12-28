@@ -624,14 +624,24 @@ def _import_asset(  # noqa: PLR0913
             import_kwargs["mergeNamespacesOnClash"] = bool(merge_namespaces)
 
         settings = contextlib.nullcontext()
+        existing_curves = None
         if fmt == "fbx":
             import maya.mel as mel
 
             settings = fbx_import_settings(mel, animation is not False)
+            if animation is False:
+                existing_curves = set(cmds.ls(type="animCurve", uuid=True) or [])
         time_before = _scene_time_settings(cmds)
         try:
             with settings:
                 cmds.file(normalized, **import_kwargs)
+                if existing_curves is not None:
+                    # Maya can still import motion when the FBX lists no takes.
+                    # Compare UUIDs so even a renamed pre-existing curve is safe.
+                    added = set(cmds.ls(type="animCurve", uuid=True) or []) - existing_curves
+                    curves = cmds.ls(list(added), long=True, type="animCurve") if added else []
+                    if curves:
+                        cmds.delete(curves)
         except Exception as exc:  # noqa: BLE001
             _restore_scene_time_settings(cmds, time_before)
             return skill_error(
