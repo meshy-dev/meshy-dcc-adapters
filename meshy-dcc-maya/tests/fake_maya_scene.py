@@ -9,7 +9,8 @@ names, asking for the active composition of a scene without one is an error,
 clips and tracks refuse a name a node cannot have, and a name in use gets a
 number or has the one it ends in counted up. The FBX
 plug-in starts without a take, and the setting takes no name that the last
-file does not have.
+file does not have. It brings in motion against its settings when the file
+lists no takes, and no skin while the switch above that setting is off.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from meshy_dcc_core.fbx_takes import FbxParseError, FbxTake, list_takes
 
 ANIMATION = 'FBXProperty "Import|IncludeGrp|Animation"'
+DEFORMATION = 'FBXProperty "Import|IncludeGrp|Animation|Deformation"'
 AUTO_UNITS = 'FBXProperty "Import|AdvOptGrp|UnitsGrp|DynamicScaleConversion"'
 UNIT = 'FBXProperty "Import|AdvOptGrp|UnitsGrp|UnitsSelector"'
 
@@ -88,6 +90,7 @@ class FakeMel:
         self.settings: Dict[str, Any] = {
             "FBXImportMode": "exmerge",
             ANIMATION: False,
+            DEFORMATION: False,
             "FBXImportSkins": False,
             "FBXImportShapes": False,
             "FBXImportConvertDeformingNullsToJoint": False,
@@ -104,6 +107,10 @@ class FakeMel:
         }
         #: The takes of the file that was read last, the only ones one can choose by name.
         self.takes: List[str] = []
+        #: Whether another name is refused without an error.
+        self.ignores_unknown_take = False
+        #: How "no animation" reads once it is chosen by its index.
+        self.no_take = ""
         #: The command that raises.
         self.fail = ""
 
@@ -113,11 +120,13 @@ class FakeMel:
             if take.group(1) is None:
                 return self.settings["take"]
             if take.group(1) not in ["No Animation", *self.takes]:
+                if self.ignores_unknown_take:
+                    return None
                 raise RuntimeError("bad value")
             self.settings["take"] = take.group(1)
             return None
         if command.startswith("FBXImportSetTake -takeIndex "):
-            self.settings["take"] = {-1: "", 0: "No Animation"}[int(command.split()[-1])]
+            self.settings["take"] = {-1: "", 0: self.no_take}[int(command.split()[-1])]
             return None
         name, flag, value = re.fullmatch(r"(.*) (-q|-v)(?: (\S+))?", command).groups()
         if name not in self.settings:
@@ -131,12 +140,13 @@ class FakeMel:
         return None
 
 
-def open_maya(uuids: Callable[[], List[str]]) -> Any:
-    """``maya.api.OpenMaya`` with what it takes to list the UUIDs of all nodes."""
+def open_maya(uuids: Callable[[bool], List[str]]) -> Any:
+    """``maya.api.OpenMaya`` with what it takes to list the UUIDs of all nodes, or of the curves alone."""
 
     class Iterator:
-        def __init__(self) -> None:
-            self._left = uuids()
+        def __init__(self, kind: str = "") -> None:
+            assert kind in ("", "animCurve")
+            self._left = uuids(bool(kind))
 
         def isDone(self) -> bool:
             return not self._left
@@ -148,6 +158,7 @@ def open_maya(uuids: Callable[[], List[str]]) -> Any:
             self._left.pop(0)
 
     return SimpleNamespace(
+        MFn=SimpleNamespace(kAnimCurve="animCurve"),
         MItDependencyNodes=Iterator,
         MFnDependencyNode=lambda node: SimpleNamespace(uuid=lambda: SimpleNamespace(asString=lambda: node)),
     )
@@ -173,9 +184,10 @@ class FakeScene:
         #: How many names each ``ls`` got.
         self.asked: List[int] = []
         self.read: List[Tuple[str, Dict[str, Any]]] = []
-        #: Takes without a single curve, and whether the importer ignores "no animation".
+        #: Takes without a single curve.
         self.empty_takes: set = set()
-        self.keeps_placeholder = False
+        #: Whether files list their takes. The importer ignores "no animation" for one that does not.
+        self.lists_takes = False
         #: What an ASCII file holds, which only the importer can read.
         self.ascii_takes: List[FbxTake] = []
         self._ids = itertools.count(1)
@@ -410,15 +422,15 @@ class FakeScene:
         prefix = namespace + ":" if namespace else ""
         made: Dict[str, str] = {}
         for name, kind in RIG:
-            if kind == "skinCluster" and not settings["FBXImportSkins"]:
+            # The switch above skins and blend shapes counts for more than their own.
+            if kind == "skinCluster" and not (settings[DEFORMATION] and settings["FBXImportSkins"]):
                 continue
             parent, _, short = name.rpartition("|")
             made[name] = self._add(prefix + short, kind, made.get(parent), size=size)
         self.time["time"] = "ntsc"
         self.playback["maxTime"] = 48.0
-        take = takes[-1] if takes and settings[ANIMATION] and not settings["take"] else None
-        if takes and settings["take"] and self.keeps_placeholder:
-            take = takes[-1]
+        wanted = settings[ANIMATION] and not settings["take"]
+        take = takes[-1] if takes and (wanted or not self.lists_takes) else None
         for target, attribute, kind in CURVES if take and take.name not in self.empty_takes else ():
             curve = self._add(
                 prefix + target.rpartition("|")[2].rpartition(":")[2] + "_" + attribute, kind, take=take.name

@@ -55,6 +55,7 @@ from meshy_dcc_maya._fbx_rig import (
     delete_animation,
     fbx_import_settings,
     file_takes,
+    has_animation_keys,
     import_rig,
     without_animation_names,
 )
@@ -1218,9 +1219,8 @@ def _check_animations(
     fields, warnings = check_imported_animations(imported, hints)
     if hints.get("animation") is True and "expected_animation_count" not in fields:
         # The caller expects animation without saying which.
-        expected = max(in_file, 1)
-        if len(imported) < expected:
-            warnings.append(_missing_animations(len(imported), expected))
+        if len(imported) < in_file:
+            warnings.append(_missing_animations(len(imported), in_file))
     return fields, warnings
 
 
@@ -1293,7 +1293,7 @@ def _import_descriptor(  # noqa: PLR0913
             folder.append(_texture_dir(cmds, desc.asset_id))
         return folder[0]
 
-    def keep_textures(cmds: Any, new_long: List[str]) -> List[ImportWarning]:
+    def check_import(cmds: Any, new_long: List[str]) -> List[ImportWarning]:
         # The nodes are in the scene by now, so an error here is a warning, not a failed import.
         try:
             warnings = _keep_file_textures(cmds, new_long, target_dir)
@@ -1315,6 +1315,23 @@ def _import_descriptor(  # noqa: PLR0913
                         code=ImportWarningCode.MATERIAL_FALLBACK,
                         message="The textures in descriptor.extra.textures could not be applied",
                         detail="{}: {}".format(type(exc).__name__, exc),
+                    )
+                )
+        if fmt == "fbx" and animation is True:
+            try:
+                curves = cmds.ls(new_long, type="animCurve")
+            except RuntimeError:
+                warnings.append(
+                    ImportWarning(
+                        code=ImportWarningCode.UNKNOWN, message="Maya could not check the imported animation."
+                    )
+                )
+                return warnings
+            if not curves and has_animation_keys(_normalize_path(variant.local_path)):
+                warnings.append(
+                    ImportWarning(
+                        code=ImportWarningCode.ANIMATION_STRIPPED,
+                        message="The FBX file contains animation keys, but Maya imported no animation curves.",
                     )
                 )
         return warnings
@@ -1361,7 +1378,7 @@ def _import_descriptor(  # noqa: PLR0913
         {"id": desc.asset_id, "name": desc.asset_id, "path": variant.local_path, "format": fmt},
         material_mode=_MATERIAL_MODES[mode],
         target_collection=target_collection,
-        after_import=keep_textures,
+        after_import=check_import,
         animation=animation,
         skeletal=skeletal,
         animation_names=names or (),

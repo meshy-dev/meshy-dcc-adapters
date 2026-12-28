@@ -126,10 +126,11 @@ _LOAD_COUNTER = [0]
 def maya_modules(mock_cmds: Any, mock_mel: Any) -> Dict[str, Any]:
     """The ``maya`` modules. OpenMaya has the nodes of *mock_cmds*, unless a test installed its own."""
 
-    def uuids() -> List[str]:
+    def uuids(curves: bool) -> List[str]:
         if isinstance(mock_cmds, FakeScene):
-            return list(mock_cmds.nodes)
-        names = list(mock_cmds.ls(long=True) or [])
+            nodes = mock_cmds.nodes.items()
+            return [uid for uid, node in nodes if not curves or node["type"].startswith("animCurve")]
+        names = list((mock_cmds.ls(long=True, type="animCurve") if curves else mock_cmds.ls(long=True)) or [])
         return list(mock_cmds.ls(names, uuid=True) or []) if names else []
 
     api = open_maya(uuids)

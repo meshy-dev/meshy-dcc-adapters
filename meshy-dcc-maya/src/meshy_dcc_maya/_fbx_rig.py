@@ -61,10 +61,16 @@ def fbx_import_settings(
     mel: Any, animation: bool, *, take_index: Optional[int] = None, generate_log: bool = False
 ) -> Iterator[None]:
     """Import with known FBX settings, and give the user's own back afterwards."""
+    if take_index is None:
+        take_index = _LAST_TAKE if animation else _NO_TAKE
+    take_index = int(take_index)
     # Maya has just one FBXPushSettings slot. Another tool may already own it.
     options = {
         "FBXImportMode": "add",
-        'FBXProperty "Import|IncludeGrp|Animation"': True,
+        # Index zero alone can still leave animation enabled.
+        'FBXProperty "Import|IncludeGrp|Animation"': take_index != _NO_TAKE,
+        # The parent switch overrides both Skins and Shapes, even when they are on.
+        'FBXProperty "Import|IncludeGrp|Animation|Deformation"': True,
         "FBXImportSkins": True,
         "FBXImportShapes": True,
         # Maya's defaults for the bones and normals of a file.
@@ -86,9 +92,7 @@ def fbx_import_settings(
     try:
         for name, value in options.items():
             _set_option(mel, name, value)
-        if take_index is None:
-            take_index = _LAST_TAKE if animation else _NO_TAKE
-        _set_take(mel, int(take_index))
+        _set_take(mel, take_index)
         yield
     finally:
         # A rejected setting must not prevent restoring the others or hide an import error.
@@ -117,25 +121,49 @@ def _set_option(mel: Any, name: str, value: Any) -> None:
 
 def _restore_take(mel: Any, take: str) -> None:
     """Maya starts with an empty take, which the property cannot accept directly."""
-    if mel.eval(_TAKE + " -q") == take:
-        return
-    try:
-        if take:
+    if take:
+        if mel.eval(_TAKE + " -q") == take:
+            return
+        try:
             mel.eval("{} -v {}".format(_TAKE, json.dumps(take, ensure_ascii=False)))
-    except RuntimeError:
-        # Maya only accepts names from the file it read last.
-        # Better the last take than "No Animation" for the user's next import.
-        take = ""
+            if mel.eval(_TAKE + " -q") == take:
+                return
+        except RuntimeError:
+            # Some versions reject a name from another file, others silently ignore it.
+            pass
+        if take == "No Animation":
+            logger.warning("Could not restore the No Animation setting")
+            return
         logger.warning("The take in the FBX import settings is of another file, so the last one is chosen")
-    if not take:
-        # The property cannot be set to nothing. This does it.
-        _set_take(mel, _LAST_TAKE)
-    if mel.eval(_TAKE + " -q") != take:
+    # Both index 0 and -1 can read as empty. Explicitly select the last take.
+    _set_take(mel, _LAST_TAKE)
+    if mel.eval(_TAKE + " -q") != "":
         logger.warning("Could not restore the take that the FBX import settings had")
 
 
 def _set_take(mel: Any, index: int) -> None:
     mel.eval("FBXImportSetTake -takeIndex {}".format(index))
+
+
+# A nonempty array of key times in binary or ASCII FBX. A take alone can be
+# a placeholder on a static rig. Only check the file if Maya returned no curves.
+_KEY_TIMES = re.compile(rb"\x07KeyTimel(?!\x00{4}).{4}|KeyTime:\s{0,32}\*[1-9]", re.DOTALL)
+
+
+def has_animation_keys(path: str) -> bool:
+    """Look for keys without loading a second copy of the model into Maya."""
+    try:
+        with open(path, "rb") as source:
+            tail = b""
+            for block in iter(lambda: source.read(1024 * 1024), b""):
+                data = tail + block
+                if _KEY_TIMES.search(data):
+                    return True
+                # Keep enough of a split array header for the next block.
+                tail = data[-64:]
+    except OSError:
+        logger.warning("Could not check the FBX file for animation keys")
+    return False
 
 
 class SceneSnapshot:
@@ -190,13 +218,16 @@ def delete_nodes(cmds: Any, uuids: Sequence[str]) -> None:
 
 
 def delete_animation(cmds: Any, uuids: Sequence[str]) -> None:
-    """Delete the curves among the nodes *uuids*: a rig's FBX has a placeholder take."""
-    delete_nodes(cmds, _curves(cmds, uuids))
+    """Delete the curves among the nodes *uuids*.
+
+    Maya can import motion whatever its settings are when the FBX lists no takes.
+    """
+    delete_nodes(cmds, _curves(uuids))
 
 
-def _curves(cmds: Any, uuids: Sequence[str]) -> List[str]:
-    curves = set(cmds.ls(type="animCurve", long=True) or [])
-    return [value for value in uuids if curves.intersection(cmds.ls(value, long=True) or [])]
+def _curves(uuids: Sequence[str]) -> List[str]:
+    curves = set(all_node_uuids(curves=True))
+    return [value for value in uuids if value in curves]
 
 
 def _long_name(cmds: Any, node: str) -> str:
@@ -232,14 +263,15 @@ def import_rig(  # noqa: PLR0913
 
     Several *takes* become clips. Otherwise the importer brings in the last one.
 
+    Call it within :func:`fbx_import_settings`.
     ``read_file(path, namespace=...)`` runs Maya's importer. *name* is a valid
     node name, which the Maya nodes made for this import get. On an error,
     here or later, the caller removes what is in the scene with *snapshot*.
     """
     several = animation and len(takes) > 1
-    if several:
-        _set_take(mel, _NO_TAKE)
-    space, nodes = _read_apart(cmds, read_file, path)
+    # The skeleton comes without animation first, and the takes go onto it afterwards.
+    with fbx_import_settings(mel, False) if several else contextlib.nullcontext():
+        space, nodes = _read_apart(cmds, read_file, path)
     if several or not animation:
         delete_animation(cmds, nodes)
         nodes = [value for value in nodes if cmds.ls(value)]
@@ -250,11 +282,10 @@ def import_rig(  # noqa: PLR0913
     if not animation:
         return RigImport([], renamed)
     if not several:
-        if not _curves(cmds, nodes):
+        if not _curves(nodes):
             return RigImport([], renamed)
         return RigImport([takes[0].name] if takes else None, renamed)
 
-    _set_take(mel, _LAST_TAKE)
     sources = []
     folder = tempfile.mkdtemp(prefix="meshy_dcc_takes_")
     try:
@@ -319,7 +350,7 @@ def _move_curves(
 ) -> List[str]:
     """Import the one take in *copy* and put its curves on *rig*; return the nodes they drive."""
     space, nodes = _read_apart(cmds, read_file, copy)
-    curves = _curves(cmds, nodes)
+    curves = _curves(nodes)
     driven: List[str] = []
     for curve in cmds.ls(curves, long=True) if curves else []:
         output = curve + ".output"

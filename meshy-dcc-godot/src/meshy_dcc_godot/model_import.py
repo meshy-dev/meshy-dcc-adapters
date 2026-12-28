@@ -411,8 +411,9 @@ def _check_animations(
     keep Godot's name and still count: they did come from the file.
     """
     requested = extra.get("animation_names")
-    requested = requested if isinstance(requested, list) else []
-    requested = [name for name in requested if isinstance(name, str)]
+    if not isinstance(requested, list) or not all(isinstance(name, str) for name in requested):
+        # Anything but a list of names counts as not given.
+        requested, extra = [], {**extra, "animation_names": None}
     # RESET is a pose Godot can add itself.
     names = [name for name in names if name != "RESET" or name in requested]
     lost = [name for name in requested if name not in names]

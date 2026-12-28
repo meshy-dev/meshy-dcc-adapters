@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 from conftest import load_and_call_with_mel
-from fake_maya_scene import AUTO_UNITS, UNIT, FakeScene, write_fbx
+from fake_maya_scene import ANIMATION, AUTO_UNITS, DEFORMATION, UNIT, FakeScene, write_fbx
 from meshy_dcc_core import asset_import
 from meshy_dcc_core.fbx_takes import FbxTake
 
@@ -226,6 +226,37 @@ def test_a_single_take_without_curves_is_not_a_plain_success(scene, tmp_path, ex
     assert "missing_animations" in _codes(result)
 
 
+@pytest.mark.parametrize("keys", [b"\x07KeyTimel\x02\x00\x00\x00", b"KeyTime: *2 { a: 0,100 }"])
+@pytest.mark.parametrize("names", [None, ["Walking"]])
+def test_keys_that_give_no_curves_are_reported(scene, tmp_path, monkeypatch, keys, names):
+    monkeypatch.setenv("MODEL_DIR", str(tmp_path))
+    (tmp_path / "animated.fbx").write_bytes(keys)
+    # Someone else's curve is no sign of animation from the file.
+    scene._add("existing_curve", "animCurveTL")
+    extra = {"animation": True, "animation_names": names} if names else {"animation": True}
+
+    result = load_and_call_with_mel(
+        SCRIPT,
+        scene,
+        scene.mel,
+        "main",
+        descriptor={"asset_id": "Hero", "variants": [{"local_path": "$MODEL_DIR/animated.fbx", "format": "fbx"}]},
+        extra=extra,
+    )
+
+    assert result["success"] is True, result
+    assert "animation_stripped" in _codes(result)
+    # Without a list from the caller or the file there is nothing to count.
+    assert ("missing_animations" in _codes(result)) is bool(names)
+
+
+def test_a_file_without_takes_or_keys_has_no_animation_to_miss(scene, tmp_path):
+    result = _import(scene, tmp_path, takes=[], extra={"animation": True})
+
+    assert result["success"] is True, result
+    assert not {"animation_stripped", "missing_animations"}.intersection(_codes(result))
+
+
 def test_a_rig_keeps_its_animation_when_the_caller_does_not_mention_any(scene, tmp_path):
     result = _import(scene, tmp_path, takes=TAKES[:1], extra={"skeletal": True})
 
@@ -258,9 +289,9 @@ def test_a_file_only_maya_can_read_is_checked_by_number(scene, tmp_path, names):
 
 
 @pytest.mark.parametrize("skeletal", [True, None])
-@pytest.mark.parametrize("keeps_placeholder", [False, True])
-def test_a_rig_without_animation_has_no_curves(scene, tmp_path, skeletal, keeps_placeholder):
-    scene.keeps_placeholder = keeps_placeholder
+@pytest.mark.parametrize("lists_takes", [True, False])
+def test_a_rig_without_animation_has_no_curves(scene, tmp_path, skeletal, lists_takes):
+    scene.lists_takes = lists_takes
     extra = {"animation": False}
     if skeletal:
         extra.update(skeletal=True, animation_names=[])
@@ -446,6 +477,45 @@ def test_what_the_user_leaves_out_of_other_files_still_comes_in(scene, tmp_path,
         assert not during["FBXImportUnlockNormals"] and not during["FBXImportHardEdges"]
 
 
+@pytest.mark.parametrize("switch", [DEFORMATION, "FBXImportSkins"])
+@pytest.mark.parametrize("count", [8, 1, 0])
+@pytest.mark.parametrize("lists_takes", [True, False])
+def test_a_rig_keeps_its_skin_when_the_user_turned_deformation_off(scene, tmp_path, switch, count, lists_takes):
+    scene.lists_takes = lists_takes
+    scene.mel.settings.update({DEFORMATION: True, "FBXImportSkins": True, "FBXImportShapes": True})
+    scene.mel.settings[switch] = False
+    before = dict(scene.mel.settings)
+    takes = [("Move {}".format(index), 1.0 + index) for index in range(count)]
+
+    result = _import(scene, tmp_path, takes=takes)
+
+    assert result["success"] is True, result
+    assert len(_types(scene, "skinCluster")) == 1
+    assert result["context"]["extra"]["imported_animations"] == [name for name, _ in takes]
+    assert len(_types(scene, "animCurve")) == 2 * count
+    # The skeleton of a file with several takes is read without animation.
+    assert [bool(during[ANIMATION]) for _, during in scene.read] == {8: [False] + [True] * 8, 1: [True], 0: [False]}[
+        count
+    ]
+    assert all(during[DEFORMATION] for _, during in scene.read)
+    assert scene.mel.settings == before
+
+
+@pytest.mark.parametrize("takes", [TAKES, []], ids=["several", "rig"])
+def test_only_the_curves_of_the_file_go(scene, tmp_path, takes):
+    """The user's curve has the name of an imported one, so names do not tell them apart."""
+    scene.nodes[scene._add("hips", "joint")]["mine"] = True
+    mine = scene._add("hips_translateY", "animCurveTL", take="mine")
+    scene._wire(mine, scene._uid("|hips"), "translateY")
+
+    result = _import(scene, tmp_path, takes=takes)
+
+    assert result["success"] is True, result
+    assert mine in _types(scene, "animCurve")
+    assert scene.animated() == {"|hips.translateY": "mine"}
+    assert len(_types(scene, "animCurve")) == 1 + 2 * len(takes)
+
+
 @pytest.mark.parametrize("extra", [None, {}], ids=["rig", "no hints"])
 @pytest.mark.parametrize("scene_unit", ["cm", "m"])
 def test_a_unit_chosen_for_another_file_does_not_change_the_size(scene, tmp_path, scene_unit, extra):
@@ -472,19 +542,29 @@ def test_a_take_chosen_by_name_never_becomes_no_animation(scene, tmp_path, caplo
     assert "Walking" not in caplog.text
 
 
-def test_a_take_that_does_not_come_back_is_logged(scene, tmp_path, caplog):
-    scene.mel.settings["take"] = "Walking"
-    real = scene.mel.eval
+@pytest.mark.parametrize("ignored", [True, False], ids=["ignored", "refused"])
+@pytest.mark.parametrize("no_take", ["", "No Animation"])
+@pytest.mark.parametrize(
+    "takes, extra, fails",
+    [(TAKES, None, 0), (TAKES, None, 1), (TAKES, None, 3), ([], None, 0), ([], None, 1), ([], {"animation": False}, 0)],
+    ids=["several", "several, skeleton fails", "several, take fails", "rig", "rig fails", "static"],
+)
+def test_a_take_of_another_file_gives_way_to_the_last_one(
+    scene, tmp_path, caplog, takes, extra, fails, no_take, ignored
+):
+    """However Maya refuses the name, the user's next import must have animation."""
+    scene.mel.settings["take"] = "Dance"
+    scene.mel.ignores_unknown_take = ignored
+    scene.mel.no_take = no_take
+    if fails:
+        scene.fail = {"after file": fails}
 
-    def ignores(command: str) -> Optional[str]:
-        return None if "-v" in command and "|Take" in command else real(command)
+    result = _import(scene, tmp_path, takes=takes, extra=extra)
 
-    scene.mel.eval = ignores
-
-    _import(scene, tmp_path)
-
-    assert "Could not restore the take" in caplog.text
-    assert "Walking" not in caplog.text
+    assert result["success"] is not bool(fails)
+    assert scene.mel.settings["take"] == ""
+    assert "of another file" in caplog.text
+    assert "Dance" not in caplog.text
 
 
 def test_nodes_are_listed_without_asking_for_each(scene, tmp_path):

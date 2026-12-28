@@ -14,17 +14,17 @@ def node_uuid(cmds, node):
     return values[0]
 
 
-def all_node_uuids():
+def all_node_uuids(curves=False):
     # type: (...) -> list
-    """Return the UUIDs of all nodes, in Maya's order.
+    """Return the UUIDs of all nodes, or of the animation curves, in Maya's order.
 
     ``ls(uuid=True)`` without objects returns names, and looking all of those up
     takes seconds in a large scene.
     """
-    import maya.api.OpenMaya as om  # noqa: PLC0415
+    from maya.api import OpenMaya as om  # noqa: PLC0415
 
     values = []
-    nodes = om.MItDependencyNodes()
+    nodes = om.MItDependencyNodes(om.MFn.kAnimCurve) if curves else om.MItDependencyNodes()
     while not nodes.isDone():
         values.append(om.MFnDependencyNode(nodes.thisNode()).uuid().asString())
         nodes.next()
