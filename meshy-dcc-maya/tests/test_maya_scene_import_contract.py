@@ -6,7 +6,7 @@ from __future__ import annotations
 # Import built-in modules
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 from unittest.mock import MagicMock
 
 # Import third-party modules
@@ -679,22 +679,30 @@ def test_server_start_declares_scene_import_right_away(monkeypatch):
     assert extras["capabilities"]["scene_import"]["tool"] == "maya_import_to_scene__import_to_scene"
 
 
-FACTORY = {"mode": "merge", "take": "No Animation", "frame_rate": True, "fill": True}
+ANIMATION = 'FBXProperty "Import|IncludeGrp|Animation"'
+FACTORY = {
+    "FBXImportMode": "merge",
+    "FBXImportSkins": True,
+    "FBXImportSetMayaFrameRate": True,
+    "FBXImportFillTimeline": True,
+    "FBXImportGenerateLog": False,
+    "FBXImportMergeAnimationLayers": True,
+    ANIMATION: True,
+    "take": "No Animation",
+}
 
 
 class FakeMel:
-    """The FBX plug-in's MEL commands, with a user's own settings in place."""
+    """Maya's FBX settings have one backup slot, which another tool may already own."""
 
     def __init__(self) -> None:
-        self.settings: Dict[str, Any] = {"mode": "exmerge", "take": "No Animation", "frame_rate": True, "fill": True}
-        self.stack: List[Dict[str, Any]] = []
-        #: The takes of the file that was read last, the only ones one can choose by name.
+        self.settings = dict(FACTORY, FBXImportMode="exmerge", FBXImportSkins=False, FBXImportGenerateLog=True)
+        self.settings[ANIMATION] = False
+        self.saved = None
         self.takes: List[str] = []
-        #: The command that raises.
         self.fail = ""
 
-    def eval(self, command: str) -> Optional[str]:
-        name, *arguments = command.split()
+    def eval(self, command: str) -> Any:
         take = re.fullmatch(r'FBXProperty "Import\|IncludeGrp\|Animation\|ExtraGrp\|Take" (?:-q|-v "(.*)")', command)
         if take:
             if take.group(1) is None:
@@ -703,27 +711,23 @@ class FakeMel:
                 raise RuntimeError("bad value")
             self.settings["take"] = take.group(1)
             return None
+        if command.endswith(" -q"):
+            return self.settings[command[:-3]]
+        name, _, value = command.partition(" -v ")
         if name == self.fail:
             raise RuntimeError("Maya said no")
-        value = arguments[-1] if arguments else None
         if name == "FBXPushSettings":
-            self.stack.append(dict(self.settings))
+            self.saved = dict(self.settings)
         elif name == "FBXPopSettings":
-            now, self.settings = self.settings, self.stack.pop()
+            now, self.settings = self.settings, self.saved
             self.settings["take"] = self.settings["take"] or now["take"]
         elif name == "FBXResetImport":
             self.settings = dict(FACTORY)
-        elif name == "FBXImportMode":
-            self.settings["mode"] = value
-        elif name == "FBXImportSetTake":
-            self.settings["take"] = {-1: "", 0: "No Animation", 1: "Walk"}[int(value)]
-        elif name == "FBXImportSetMayaFrameRate":
-            self.settings["frame_rate"] = value == "true"
-        elif name == "FBXImportFillTimeline":
-            self.settings["fill"] = value == "true"
-        elif name == "FBXImportGenerateLog":
-            self.settings["log"] = value == "true"
-        elif name != "FBXImportMergeAnimationLayers":
+        elif name.startswith("FBXImportSetTake -takeIndex "):
+            self.settings["take"] = {-1: "", 0: "No Animation", 1: "Walk"}[int(command.split()[-1])]
+        elif name in self.settings:
+            self.settings[name] = {"true": True, "false": False}.get(value, value)
+        else:
             raise RuntimeError("Cannot find procedure " + name)
         return None
 
@@ -738,7 +742,7 @@ def test_a_single_take_keeps_its_curves(tmp_path, shape):
 
     def read(*args, **kwargs):
         cmds._file(*args, **kwargs)
-        if mel.settings["take"] != "No Animation":
+        if mel.settings[ANIMATION] and mel.settings["FBXImportSkins"] and mel.settings["take"] != "No Animation":
             cmds.nodes.append("hips_rotateX")
             cmds.types["hips_rotateX"] = "animCurve"
 
@@ -754,13 +758,17 @@ def test_a_single_take_keeps_its_curves(tmp_path, shape):
     assert result["success"] is True, result
     assert "hips_rotateX" in cmds.nodes
     assert mel.settings == before
-    assert not mel.stack
+    assert mel.saved is None
 
 
 @pytest.mark.parametrize("take", ["", "No Animation", "Walk"])
-@pytest.mark.parametrize("fails", ["", "file", "FBXImportMode"])
+@pytest.mark.parametrize("fails", ["", "file", "FBXImportFillTimeline"])
 def test_the_users_settings_are_back_after_every_import(tmp_path, take, fails):
     mel = FakeMel()
+    mel.takes = ["Walk"]
+    other = dict(mel.settings)
+    mel.eval("FBXPushSettings")
+    mel.settings["FBXImportMode"] = "merge"
     mel.settings["take"] = take
     before = dict(mel.settings)
     cmds = FakeCmds(adds=["|Golem"])
@@ -773,7 +781,8 @@ def test_the_users_settings_are_back_after_every_import(tmp_path, take, fails):
 
     assert result["success"] is not bool(fails)
     assert mel.settings == before
-    assert not mel.stack
+    mel.eval("FBXPopSettings")
+    assert mel.settings == other
 
 
 @pytest.mark.parametrize("take", [0, 1])
@@ -795,7 +804,7 @@ def test_geometry_keeps_explicit_options_and_restores_the_empty_take(tmp_path, t
 
     assert result["success"] is True, result
     assert during["take"] == ("Walk" if take else "No Animation")
-    assert during["log"] is True
+    assert during["FBXImportGenerateLog"] is True
     assert mel.settings == before
 
 
@@ -808,7 +817,6 @@ def test_a_take_that_does_not_come_back_is_logged(tmp_path, caplog):
         return None if "-v" in command and "|Take" in command else real(command)
 
     mel.eval = ignores
-    mel.fail = "FBXPopSettings"
     _call(FakeCmds(adds=["|Golem"]), mel, **_standard_request(_model(tmp_path), "fbx"))
 
     assert "Could not restore the take" in caplog.text
@@ -846,3 +854,20 @@ def test_no_missing_animation_warning_for_static_or_unrequested_animation(tmp_pa
     assert result["success"] is True, result
     assert result["context"]["warnings"] == []
     assert mel.settings["take"] == ""
+
+
+def test_one_rejected_setting_does_not_prevent_restoring_the_others(tmp_path, caplog):
+    mel = FakeMel()
+    before = dict(mel.settings)
+    real = mel.eval
+
+    def ignores(command):
+        if command != "FBXImportSkins -v false":
+            return real(command)
+
+    mel.eval = ignores
+    result = _call(FakeCmds(adds=["|Golem"]), mel, **_standard_request(_model(tmp_path), "fbx"))
+
+    assert result["success"] is True, result
+    assert "Could not restore FBXImportSkins" in caplog.text
+    assert mel.settings == dict(before, FBXImportSkins=True)

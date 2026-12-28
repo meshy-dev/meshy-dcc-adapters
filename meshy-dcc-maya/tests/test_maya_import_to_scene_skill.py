@@ -57,7 +57,7 @@ def test_import_to_scene_fbx_loads_plugin(tmp_path):
 
     assert result["success"] is True, result
     cmds.loadPlugin.assert_called_with("fbxmaya")
-    mel.eval.assert_any_call("FBXResetImport")
+    mel.eval.assert_any_call("FBXImportSetTake -takeIndex -1")
 
 
 def test_import_to_scene_obj_loads_plugin(tmp_path):

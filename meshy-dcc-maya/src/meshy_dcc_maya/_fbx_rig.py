@@ -22,36 +22,48 @@ def fbx_import_settings(
     mel: Any, animation: bool, *, take_index: Optional[int] = None, generate_log: bool = False
 ) -> Iterator[None]:
     """Import with known FBX settings, and give the user's own back afterwards."""
+    # Maya has just one FBXPushSettings slot. Another tool may already own it.
+    options = {
+        "FBXImportMode": "add",
+        'FBXProperty "Import|IncludeGrp|Animation"': True,
+        "FBXImportSkins": True,
+        "FBXImportMergeAnimationLayers": True,
+        "FBXImportGenerateLog": generate_log,
+        "FBXImportSetMayaFrameRate": False,
+        "FBXImportFillTimeline": False,
+    }
+    saved = {name: mel.eval(name + " -q") for name in options}
     take = mel.eval(_TAKE + " -q")
-    mel.eval("FBXPushSettings")
     try:
-        mel.eval("FBXResetImport")
-        mel.eval("FBXImportMode -v add")
-        mel.eval("FBXImportMergeAnimationLayers -v true")
-        mel.eval("FBXImportGenerateLog -v {}".format("true" if generate_log else "false"))
-        # Keep the scene's own frame rate and playback range.
-        mel.eval("FBXImportSetMayaFrameRate -v false")
-        mel.eval("FBXImportFillTimeline -v false")
-        # Without a choice, a reset importer can leave the animation out.
+        for name, value in options.items():
+            _set_option(mel, name, value)
         if take_index is None:
             take_index = _LAST_TAKE if animation else _NO_TAKE
         _set_take(mel, int(take_index))
         yield
     finally:
-        try:
-            mel.eval("FBXPopSettings")
-        finally:
+        # A rejected setting must not prevent restoring the others or hide an import error.
+        for name, value in saved.items():
             try:
-                _restore_take(mel, take)
+                _set_option(mel, name, value)
+                if mel.eval(name + " -q") != value:
+                    logger.warning("Could not restore %s", name)
             except Exception as exc:
-                logger.warning("Could not restore the take in the FBX import settings: %s", type(exc).__name__)
+                logger.warning("Could not restore %s: %s", name, type(exc).__name__)
+        try:
+            _restore_take(mel, take)
+        except Exception as exc:
+            logger.warning("Could not restore the take in the FBX import settings: %s", type(exc).__name__)
+
+
+def _set_option(mel: Any, name: str, value: Any) -> None:
+    if name != "FBXImportMode":
+        value = "true" if value else "false"
+    mel.eval("{} -v {}".format(name, value))
 
 
 def _restore_take(mel: Any, take: str) -> None:
-    """``FBXPopSettings`` does not bring back an empty take, with which the plug-in starts.
-
-    "No Animation" would stay, and the user's next import would have none.
-    """
+    """Maya starts with an empty take, which the property cannot accept directly."""
     if mel.eval(_TAKE + " -q") == take:
         return
     if take:
