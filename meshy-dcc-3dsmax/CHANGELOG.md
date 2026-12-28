@@ -5,8 +5,8 @@
 - FBX models sent to 3ds Max stand upright instead of lying on their back, with or without a skeleton and with one or several animations. After each import the connector compares the new nodes with the file, and warns you when the model is not upright or it cannot tell.
 - FBX imports always bring skinning and morphs, even when another tool had switched them off in 3ds Max's FBX import settings.
 - Your FBX import settings, selection and time slider are the same after an import as before it, also when the import fails.
-- FBX models come in at their real size even when you switched the automatic unit conversion off in the FBX import settings. The connector warns you when another tool set a unit that does not match your scene.
-- Undo after sending a model goes back to your own last step. 3ds Max cannot undo a file import, and undoing used to take off only the placement and materials.
+- FBX models come in at their real size even when you switched the automatic unit conversion off in the FBX import settings, or another tool left a different unit there. The connector warns you when it cannot ensure the size.
+- Undo no longer takes an imported model apart. 3ds Max cannot undo a file import, and undoing used to take off only the placement and materials.
 - `descriptor.up_axis` and `descriptor.unit_hint` no longer affect FBX files, which store their own up axis and unit. An up axis of `y` used to leave them lying down.
 - Static models and rigs without animation no longer bring a warning about the frame rate.
 

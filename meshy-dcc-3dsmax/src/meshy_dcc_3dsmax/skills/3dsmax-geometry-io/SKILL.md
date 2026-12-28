@@ -61,8 +61,7 @@ the ones it needs, always with skinning and morphs on, and puts the user's
 values back afterwards, also when it fails.
 
 Leave `units` out unless the user asks for a unit: 3ds Max then converts to the
-scene's unit by itself. Naming one ends that for the user's own imports too,
-until 3ds Max is restarted, and the result carries a warning.
+scene's unit by itself. A unit named here counts for that import only.
 
 ## FBX import timeline
 

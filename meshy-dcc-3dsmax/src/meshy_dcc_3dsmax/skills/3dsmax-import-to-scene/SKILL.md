@@ -82,8 +82,9 @@ An FBX comes in at its real size: it stores its own unit, so
 `descriptor.unit_hint` is not used for it. A warning says so when the size is
 wrong or cannot be ensured; pass it on to the user.
 
-An import cannot be undone, by the user or with `undo_last`. Undoing goes back
-to what the user did before it; to remove the model, delete `imported_nodes`.
+An import cannot be undone, by the user or with `undo_last`: 3ds Max empties
+its undo history when it imports a file. To remove the model, delete
+`imported_nodes`.
 
 The scene does not depend on the imported file afterwards, so the caller may
 delete it: every texture a new bitmap reads, including what the FBX importer

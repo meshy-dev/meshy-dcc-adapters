@@ -40,7 +40,8 @@ from meshy_dcc_3dsmax.api import get_runtime
 
 _FORMAT_PRIORITY = ("fbx", "obj", "3ds")
 
-#: 3ds Max cannot undo a file import. Undoing only the steps after it would lay the model down again and strip it.
+#: 3ds Max cannot undo a file import and empties the undo history. Undoing only the steps after it would lay the
+#: model down again and strip it.
 RECORD_UNDO = False
 
 

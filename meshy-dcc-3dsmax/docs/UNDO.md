@@ -141,7 +141,7 @@ they are declared `batch_call`. They are not listed below because all four are
 | `3dsmax-scene__set_group_open` | yes | `single_call` | Re-run with the opposite value to restore the state without undo. |
 | `3dsmax-scene__attach_to_group` | yes | `per_node` | One entry per node in `applied`. |
 | `3dsmax-scene__detach_from_group` | yes | `per_node` | One entry per node in `applied`; `previous_group` names the group each node left. |
-| `3dsmax-import-to-scene__import_to_scene` | no | `none` | 3ds Max cannot undo a file import. The steps after it are left out of the undo record too, so undoing never takes apart an imported model. Delete the nodes in `imported_nodes` instead. |
+| `3dsmax-import-to-scene__import_to_scene` | no | `none` | 3ds Max cannot undo a file import, and importing empties the history. The steps after it are left out of the undo record too, so undoing never takes apart an imported model. Delete the nodes in `imported_nodes` instead. |
 | `3dsmax-display__set_layer_properties` | yes | `batch_call` | One host write per property with no undo hold; re-read the properties after each undo step. |
 | `3dsmax-mesh-ops__create_mesh` | yes | `batch_call` | Node creation, TriMesh assignment, and convertToPoly, with no undo hold. |
 | `3dsmax-mesh-ops__edit_vertices` | yes | `batch_call` | One write per vertex with no undo hold; grouping is not queryable. |

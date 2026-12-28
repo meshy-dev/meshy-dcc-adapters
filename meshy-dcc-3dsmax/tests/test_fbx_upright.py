@@ -4,9 +4,10 @@
 ``UpAxis`` Z turns a Y-up file upright unless the file holds several takes,
 and ``UpAxis`` Y brings a Y-up file in exactly as it is stored. The importer
 converts to the system unit by itself until ``ConvertUnit`` is written once;
-from then on it converts to that unit, and nothing it reports tells. With
-``ScaleConversion`` off it converts nothing. An import is never undoable, while
-a transform set inside an undo record is.
+from then on it converts to that unit, and nothing it reports tells. Loading a
+preset that switches ``Automatic`` on ends that. With ``ScaleConversion`` off it
+converts nothing. An import cannot be undone and empties the undo history, while
+a transform set inside an undo record can.
 """
 
 from __future__ import annotations
@@ -249,7 +250,11 @@ class _Max:
 
     def FBXImporterSetParam(self, name, value):  # noqa: N802 - pymxs naming.
         if name in self.fixed:
-            return
+            return "unsupplied"
+        if name == "LoadImportPresetFile":
+            assert '<DynamicScaleConversion UIH="0" UID="0" UIG="0" UIBG="0" lbENU="Automatic" dt="Bool" v="1" />' in Path(value).read_text()
+            self.automatic = True
+            return True
         self.params[name] = value
         if name == "ConvertUnit":
             self.automatic = False  # For the rest of the session, and ScaleConversion still reads True.
@@ -284,12 +289,13 @@ class _Max:
 
     def importFile(self, _path, *_args, **_kwargs):  # noqa: N802 - pymxs naming.
         self.during = dict(self.params)
-        self.sliderTime = 0.0
+        self.sliderTime, self.history = 0.0, []
         if not self.params["ScaleConversion"]:
             self.converted_to = None
         else:
-            if self.automatic and self.units.SystemScale == 1.0:
-                self.params["ConvertUnit"] = self.UNITS[self.units.SystemType]
+            if self.automatic:
+                scaled = self.units.SystemScale != 1.0
+                self.params["ConvertUnit"] = "custom unit" if scaled else self.UNITS[self.units.SystemType]
             self.converted_to = self.params["ConvertUnit"]
         if isinstance(self.outcome, Exception):
             raise self.outcome
@@ -660,8 +666,27 @@ def test_only_switching_the_conversion_off_does_not_end_the_automatic_unit(host,
     assert host.import_by_hand("meters") == "m"
 
 
-def test_a_unit_another_tool_left_behind_is_reported(host, load):
+def test_a_unit_another_tool_left_behind_is_not_used(host, load):
     host.FBXImporterSetParam("ConvertUnit", "cm")
+
+    result = load(STATIC)
+
+    assert (host.converted_to, _size_warnings(result)) == ("in", [])
+    assert host.import_by_hand("meters") == "m"
+
+
+def test_a_scene_in_a_unit_of_its_own_is_left_to_3ds_max(host, load):
+    host.FBXImporterSetParam("ConvertUnit", "cm")
+    host.units.SystemScale = 10.0
+
+    result = load(STATIC)
+
+    assert (host.converted_to, _size_warnings(result)) == ("custom unit", [])
+
+
+def test_a_unit_that_cannot_be_replaced_is_reported(host, load):
+    host.FBXImporterSetParam("ConvertUnit", "cm")
+    host.fixed = ("LoadImportPresetFile",)
 
     (message,) = _size_warnings(load(STATIC))
 
@@ -682,11 +707,24 @@ def test_a_size_that_cannot_be_ensured_is_reported(host, load, fault):
     assert "Check its size" in message
 
 
-def test_a_unit_named_by_the_caller_is_replaced_by_the_scenes_and_reported(host, tmp_path):
+@pytest.mark.parametrize("outcome", [True, False, RuntimeError("unreadable file")], ids=["ok", "refused", "raised"])
+def test_a_unit_named_by_the_caller_counts_for_that_import_only(host, tmp_path, outcome):
+    host.outcome = outcome
+
     result = _import_fbx(host, tmp_path, units="m")
 
+    assert result["success"] is (outcome is True)
     assert host.converted_to == "m"
-    assert host.import_by_hand("inches") == "in"
+    assert not any("unit" in w for w in result["data"]["warnings"])
+    host.outcome = True
+    assert [host.import_by_hand(unit) for unit in ("inches", "centimeters")] == ["in", "cm"]
+
+
+def test_a_unit_named_by_the_caller_that_stays_is_reported(host, tmp_path):
+    host.fixed = ("LoadImportPresetFile",)
+
+    result = _import_fbx(host, tmp_path, units="m")
+
     assert any("until 3ds Max is restarted" in w for w in result["data"]["warnings"])
 
 
@@ -717,16 +755,11 @@ def test_turning_the_model_adds_no_key(host, load):
 
 
 @pytest.mark.parametrize("shape", ["static", "several-takes"])
-def test_undo_leaves_the_model_standing_and_goes_back_to_the_users_last_step(host, load, shape):
+def test_undo_leaves_the_model_standing(host, load, shape):
     # The importer cannot be undone, so undoing only our steps would lay the model down again.
-    user_box = host.objects[0]
-    user_box.pos = "moved"
-    host.history = [(user_box, "pos", "at first")]
-
     load(*SHAPES[shape])
     host.undo()
 
-    assert user_box.pos == "at first"
     _assert_upright(host)
 
 
@@ -801,13 +834,12 @@ def _import_fbx(host, tmp_path, **options):
     action = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(action)
     host.models = STATIC
-    result = action.main(_write_fbx(tmp_path / "model.fbx", STATIC), mode="create", **options)
-    assert result["success"] is True, result
-    return result
+    return action.main(_write_fbx(tmp_path / "model.fbx", STATIC), mode="create", **options)
 
 
 def test_the_import_fbx_tool_brings_skinning_and_restores_the_settings(host, tmp_path):
-    _import_fbx(host, tmp_path, up_axis="Z")
+    result = _import_fbx(host, tmp_path, up_axis="Z")
 
+    assert result["success"] is True, result
     assert (host.during["Skin"], host.during["Shape"], host.during["UpAxis"]) == (True, True, "Z")
     assert host.params == host.USER
