@@ -549,9 +549,7 @@ def test_a_rename_unreal_turns_down_is_reported_by_count(downloads, renamed_firs
 
     assert result["success"] is True
     assert _codes(result) == ["unsupported_feature"]
-    assert _kept_names(result) == [
-        f"{kept} of 2 animations keep the names Unreal gave them, not the names in the file"
-    ]
+    assert _kept_names(result) == [f"{kept} of 2 animations keep the names Unreal gave them, not the names in the file"]
 
 
 def test_an_animation_named_like_the_mesh_keeps_unreals_name(downloads):
@@ -573,9 +571,7 @@ def test_an_animation_that_has_the_files_name_already_is_not_reported(downloads)
     editor = FakeEditor()
     model = _ascii_fbx(downloads / "rig.fbx")
 
-    result = scene_import.import_to_scene(
-        _request(model, animation=True, animation_names=["Stone_Golem_Anim"]), editor
-    )
+    result = scene_import.import_to_scene(_request(model, animation=True, animation_names=["Stone_Golem_Anim"]), editor)
 
     assert _codes(result) == []
 
