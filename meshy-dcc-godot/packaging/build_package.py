@@ -17,9 +17,12 @@ Usage::
     python packaging/build_package.py --core-wheel <meshy_dcc_core wheel> --output-dir dist
     python packaging/build_package.py --target windows-x86_64 \\
         --core-wheel <win_amd64 meshy_dcc_core wheel> --output-dir dist [--python-archive <tar.gz>]
+    python packaging/build_package.py --platform linux-x64 --python-home <Linux CPython> \\
+        --core-wheel <manylinux_2_28_x86_64 meshy_dcc_core wheel> --output-dir dist
 
-The Windows package is built on any machine: its CPython is the pinned
-python-build-standalone archive below, and the wheels are installed for Windows.
+The Windows and Linux packages are built on any machine: the wheels are installed
+for the target. The Windows CPython is the pinned python-build-standalone archive
+below; for Linux, pass an extracted ``x86_64-unknown-linux-gnu`` one.
 """
 
 from __future__ import annotations
@@ -67,6 +70,29 @@ WINDOWS_PYTHON_URL = (
 WINDOWS_PYTHON_SHA256 = "3faa1bec91efb6c3d98dd9a1dfae6ec4a40a855a8bb793ac2a2f2b1689816cfe"
 # Not needed beside the sidecar on Windows: pip's launchers, Tcl/Tk, import libraries.
 WINDOWS_EXCLUDED = shutil.ignore_patterns("Scripts", "tcl", "libs")
+# Not needed beside the sidecar on Linux: pip, Tcl/Tk, the shared libpython (the
+# interpreter has its own copy) and the bin/ aliases, symlinks a package cannot carry.
+LINUX_EXCLUDED = shutil.ignore_patterns(
+    "2to3*",
+    "idle3*",
+    "libpython*.so*",
+    "libtcl*",
+    "libtk*",
+    "pip",
+    "pip-*",
+    "pip3*",
+    "pkgconfig",
+    "pydoc3*",
+    "python",
+    "python3",
+    "python3*-config",
+    "setuptools*",
+    "tcl*",
+    "thread3*",
+    "tk*",
+    "_distutils_hack",
+    "distutils-precedence.pth",
+)
 SIDECAR_CMD = '@echo off\r\n"%~dp0..\\python\\python.exe" -m meshy_dcc_godot %*\r\n'
 SIDECAR_SCRIPT = """#!/bin/sh
 here=$(cd "$(dirname "$0")" && pwd)
@@ -99,11 +125,18 @@ def platform_tag() -> str:
     return f"{system}_{'arm64' if machine in {'arm64', 'aarch64'} else 'x86_64'}"
 
 
-def build(core_wheel: Path, python_home: Path, output_dir: Path) -> Path:
+def build(core_wheel: Path, python_home: Path, output_dir: Path, linux: bool = False) -> Path:
+    """The package for this machine, or for Linux x86_64 from its CPython in ``python_home``."""
     version = adapter_version()
+    excluded = [EXCLUDED, LINUX_EXCLUDED] if linux else [EXCLUDED]
     with tempfile.TemporaryDirectory() as temp:
         stage = Path(temp) / "package"
-        shutil.copytree(python_home, stage / "python", symlinks=False, ignore=EXCLUDED)
+        shutil.copytree(
+            python_home,
+            stage / "python",
+            symlinks=False,
+            ignore=lambda folder, names: set().union(*(rule(folder, names) for rule in excluded)),
+        )
         neutralize_python_prefix(stage / "python", python_home)
         site = stage / "python" / "lib" / f"python{PYTHON_VERSION}" / "site-packages"
         # By target, so no console script lands in python/bin with a shebang naming this stage.
@@ -114,6 +147,7 @@ def build(core_wheel: Path, python_home: Path, output_dir: Path) -> Path:
                 "install",
                 "--target",
                 str(site),
+                *(["--python-platform", "x86_64-manylinux_2_28"] if linux else []),
                 "--python-version",
                 PYTHON_VERSION,
                 "--no-deps",
@@ -134,7 +168,8 @@ def build(core_wheel: Path, python_home: Path, output_dir: Path) -> Path:
         sidecar.chmod(0o755)
 
         output_dir.mkdir(parents=True, exist_ok=True)
-        archive = output_dir / f"meshy_dcc_godot_{platform_tag()}_v{version}.zip"
+        tag = "linux_x86_64" if linux else platform_tag()
+        archive = output_dir / f"meshy_dcc_godot_{tag}_v{version}.zip"
         write_zip(stage, archive)
     return archive
 
@@ -240,7 +275,13 @@ def write_zip(root: Path, archive: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--core-wheel", type=Path, required=True)
-    parser.add_argument("--target", choices=["host", "windows-x86_64"], default="host")
+    parser.add_argument(
+        "--target",
+        "--platform",
+        dest="target",
+        choices=["host", "windows-x86_64", "linux-x64"],
+        default="host",
+    )
     parser.add_argument("--python-home", type=Path, help="Relocatable CPython root (default: uv's)")
     parser.add_argument(
         "--python-archive", type=Path, help="Windows: a downloaded copy of WINDOWS_PYTHON_URL"
@@ -249,6 +290,10 @@ def main() -> None:
     args = parser.parse_args()
     if args.target == "windows-x86_64":
         archive = build_windows(args.core_wheel, args.python_archive, args.output_dir)
+    elif args.target == "linux-x64":
+        if args.python_home is None:
+            parser.error("linux-x64 needs --python-home")
+        archive = build(args.core_wheel, args.python_home, args.output_dir, linux=True)
     else:
         archive = build(args.core_wheel, args.python_home or default_python_home(), args.output_dir)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()

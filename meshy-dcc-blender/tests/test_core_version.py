@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import logging
 import pathlib
 import re
+import sys
+from types import ModuleType
 
 import pytest
 
@@ -23,7 +26,7 @@ def test_core_dependency_range_is_pinned_to_supported_minors():
     """A future Core minor must fail at install time, not inside the matrix."""
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 
-    assert '"meshy-dcc-core>=0.2.0,<0.5.0"' in pyproject
+    assert '"meshy-dcc-core>=0.4.3,<0.5.0"' in pyproject
 
 
 def _core_constraint():
@@ -56,10 +59,10 @@ def test_packaging_resolver_ignores_releases_above_the_ceiling(monkeypatch):
     own dependency spec refuses to install next to.
     """
     module = _load_assemble_zip_module()
-    releases = ["0.2.1", "0.2.3", "0.3.0", "0.3.2", "0.4.0", "0.4.2", "0.5.0", "1.0.0"]
+    releases = ["0.2.1", "0.2.3", "0.3.0", "0.3.2", "0.4.0", "0.4.3", "0.5.0", "1.0.0"]
     monkeypatch.setattr(module, "_fetch_json", lambda url: {"releases": {name: [] for name in releases}})
 
-    assert module.resolve_core_version() == "0.4.2"
+    assert module.resolve_core_version() == "0.4.3"
 
 
 def test_preloaded_core_below_floor_is_rejected():
@@ -72,4 +75,14 @@ def test_preloaded_core_below_floor_is_rejected():
 def test_preloaded_core_at_floor_is_accepted():
     from meshy_dcc_blender._core_compat import require_compatible_core
 
-    require_compatible_core("0.2.0", module_path="/extension/site-packages/meshy_dcc_core")
+    require_compatible_core("0.4.3", module_path="/extension/site-packages/meshy_dcc_core")
+
+
+def test_core_without_semantic_search_names_the_minimum(monkeypatch, caplog):
+    from meshy_dcc_blender._core_compat import MIN_CORE_VERSION
+    from meshy_dcc_blender._semantic_index import BlenderSemanticIndex
+
+    monkeypatch.setitem(sys.modules, "meshy_dcc_core", ModuleType("meshy_dcc_core"))
+    with caplog.at_level(logging.INFO):
+        assert BlenderSemanticIndex.build() is None
+    assert f"needs meshy-dcc-core>={MIN_CORE_VERSION}." in caplog.text

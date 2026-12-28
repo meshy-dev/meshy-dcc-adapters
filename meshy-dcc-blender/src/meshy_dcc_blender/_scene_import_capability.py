@@ -21,6 +21,7 @@ SCENE_IMPORT_CAPABILITY: Dict[str, Any] = {
     # usdz was checked with a binary (crate) USDZ through the USD importer.
     "formats": ["glb", "fbx", "obj", "usdz"],
     "accepts_animation": True,
+    "accepts_multiple_animations": True,
     "max_file_size_mb": 1024,
     "supports_project_open_options": False,
 }

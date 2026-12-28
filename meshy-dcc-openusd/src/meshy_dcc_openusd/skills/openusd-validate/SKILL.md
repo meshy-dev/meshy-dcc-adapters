@@ -9,7 +9,7 @@ allowed-tools: Bash Read Write
 metadata:
   meshy-dcc:
     dcc: openusd
-    version: "0.1.4"
+    version: "0.1.5"
     layer: infrastructure
     search-hint: "openusd usd validate defaultPrim metersPerUnit upAxis references package usdz"
     tags: "openusd, usd, validation, usdz, package"

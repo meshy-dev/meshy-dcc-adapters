@@ -372,6 +372,7 @@ def test_gui_declaration_names_a_real_tool_and_the_standard_fields():
         "tool": "cinema4d_scene__import_model",
         "formats": ["glb", "fbx", "obj"],
         "accepts_animation": True,
+        "accepts_multiple_animations": False,
         "max_file_size_mb": 1024,
         "supports_project_open_options": False,
     }

@@ -5,7 +5,8 @@ render OpenSCAD models through the bounded `openscad` command line, and stand
 Meshy-generated STL models on printable bases.
 
 Supports OpenSCAD 2021.01 and the 2026.09 and 2026.10 development snapshots
-(see `compat_matrix.json`) on macOS (Apple Silicon) and Windows x64.
+(see `compat_matrix.json`) on macOS (Apple Silicon), Windows x64 and
+Linux x86_64.
 
 ## With Meshy DCC
 

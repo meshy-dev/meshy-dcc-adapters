@@ -6,7 +6,9 @@ Editor with the local `meshy-dcc` registry, a loopback WebSocket bridge
 between the two, and typed project, scene, build and diagnostic tools.
 
 Supports Unity 2018.4.25f1 to 6000.6 (the .NET 4.x Equivalent scripting
-runtime is required on 2018.4) on macOS (Apple Silicon) and Windows x64.
+runtime is required on 2018.4) on macOS (Apple Silicon) and Windows x64. There
+is a Linux x86_64 package too, not yet tested in a running Editor; see the
+[installation guide](https://github.com/meshy-dev/meshy-dcc-adapters/blob/main/meshy-dcc-unity/install.md#linux).
 
 ## Install
 

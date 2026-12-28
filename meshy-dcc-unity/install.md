@@ -22,6 +22,38 @@ The minimum host version is Unity `2018.4.25f1`. The project version is checked 
 Unity alpha/beta releases below that exact floor are rejected. Tuanjie `t` releases are compared
 at the same stability level as Unity final releases.
 
+## Linux
+
+The package needs glibc 2.28 or newer, x86_64 only. The installer looks for the
+Editor version the project uses in this order; pass `--dcc-path` (the `Unity`
+program or the folder of that version) or set `UNITY_EDITOR_PATH` for anything else:
+
+1. `~/Unity/Hub/Editor/<version>/Editor/Unity`, Unity Hub's default
+2. the installs location set in Unity Hub, and Editors added to the Hub by hand
+   (read from `~/.config/unityhub` and `~/.config/UnityHub`)
+3. `/usr/bin/unity-editor` and `/usr/local/bin/unity-editor`
+
+Tested on Ubuntu 22.04 with the files of Unity 6000.6.12f1: finding the Editor in
+the default and in a changed location, installing into a project, compiling the
+editor package with that Editor's compiler, starting the sidecar the way the
+Editor does, the errors without a running Editor, and removal. On Rocky Linux 8
+only the package itself was started.
+
+**Not tested on Linux: anything inside a running Unity Editor**, which needs a
+licence. That includes starting it with `start-instance`, importing a model and
+stopping it. The Flatpak of Unity Hub is not tested either; Editors it installed
+into its own data folder (`~/.var/app`) are not found, so pass `--dcc-path`.
+
+To remove the connector, close Unity, then run the uninstaller for each project,
+delete the project's `.meshy-dcc` folder, and delete the package and its records:
+
+```bash
+cd ~/.local/share/meshy-dcc    # $XDG_DATA_HOME/meshy-dcc when that is set
+adapters/meshy-dcc-unity/<version>/meshy-dcc-unity-linux-x64/bin/meshy-dcc-unity-sidecar uninstall --project <project> --yes --json
+rm -r <project>/.meshy-dcc
+rm -r adapters/meshy-dcc-unity installs/unity*.json
+```
+
 ## Agent quick path
 
 Install the wheel through the pinned Meshy DCC catalog, plan the project change, then execute it:

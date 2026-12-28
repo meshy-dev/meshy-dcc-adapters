@@ -8,7 +8,8 @@ arena-roguelike skill.
 
 Targets Godot 4.4 and later. Verified with Godot 4.7.2 on macOS arm64:
 install, `meshy-dcc start-instance`, GLB import with PBR readback, save and
-reopen, and safe stop.
+reopen, and safe stop. On Linux x86_64 the same path was checked with Godot 4.4
+and 4.8; see [install.md](install.md#linux).
 
 ## With Meshy DCC
 
@@ -26,8 +27,9 @@ The first command extracts the package and runs its installer with
 enabled in `project.godot`, and `.meshy-dcc/` receives the start-instance
 launch plan and the sidecar path (it ignores itself for version control;
 Godot does not scan dot directories). The installer finds Godot through
-`--dcc-path`, `MESHY_DCC_GODOT_EXECUTABLE`, `godot4` or `godot` on `PATH`, or
-`Godot.app` in `/Applications` or `~/Applications`.
+`--dcc-path`, `MESHY_DCC_GODOT_EXECUTABLE`, `godot4` or `godot` on `PATH`,
+`Godot.app` in `/Applications` or `~/Applications`, or on Linux the places listed
+in its [install guide](install.md#linux).
 
 When the editor loads the plugin it starts the recorded sidecar on a free
 bridge port, so several editors can run at once; the sidecar exits with the

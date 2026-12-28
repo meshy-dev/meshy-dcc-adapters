@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "meshy-dcc-blender"
-version = "0.1.6"
+version = "0.1.7"
 description = "Blender addon for the DCC Model Context Protocol (MCP) ecosystem — embeds a Streamable HTTP MCP server directly inside Blender"
 authors = [{ name = "Long Hao", email = "hal.long@outlook.com" }]
 readme = "README.md"
@@ -35,7 +35,7 @@ dependencies = [
     # dependency resolution is louder and cheaper than failing the whole test
     # matrix. Runtime installs into a user's Blender stay permissive via
     # MIN_CORE_VERSION in install.py.
-    "meshy-dcc-core>=0.2.0,<0.5.0",
+    "meshy-dcc-core>=0.4.3,<0.5.0",
 ]
 
 [project.optional-dependencies]

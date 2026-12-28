@@ -3,6 +3,7 @@
 import json
 import os
 import stat
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,8 @@ def _executable(path: Path) -> Path:
         ("FreeCAD.app", "FreeCAD.app/Contents/Resources/bin/freecadcmd"),
         ("FreeCAD 1.1/bin/FreeCAD.exe", "FreeCAD 1.1/bin/FreeCADCmd.exe"),
         ("bin/freecadcmd", "bin/freecadcmd"),
+        ("usr/bin/FreeCAD", "usr/bin/FreeCADCmd"),
+        ("FreeCAD_1.1.4-Linux-x86_64-py311.AppImage", "FreeCAD_1.1.4-Linux-x86_64-py311.AppImage"),
     ],
 )
 def test_freecadcmd_is_found_from_what_the_operator_names(tmp_path, given, command):
@@ -61,6 +64,34 @@ def test_install_writes_a_launch_plan_and_uninstall_removes_it(tmp_path, monkeyp
 
     report, code = install.uninstall(project)
     assert code == 0 and not (project / ".meshy-dcc").exists()
+
+
+def test_install_refuses_the_snap_build(tmp_path, monkeypatch):
+    _verified(monkeypatch)
+    snap = _executable(tmp_path / "usr" / "snap")
+    monkeypatch.setattr(install, "SNAP", snap.resolve())
+    (tmp_path / "freecad.cmd").symlink_to(snap)
+
+    report, code = install.install(tmp_path, tmp_path / "freecad.cmd", 30)
+
+    assert code == 10 and "Snap" in report["reason"]
+    assert not (tmp_path / install.PLAN).exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="AppImages run on Linux")
+def test_ending_an_appimage_call_ends_the_freecad_it_started(tmp_path):
+    # Like the real one: the program named by the first argument runs as a child of a shell.
+    appimage = tmp_path / "FreeCAD.AppImage"
+    appimage.write_text('#!/bin/sh\necho "$1"\nsleep 60 &\necho $!\nwait\n')
+    appimage.chmod(0o755)
+    command = [*bridge._freecadcmd(str(appimage)), "driver.py"]
+    process = bridge._spawn(command, stdout=subprocess.PIPE, text=True)
+    assert process.stdout.readline() == "freecadcmd\n"
+    process.stdout.readline()
+
+    bridge._end(process, command[0])
+
+    assert process.stdout.read() == ""  # closed only once the child is gone too
 
 
 def test_install_leaves_another_adapters_plan_alone(tmp_path, monkeypatch):

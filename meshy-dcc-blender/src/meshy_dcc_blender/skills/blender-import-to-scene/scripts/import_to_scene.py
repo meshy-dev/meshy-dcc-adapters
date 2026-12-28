@@ -26,6 +26,7 @@ from meshy_dcc_core.asset_import import (
     ImportWarningCode,
     MaterialMode,
     PlacementHint,
+    check_imported_animations,
 )
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_success
 
@@ -268,6 +269,65 @@ def _pack_new_images(bpy: Any, before: set) -> ImportWarning | None:
     )
 
 
+def _action_pointers(bpy: Any) -> set:
+    return {action.as_pointer() for action in bpy.data.actions}
+
+
+def _animated_data(bpy: Any, imported_names: list[str]) -> list:
+    """The imported objects and shape keys that carry animation."""
+    objects = [obj for obj in (bpy.data.objects.get(name) for name in imported_names) if obj is not None]
+    shape_keys = [getattr(getattr(obj, "data", None), "shape_keys", None) for obj in objects]
+    return [data for data in (*objects, *shape_keys) if getattr(data, "animation_data", None) is not None]
+
+
+def _fbx_animation_name(action_name: str, requested: list) -> str:
+    """The animation in *action_name*, which the FBX importer builds as ``<object>|<animation>|<layer>``.
+
+    It leaves out a layer named like the animation, and the animation can have a
+    ``|`` too. *requested* has the names the file holds, as far as the caller
+    knows them; without it only the usual layer name is taken off.
+    """
+    name = action_name.partition("|")[2] or action_name
+    known = [full for full in requested if name == full or name.startswith(f"{full}|")]
+    if not known and len(action_name.encode()) >= 60:
+        # Blender 4.5 cuts names to 63 bytes, and shorter still to add ".001".
+        start = re.sub(r"\.\d{3}$", "", name)
+        known = [full for full in requested if full.startswith(start)]
+        known = known if len(known) == 1 else []
+    return max(known, key=len) if known else re.sub(r"\|BaseLayer(\.\d{3})?$", "", name)
+
+
+def _imported_animations(bpy: Any, imported_names: list[str], before: set, suffix: str, requested: list) -> list[str]:
+    """Name the actions the import created after the file's animations, and return those names."""
+    # The glTF importer stashes each action on an NLA track that keeps the
+    # name when the scene already has an action called that.
+    tracks = {
+        strip.action.as_pointer(): track.name
+        for data in _animated_data(bpy, imported_names)
+        for track in data.animation_data.nla_tracks
+        for strip in track.strips
+        if strip.action is not None
+    }
+    names = []
+    for action in [action for action in bpy.data.actions if action.as_pointer() not in before]:
+        name = tracks.get(action.as_pointer(), action.name)
+        if suffix == ".fbx":
+            name = _fbx_animation_name(name, requested)
+        names.append(name)
+        # Blender adds a number when the user's scene already has the name.
+        action.name = name
+    return names
+
+
+def _remove_animations(bpy: Any, imported_names: list[str], before: set) -> None:
+    for data in _animated_data(bpy, imported_names):
+        data.animation_data_clear()
+        # Clearing keeps the pose of the current frame.
+        for bone in getattr(getattr(data, "pose", None), "bones", ()):
+            bone.matrix_basis.identity()
+    bpy.data.batch_remove([action for action in bpy.data.actions if action.as_pointer() not in before])
+
+
 def _best_effort(message: str, code: str, step: Any, *args: Any) -> list[ImportWarning]:
     """Run a step that follows a finished import; an error in it becomes a warning, not a failed import."""
     try:
@@ -382,8 +442,9 @@ def import_to_scene(
         placement: Optional placement hint dict.
         target_collection: Optional collection name.
         skip_existing: Skip if asset_id already present in scene.
-        extra: Caller hints from the ImportToSceneRequest (for example
-            ``animation``); none of them changes how Blender imports.
+        extra: Caller hints from the ImportToSceneRequest. With ``animation``
+            false no animation is kept, and ``animation_names`` lists those
+            the file holds, to report any that is missing.
 
     Returns:
         ActionResultModel dict with ImportToSceneResult in context.
@@ -449,14 +510,20 @@ def import_to_scene(
         )
 
     filepath = variant.local_path
+    suffix = os.path.splitext(filepath)[1].lower()
+    hints = extra or {}
+    animate = hints.get("animation") is not False
 
     scene = bpy.context.scene
     settings_before = _scene_settings(scene)
     images_before = _image_pointers(bpy)
+    actions_before = _action_pointers(bpy)
     from meshy_dcc_blender._interchange_ops import import_file
 
     try:
-        result = import_file(path=filepath, collection_name=target_collection)
+        # A rig without animations still carries a placeholder in its FBX.
+        options = {"use_anim": False} if suffix == ".fbx" and not animate else None
+        result = import_file(path=filepath, collection_name=target_collection, options=options)
         imported_names = result.get("context", {}).get("imported_object_names", []) if result.get("success") else []
         if isinstance(imported_names, str):
             imported_names = [n.strip() for n in imported_names.split(",") if n.strip()]
@@ -487,6 +554,14 @@ def import_to_scene(
         obj = bpy.data.objects.get(name)
         if obj:
             obj["meshy_dcc_asset_id"] = desc.asset_id
+
+    if not animate:
+        _remove_animations(bpy, imported_names, actions_before)
+    requested = hints.get("animation_names")
+    requested = [name for name in requested if isinstance(name, str)] if isinstance(requested, list) else []
+    animations = _imported_animations(bpy, imported_names, actions_before, suffix, requested)
+    animation_fields, animation_warnings = check_imported_animations(animations, hints)
+    warnings.extend(animation_warnings)
 
     textures = _texture_channels(desc)
     if textures and (material_mode or MaterialMode.AS_AUTHORED) == MaterialMode.AS_AUTHORED:
@@ -521,6 +596,7 @@ def import_to_scene(
         success=True,
         imported_nodes=imported_names,
         warnings=warnings,
+        extra=animation_fields,
     )
 
     return skill_success(

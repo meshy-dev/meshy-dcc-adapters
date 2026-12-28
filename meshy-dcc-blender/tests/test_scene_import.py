@@ -106,6 +106,194 @@ def test_an_import_that_adds_nothing_is_a_failure(tmp_path):
     assert "added no objects" in result["context"]["error_message"]
 
 
+class _FakeAction:
+    """An action that gets a number when another one has its name, as in Blender."""
+
+    def __init__(self, actions, name):
+        self._actions = actions
+        self.name = name
+
+    @property
+    def name(self):
+        return self._name
+
+    @name.setter
+    def name(self, name):
+        taken = {action.name for action in self._actions if action is not self}
+        numbered = (f"{name}.{number:03d}" for number in range(1, 999))
+        self._name = name if name not in taken else next(free for free in numbered if free not in taken)
+
+    def as_pointer(self):
+        return id(self)
+
+
+class _FakeActions(list):
+    def add(self, name):
+        self.append(_FakeAction(self, name))
+        return self[-1]
+
+
+class _Rig(_TaggableObject):
+    """An armature object that can carry NLA tracks, as the glTF importer leaves it."""
+
+    type = "ARMATURE"
+    data = None
+
+    def __init__(self, name):
+        super().__init__(name)
+        self.animation_data = None
+        self.pose = SimpleNamespace(bones=[SimpleNamespace(matrix_basis=MagicMock())])
+
+    def stash(self, track_name, action):
+        if self.animation_data is None:
+            self.animation_data = SimpleNamespace(nla_tracks=[])
+        self.animation_data.nla_tracks.append(SimpleNamespace(name=track_name, strips=[SimpleNamespace(action=action)]))
+
+    def animation_data_clear(self):
+        self.animation_data = None
+
+
+def _import_animations(tmp_path, suffix, animate, user_actions=(), **extra):
+    """Import a rig whose importer adds actions through *animate*; return the bpy fake and the result."""
+    rig = _Rig("Armature")
+    bpy, source = _scene_with_import(
+        tmp_path,
+        suffix,
+        ("import_scene", {".glb": "gltf", ".fbx": "fbx"}[suffix]),
+        [rig],
+        on_import=lambda _scene: animate(bpy.data.actions, rig),
+    )
+    bpy.data.actions = _FakeActions()
+    for name in user_actions:
+        bpy.data.actions.add(name)
+    bpy.data.batch_remove.side_effect = lambda actions: [bpy.data.actions.remove(action) for action in actions]
+    request = {**_standard_request(str(source), suffix[1:]), "extra": extra}
+    result = load_and_call(SCRIPT, bpy, func_name="import_to_scene", **request)
+    assert result["success"] is True, result
+    return bpy, result["context"]
+
+
+def _fbx_actions(*names):
+    def animate(actions, rig):
+        for name in names:
+            actions.add(f"{rig.name}|{name}|BaseLayer")
+
+    return animate
+
+
+def _gltf_actions(*names):
+    def animate(actions, rig):
+        for name in names:
+            rig.stash(name, actions.add(name))
+
+    return animate
+
+
+@pytest.mark.parametrize("suffix, actions", [(".fbx", _fbx_actions), (".glb", _gltf_actions)])
+def test_every_animation_arrives_under_its_own_name(tmp_path, suffix, actions):
+    bpy, context = _import_animations(
+        tmp_path, suffix, actions("Walking", "Running"), animation=True, animation_names=["Running", "Walking"]
+    )
+
+    assert [action.name for action in bpy.data.actions] == ["Walking", "Running"]
+    assert context["extra"] == {
+        "imported_animations": ["Walking", "Running"],
+        "imported_animation_count": 2,
+        "expected_animation_count": 2,
+    }
+    assert context["warnings"] == []
+
+
+@pytest.mark.parametrize("suffix, actions", [(".fbx", _fbx_actions), (".glb", _gltf_actions)])
+def test_the_users_action_of_the_same_name_is_left_alone(tmp_path, suffix, actions):
+    bpy, context = _import_animations(
+        tmp_path,
+        suffix,
+        actions("Walking"),
+        user_actions=["Walking", "Idle"],
+        animation=True,
+        animation_names=["Walking"],
+    )
+
+    assert [action.name for action in bpy.data.actions] == ["Walking", "Idle", "Walking.001"]
+    assert context["extra"]["imported_animations"] == ["Walking"]
+    assert context["warnings"] == []
+
+
+def test_a_missing_animation_is_reported_without_its_name(tmp_path):
+    _bpy, context = _import_animations(
+        tmp_path, ".fbx", _fbx_actions("Walking"), animation=True, animation_names=["Walking", "Secret Dance"]
+    )
+
+    assert context["extra"]["imported_animation_count"] == 1
+    assert context["extra"]["expected_animation_count"] == 2
+    assert [warning["code"] for warning in context["warnings"]] == ["missing_animations"]
+    assert "Secret Dance" not in str(context)
+
+
+def test_names_that_are_not_text_do_not_fail_the_import(tmp_path):
+    _bpy, context = _import_animations(tmp_path, ".fbx", _fbx_actions("Walking"), animation_names=[1, None])
+
+    assert context["extra"]["imported_animations"] == ["Walking"]
+
+
+def test_animations_are_read_back_when_the_caller_names_none(tmp_path):
+    _bpy, context = _import_animations(tmp_path, ".fbx", _fbx_actions("Walking"))
+
+    assert context["extra"] == {"imported_animations": ["Walking"], "imported_animation_count": 1}
+
+
+@pytest.mark.parametrize(
+    "action_name, requested, expected",
+    [
+        ("Armature|Walk", [], "Walk"),
+        ("Armature|Walk|BaseLayer.001", [], "Walk"),
+        # Blender's own FBX exporter writes names with a bar, and the layer under the same name.
+        ("Armature|Armature|Walk", [], "Armature|Walk"),
+        ("Armature|Walk|Fast|Layer1", ["Walk", "Walk|Fast"], "Walk|Fast"),
+        # Blender 4.5 cuts names to 63 bytes, inside the animation or inside the layer.
+        ("Armature|" + "走" * 18, ["走" * 20, "跑"], "走" * 20),
+        ("Armature|" + "w" * 48 + "|BaseL", ["w" * 48], "w" * 48),
+        ("Armature|" + "w" * 50 + ".001", ["w" * 60], "w" * 60),
+        # Not cut, or cut before the names differ: it stays what Blender shows.
+        ("Armature|Walk|BaseLayer", ["Walking"], "Walk"),
+        ("Armature|" + "w" * 54, ["w" * 60, "w" * 61], "w" * 54),
+    ],
+)
+def test_the_name_inside_an_fbx_action_name(action_name, requested, expected):
+    assert (
+        load_and_call(SCRIPT, func_name="_fbx_animation_name", action_name=action_name, requested=requested) == expected
+    )
+
+
+def test_a_rig_without_animations_skips_the_fbx_placeholder(tmp_path):
+    bpy, context = _import_animations(
+        tmp_path, ".fbx", lambda *_args: None, skeletal=True, animation=False, animation_names=[]
+    )
+
+    assert bpy.ops.import_scene.fbx.call_args.kwargs["use_anim"] is False
+    assert context["extra"]["imported_animation_count"] == 0
+    assert context["warnings"] == []
+
+
+def test_a_rig_without_animations_keeps_no_action_from_a_glb(tmp_path):
+    bpy, context = _import_animations(
+        tmp_path, ".glb", _gltf_actions("rest"), user_actions=["rest"], animation=False, animation_names=[]
+    )
+
+    assert [action.name for action in bpy.data.actions] == ["rest"]
+    rig = bpy.data.objects[0]
+    assert rig.animation_data is None
+    rig.pose.bones[0].matrix_basis.identity.assert_called_once_with()
+    assert context["extra"]["imported_animations"] == []
+
+
+def test_an_animated_fbx_is_imported_with_its_animations(tmp_path):
+    bpy, _context = _import_animations(tmp_path, ".fbx", _fbx_actions("Walking"), animation=True)
+
+    assert "use_anim" not in bpy.ops.import_scene.fbx.call_args.kwargs
+
+
 def test_an_invalid_descriptor_fails_with_an_error_message():
     result = load_and_call(
         SCRIPT, _bpy_with_scene([]), func_name="import_to_scene", descriptor={"asset_id": "", "variants": []}
@@ -604,6 +792,7 @@ def test_scene_import_declaration():
         "tool": "blender_import_to_scene__import_to_scene",
         "formats": ["glb", "fbx", "obj", "usdz"],
         "accepts_animation": True,
+        "accepts_multiple_animations": True,
         "max_file_size_mb": 1024,
         "supports_project_open_options": False,
     }

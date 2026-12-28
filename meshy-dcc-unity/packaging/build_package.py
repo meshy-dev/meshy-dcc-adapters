@@ -20,6 +20,8 @@ A Windows package builds from any host: pass the Windows core wheel and
 ``--python-home`` pointing at an extracted python-build-standalone
 ``x86_64-pc-windows-msvc`` install (the directory holding ``python.exe``).
 The wheels are then installed for Windows with ``uv pip install --target``.
+A Linux package builds from any host the same way, with ``--platform linux-x64``
+and an extracted ``x86_64-unknown-linux-gnu`` install.
 """
 
 from __future__ import annotations
@@ -56,6 +58,29 @@ EXCLUDED = shutil.ignore_patterns(
     "include",
     "share",
     "EXTERNALLY-MANAGED",
+)
+# Not needed beside the sidecar on Linux: pip, Tcl/Tk, the shared libpython (the
+# interpreter has its own copy) and the bin/ aliases, symlinks a package cannot carry.
+LINUX_EXCLUDED = shutil.ignore_patterns(
+    "2to3*",
+    "idle3*",
+    "libpython*.so*",
+    "libtcl*",
+    "libtk*",
+    "pip",
+    "pip-*",
+    "pip3*",
+    "pkgconfig",
+    "pydoc3*",
+    "python",
+    "python3",
+    "python3*-config",
+    "setuptools*",
+    "tcl*",
+    "thread3*",
+    "tk*",
+    "_distutils_hack",
+    "distutils-precedence.pth",
 )
 SIDECAR_SCRIPT = """#!/bin/sh
 here=$(cd "$(dirname "$0")" && pwd)
@@ -103,11 +128,18 @@ def platform_tag(python_home: Path) -> str:
     return f"{system}_{'arm64' if machine in {'arm64', 'aarch64'} else 'x86_64'}"
 
 
-def build(core_wheel: Path, python_home: Path, output_dir: Path) -> Path:
+def build(core_wheel: Path, python_home: Path, output_dir: Path, linux: bool = False) -> Path:
+    """The package for the platform of ``python_home``; ``linux`` says it is Linux x86_64."""
     version = adapter_version()
+    excluded = [EXCLUDED, LINUX_EXCLUDED] if linux else [EXCLUDED]
     with tempfile.TemporaryDirectory() as temp:
         stage = Path(temp) / "package"
-        shutil.copytree(python_home, stage / "python", symlinks=False, ignore=EXCLUDED)
+        shutil.copytree(
+            python_home,
+            stage / "python",
+            symlinks=False,
+            ignore=lambda folder, names: set().union(*(rule(folder, names) for rule in excluded)),
+        )
         neutralize_python_prefix(stage / "python", python_home)
         packages = [str(core_wheel), str(ROOT), "websockets>=12,<18"]
         if is_windows_python(python_home):
@@ -119,6 +151,8 @@ def build(core_wheel: Path, python_home: Path, output_dir: Path) -> Path:
         install = ["--target", str(site), "--python-version", PYTHON_VERSION]
         if is_windows_python(python_home):
             install += ["--python-platform", "x86_64-pc-windows-msvc"]
+        elif linux:
+            install += ["--python-platform", "x86_64-manylinux_2_28"]
         subprocess.run(["uv", "pip", "install", *install, "--no-deps", *packages], check=True)
         # --target also writes console scripts that point at this machine's paths, and a lock file.
         shutil.rmtree(site / "bin", ignore_errors=True)
@@ -136,7 +170,8 @@ def build(core_wheel: Path, python_home: Path, output_dir: Path) -> Path:
             sidecar.chmod(0o755)
 
         output_dir.mkdir(parents=True, exist_ok=True)
-        archive = output_dir / f"meshy_dcc_unity_{platform_tag(python_home)}_v{version}.zip"
+        tag = "linux_x86_64" if linux else platform_tag(python_home)
+        archive = output_dir / f"meshy_dcc_unity_{tag}_v{version}.zip"
         write_zip(stage, archive)
     return archive
 
@@ -187,8 +222,12 @@ def main() -> None:
     parser.add_argument("--core-wheel", type=Path, required=True)
     parser.add_argument("--python-home", type=Path, help="Relocatable CPython root (default: uv's)")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "dist")
+    parser.add_argument("--platform", choices=["linux-x64"], help="Default: that of --python-home")
     args = parser.parse_args()
-    archive = build(args.core_wheel, args.python_home or default_python_home(), args.output_dir)
+    if args.platform and args.python_home is None:
+        parser.error(f"{args.platform} needs --python-home")
+    python_home = args.python_home or default_python_home()
+    archive = build(args.core_wheel, python_home, args.output_dir, linux=bool(args.platform))
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     print(f"{archive}\nsha256 {digest}")
 

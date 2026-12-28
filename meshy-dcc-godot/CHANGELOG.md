@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.7 (Unreleased)
+
+- Linux x86_64 package, tested with the Godot 4.4 and 4.8 downloads from godotengine.org.
+- On Linux, the installer also finds an official download in the usual folders, and Steam's Godot.
+- A Snap or Flatpak Godot is refused with the reason.
+- Importing a model with several animations reports which ones arrived, and warns when some are missing.
+- A rigged model without animations is imported without the placeholder animation its file can hold.
+- Requires Meshy DCC Core 0.4.3.
+
 ## 0.1.6 (2026-12-25)
 
 - A failed model import now returns a stable error code, with the exception name when Godot raised one.

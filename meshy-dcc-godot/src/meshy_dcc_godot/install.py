@@ -83,9 +83,14 @@ from .install_project import (
 from .install_verify import verify as _run_verify
 
 MIN_GODOT_VERSION = (4, 4, 0)
-MIN_CORE_VERSION = (0, 2, 0)
+MIN_CORE_VERSION = (0, 4, 3)
 MAX_CORE_VERSION = (0, 5, 0)
 GODOT_EXECUTABLE_ENV = "MESHY_DCC_GODOT_EXECUTABLE"
+# What every program in /snap/bin links to.
+SNAP = Path("/usr/bin/snap")
+# Where the official Linux archives are unpacked, under the name they come with.
+LINUX_FOLDERS = ("~/Applications", "~/Downloads", "~/.local/bin", "/opt")
+STEAM_GODOT = "~/.local/share/Steam/steamapps/common/Godot Engine/godot.x11.opt.tools.64"
 ADDON_RELATIVE_PATH = Path("addons") / "meshy_dcc_godot"
 # Read by `meshy-dcc start-instance`, and by the EditorPlugin to find the sidecar.
 LAUNCH_PLAN_RELATIVE_PATH = Path(".meshy-dcc") / "launch-plan.json"
@@ -636,6 +641,12 @@ def _reclaim_config_backup(project_file: Path, backup: Path) -> Path:
 
 def _probe_godot(path: Path) -> dict[str, Any]:
     executable = path.resolve()
+    sandbox = "Snap" if executable == SNAP else "Flatpak" if "flatpak" in executable.parts else ""
+    if sandbox:
+        raise ValueError(
+            f"the {sandbox} build of Godot is not supported: it runs in a sandbox; use the Linux "
+            "download from godotengine.org, Steam's or your distribution's package"
+        )
     if not executable.is_file():
         raise ValueError(f"Godot executable not found: {executable}")
     completed = subprocess.run(
@@ -681,7 +692,7 @@ def _probe_python(path: Path) -> dict[str, str]:
     if python_version < (3, 9, 0):
         raise ValueError(f"Python 3.9 or newer is required; found {payload['python']}")
     if core_version is None or not MIN_CORE_VERSION <= core_version < MAX_CORE_VERSION:
-        raise ValueError("meshy-dcc-core 0.2.x, 0.3.x or 0.4.x is required in the selected Python")
+        raise ValueError("meshy-dcc-core 0.4.3 or newer (0.4.x) is required in the selected Python")
     return {"python": str(payload["python"]), "core": str(payload["core"])}
 
 
@@ -710,18 +721,36 @@ def _preflight_install(
 
 
 def _discover_godot() -> Path | None:
-    """The configured Godot, then Godot on PATH, then the usual macOS app bundle."""
+    """The configured Godot, then Godot on PATH, then the usual places of the platform."""
     configured = os.environ.get(GODOT_EXECUTABLE_ENV)
     if configured:
         return Path(configured)
     discovered = shutil.which("godot4") or shutil.which("godot")
     if discovered:
         return Path(discovered)
+    if sys.platform == "linux":
+        return _discover_linux_godot()
     for app in (Path("/Applications"), Path.home() / "Applications"):
         candidate = app / "Godot.app" / "Contents" / "MacOS" / "Godot"
         if candidate.is_file():
             return candidate
     return None
+
+
+def _discover_linux_godot() -> Path | None:
+    """The newest official download in the usual folders, else Steam's."""
+    name = "Godot_v*_linux.x86_64"
+    found = [
+        program
+        for folder in LINUX_FOLDERS
+        for pattern in (name, f"*/{name}")
+        for program in Path(folder).expanduser().glob(pattern)
+        if program.is_file() and os.access(program, os.X_OK)
+    ]
+    if found:
+        return max(found, key=lambda program: _version_tuple(program.name) or ())
+    steam = Path(STEAM_GODOT).expanduser()
+    return steam if steam.is_file() else None
 
 
 def _run_dry_run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:

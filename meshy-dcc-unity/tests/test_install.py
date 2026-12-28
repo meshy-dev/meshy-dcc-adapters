@@ -269,7 +269,43 @@ def test_editor_comes_from_unity_hub_records(tmp_path, monkeypatch):
     )
     install_root = json.dumps(str(tmp_path / "D"))
     (hub / "secondaryInstallPath.json").write_text(install_root, encoding="utf-8")
-    monkeypatch.setattr(installer, "_unity_hub_dir", lambda: hub)
+    monkeypatch.setattr(installer, "_unity_hub_dirs", lambda: [hub])
 
     assert installer._resolve_editor(None, "2022.3.55f1c1") == located.resolve()
+    assert installer._resolve_editor(None, "2021.3.45f1") is None
+
+
+@pytest.mark.parametrize("hub_folder", ["unityhub", "UnityHub"])
+def test_linux_editors_come_from_the_hub_folders_and_records(tmp_path, monkeypatch, hub_folder):
+    monkeypatch.setattr(installer.sys, "platform", "linux")
+    monkeypatch.setattr(installer.Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("UNITY_EDITOR_PATH", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+    def editor(folder: str) -> Path:
+        program = tmp_path / folder / "Editor" / "Unity"
+        program.parent.mkdir(parents=True)
+        program.write_bytes(b"")
+        return program.resolve()
+
+    default = editor("Unity/Hub/Editor/6000.6.12f1")
+    moved = editor("data/editors/6000.3.31f1")
+    located = editor("srv/2022.3.62f3")
+    hub = tmp_path / ".config" / hub_folder
+    hub.mkdir(parents=True)
+    # What Unity Hub 4.0.4 writes on Linux.
+    (hub / "secondaryInstallPath.json").write_text(json.dumps(str(tmp_path / "data/editors")))
+    record = {
+        "version": "2022.3.62f3",
+        "location": [str(located)],
+        "manual": True,
+        "architecture": "x86_64",
+        "folderPath": str(located.parents[1]),
+    }
+    (hub / "editors-v2.json").write_text(json.dumps({"schema_version": "2", "data": [record]}))
+
+    assert installer._resolve_editor(None, "6000.6.12f1") == default
+    assert installer._resolve_editor(None, "6000.3.31f1") == moved
+    assert installer._resolve_editor(None, "2022.3.62f3") == located
+    assert installer._resolve_editor(default.parents[1], "6000.6.12f1") == default
     assert installer._resolve_editor(None, "2021.3.45f1") is None

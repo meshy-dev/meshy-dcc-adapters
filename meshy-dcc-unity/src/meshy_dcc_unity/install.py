@@ -167,7 +167,12 @@ def _resolve_editor(value: Path | None, version: str) -> Path | None:
     if configured is not None:
         editor = configured.expanduser().resolve()
         if editor.is_dir():
-            choices = [editor / "Unity.exe", editor / "Unity", editor / "Contents/MacOS/Unity"]
+            choices = [
+                editor / "Unity.exe",
+                editor / "Unity",
+                editor / "Contents/MacOS/Unity",
+                editor / "Editor/Unity",
+            ]
             editor = next((path for path in choices if path.is_file()), editor)
         if not editor.is_file():
             raise InstallFailure(
@@ -192,26 +197,39 @@ def _resolve_editor(value: Path | None, version: str) -> Path | None:
             Path("/Applications/Unity/Hub/Editor") / version / "Unity.app/Contents/MacOS/Unity"
         )
     else:
-        candidates.extend([Path("/usr/bin/unity-editor"), Path("/usr/local/bin/unity-editor")])
+        candidates.append(Path.home() / "Unity/Hub/Editor" / version / "Editor/Unity")
     candidates.extend(_hub_editors(version))
+    if os.name != "nt" and sys.platform != "darwin":
+        # Last: these do not say which version they are.
+        candidates.extend([Path("/usr/bin/unity-editor"), Path("/usr/local/bin/unity-editor")])
     return next((path.resolve() for path in candidates if path.is_file()), None)
 
 
-def _unity_hub_dir() -> Path | None:
+def _unity_hub_dirs() -> list[Path]:
     if os.name == "nt":
-        return Path(os.environ["APPDATA"]) / "UnityHub" if os.environ.get("APPDATA") else None
+        return [Path(os.environ["APPDATA"]) / "UnityHub"] if os.environ.get("APPDATA") else []
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "UnityHub"
-    return None
+        return [Path.home() / "Library" / "Application Support" / "UnityHub"]
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    # Hub 4 uses the lower-case folder; Unity's documentation names the other one.
+    return [config / "unityhub", config / "UnityHub"]
 
 
 def _hub_editors(version: str) -> list[Path]:
     """Editors Unity Hub knows of: its install folder, and the ones it installed or
     was pointed at anywhere else (editors-v2.json), as on a D: drive on Windows."""
-    hub = _unity_hub_dir()
-    if hub is None:
-        return []
-    binary = Path("Editor/Unity.exe") if os.name == "nt" else Path("Unity.app/Contents/MacOS/Unity")
+    if os.name == "nt":
+        binary = Path("Editor/Unity.exe")
+    elif sys.platform == "darwin":
+        binary = Path("Unity.app/Contents/MacOS/Unity")
+    else:
+        binary = Path("Editor/Unity")
+    return [
+        editor for hub in _unity_hub_dirs() for editor in _recorded_editors(hub, version, binary)
+    ]
+
+
+def _recorded_editors(hub: Path, version: str, binary: Path) -> list[Path]:
     found: list[Path] = []
     try:
         install_root = json.loads((hub / "secondaryInstallPath.json").read_text(encoding="utf-8"))

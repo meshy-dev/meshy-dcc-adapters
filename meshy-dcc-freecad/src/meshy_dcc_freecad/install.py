@@ -19,17 +19,22 @@ from pathlib import Path
 from typing import Any, Optional, Sequence
 
 from .__version__ import __version__
-from .bridge import FreecadBridge
+from .bridge import FreecadBridge, is_appimage
 
 PLAN = Path(".meshy-dcc") / "launch-plan.json"
 ROOTS_ENV = "MESHY_DCC_FREECAD_ALLOWED_ROOTS"
 EXECUTABLE_ENV = "MESHY_DCC_FREECAD_EXECUTABLE"
+#: What every program in /snap/bin links to.
+SNAP = Path("/usr/bin/snap")
 
 
 def freecadcmd(dcc_path: Path) -> Optional[Path]:
-    """FreeCADCmd for a FreeCAD app bundle, ``FreeCAD.exe``/``FreeCAD`` or FreeCADCmd itself."""
+    """FreeCADCmd for a FreeCAD app bundle, ``FreeCAD.exe``/``FreeCAD`` or FreeCADCmd itself.
+
+    A Linux AppImage holds both programs, so it stands for its own FreeCADCmd.
+    """
     path = Path(dcc_path).expanduser().absolute()
-    if path.is_file() and path.name.lower().startswith("freecadcmd"):
+    if path.is_file() and (path.name.lower().startswith("freecadcmd") or is_appimage(path)):
         return path
     # bin/FreeCAD.exe -> bin/FreeCADCmd.exe; FreeCAD.app/Contents/MacOS/FreeCAD -> FreeCAD.app
     for base in (path, *list(path.parents)[:3]):
@@ -98,6 +103,13 @@ def install(project: Path, dcc_path: Optional[Path], timeout: float) -> tuple[di
             "reason": "%s belongs to another adapter; use another project directory" % PLAN,
         }, 10
     if dcc_path:
+        if dcc_path.resolve() == SNAP:
+            return {
+                **report,
+                "status": "failed",
+                "reason": "the Snap build of FreeCAD cannot read the connector's files; "
+                "use the AppImage or your distribution's package",
+            }, 10
         command = freecadcmd(dcc_path)
         if command is None:
             return {**report, "status": "failed", "reason": "no FreeCADCmd for %s" % dcc_path}, 10

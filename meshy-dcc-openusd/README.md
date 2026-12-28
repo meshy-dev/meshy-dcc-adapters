@@ -5,7 +5,7 @@ USDZ models into USD stages, reads back their meshes, UVs, materials and
 textures, composes scenes (references, payloads, sublayers, variants, lights,
 cameras, animation) and packages self-contained USDZ files.
 
-Runs on macOS (Apple Silicon) and Windows x64. It needs no DCC application:
+Runs on macOS (Apple Silicon), Windows x64 and Linux x86_64. It needs no DCC application:
 the package carries Pixar's `usd-core` 26.8 (`pxr`).
 
 ## With Meshy DCC

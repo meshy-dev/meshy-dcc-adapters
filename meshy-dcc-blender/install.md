@@ -10,7 +10,7 @@ selected Blender interpreter. It never controls Blender's UI.
 - **Blender:** 4.5 or newer. Both the Python/startup-hook path and the
   Blender Extensions ZIP require Blender 4.5 or newer.
 - **Python:** Blender's selected bundled interpreter, Python 3.7 or newer.
-- **meshy-dcc-core:** `>=0.2.0,<0.5.0` in that exact interpreter.
+- **meshy-dcc-core:** `>=0.4.3,<0.5.0` in that exact interpreter.
 - **Platforms:** Windows, macOS, and Linux.
 - **Permissions:** write access to the selected version's user `scripts/startup`
   directory and the user receipt directory.
@@ -35,11 +35,35 @@ blender --python-use-system-env
 
 | Adapter | meshy-dcc-core | Blender | Python | Platforms |
 |---|---|---|---|---|
-| Current `0.1.x` | `>=0.2.0,<0.5.0` | `4.5+` startup hook and Extension ZIP | `3.7+` | Windows, macOS, Linux |
+| Current `0.1.x` | `>=0.4.3,<0.5.0` | `4.5+` startup hook and Extension ZIP | `3.7+` | Windows, macOS, Linux |
 
 The adapter declares no upper Python bound: it runs on Python 3.13 (Blender
 5.x) as long as its dependencies are visible to the interpreter. Newer
 interpreters are reported as beyond the tested maximum, not rejected.
+
+## Linux
+
+`meshy-dcc install --dcc-type blender` installs the Linux x86_64 extension
+(glibc 2.28 or newer) into Blender's user extensions. Blender is found in
+`/usr/bin`, `/usr/local/bin`, `/snap/bin`, `/opt/blender*/`, `~/blender*/`,
+`~/Applications/blender*/` and Steam's `~/.local/share/Steam`; pass
+`--dcc-path` for anything else, or when more than one is found.
+
+Tested on Ubuntu 22.04 with the official 4.5.18 and 5.2.6 archives unpacked in
+`/opt`, on a virtual display: install, start, importing a textured GLB and
+reading it back (triangles, size, texture), the error for a file that is not a
+model, saving, stop and removal. The Snap, Steam, Flatpak and distribution
+builds are not tested. Neither is a desktop session, or Blender on Rocky Linux
+8, where only Core's library was loaded. Ubuntu's own `blender` package is
+older than 4.5 in 22.04 and 24.04 and is refused.
+
+To remove it, quit Blender and run:
+
+```bash
+blender --command extension remove user_default.meshy_dcc_blender
+rm ~/.local/share/meshy-dcc/installs/blender.json
+rm ~/.meshy-dcc/registry/launch-plans/blender.json
+```
 
 ## Host support boundary
 

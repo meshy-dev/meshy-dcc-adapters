@@ -24,6 +24,8 @@ SCENE_IMPORT_CAPABILITY: dict[str, Any] = {
     "formats": list(FORMATS),
     # Cinema 4D 2027.1 kept the tracks of animated glTF and FBX files.
     "accepts_animation": True,
+    # Several animations in one file were not checked.
+    "accepts_multiple_animations": False,
     "max_file_size_mb": MAX_FILE_SIZE_MB,
     "supports_project_open_options": False,
 }
