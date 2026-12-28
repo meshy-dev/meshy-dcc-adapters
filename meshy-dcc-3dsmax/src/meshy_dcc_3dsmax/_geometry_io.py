@@ -149,6 +149,9 @@ def import_geometry_file(
                 problems.extend(_size_warnings(runtime, not automatic))
     finally:
         if automatic and options.get("units") and _resume_automatic_units(runtime):
+            if system_unit is not None:
+                # The next best thing: right for as long as the scene keeps its unit.
+                _apply_options(runtime, _FBX_IMPORT_SETTERS, [("ConvertUnit", system_unit)])
             problems.append(
                 "Importing with units='{}' ended 3ds Max's automatic FBX unit conversion, for your own imports too, "
                 "until 3ds Max is restarted".format(options["units"])

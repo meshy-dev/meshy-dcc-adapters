@@ -726,6 +726,7 @@ def test_a_unit_named_by_the_caller_that_stays_is_reported(host, tmp_path):
     result = _import_fbx(host, tmp_path, units="m")
 
     assert any("until 3ds Max is restarted" in w for w in result["data"]["warnings"])
+    assert host.import_by_hand("inches") == "in"
 
 
 def test_a_setting_that_cannot_be_read_is_reported_not_guessed(host, load):
