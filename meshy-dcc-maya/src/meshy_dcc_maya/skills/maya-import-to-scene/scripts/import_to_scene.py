@@ -713,7 +713,7 @@ def _import_asset(  # noqa: PLR0913
                     code=ImportWarningCode.MISSING_TEXTURES, message="Maya could not list the imported textures"
                 )
             )
-        else:
+        elif fmt == "fbx":
             set_data_texture_spaces(cmds, new_files)
         if renamed_bones:
             import_warnings.append(

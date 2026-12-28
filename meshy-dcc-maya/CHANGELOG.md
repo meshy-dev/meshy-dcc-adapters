@@ -10,7 +10,7 @@
 - Importing a rig next to one with the same bone names, or the same model twice, keeps the bone names and leaves the
   existing rig, its animation and the Time Editor content alone.
 - An import that fails leaves nothing in the scene.
-- Maya reads imported normal, metalness and roughness maps as raw data to prevent dark patches on the model.
+- Maya reads normal, metalness and roughness maps from FBX files as raw data to prevent dark patches on the model.
 - FBX imports check that Maya cleared the previous take before reading a new file. The geometry tool reports an error if the import adds nothing.
 - When you import without animation, Maya warns you if any imported motion remains.
 - Exporting an FBX restores your export settings, even if the export fails.

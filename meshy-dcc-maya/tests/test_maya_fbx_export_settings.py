@@ -111,7 +111,7 @@ def test_export_restoration_is_checked_and_continues_after_rejection(tmp_path, c
     assert "FBXExportCameras" in caplog.text
     assert mel.settings == dict(saved, FBXExportCameras=True)
     assert "FBXExportBakeComplexStart" not in mel.writes
-    assert "FBXExportFileVersion" not in mel.writes
+    assert mel.exported["FBXExportFileVersion"] == "FBX202000"
 
 
 def test_invalid_export_parameters_leave_maya_alone(tmp_path):
@@ -141,3 +141,14 @@ def test_export_does_not_change_an_unreadable_file_version(tmp_path, previous):
     assert not result["success"]
     assert not mel.writes
     assert mel.exported is None
+
+
+@pytest.mark.parametrize("version", [None, "FBX201400"])
+def test_export_version_is_independent_of_the_previous_preset(tmp_path, version):
+    mel = ExportMel(tmp_path / "out.fbx")
+    before = dict(mel.settings)
+    result = export(mel, **({"fbx_version": version} if version else {}))
+    assert result["success"], result
+    assert mel.exported["FBXExportFileVersion"] == (version or "FBX202000")
+    assert result["context"]["applied_options"]["FBXExportFileVersion"] == mel.exported["FBXExportFileVersion"]
+    assert mel.settings == before

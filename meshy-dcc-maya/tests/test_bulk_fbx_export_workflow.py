@@ -69,6 +69,8 @@ def test_ten_spheres_transform_select_export_fbx_mocked(tmp_path: Path) -> None:
         cmds_exp.pluginInfo.return_value = False
 
         def _mel_eval(command: str):
+            if command == "FBXExportFileVersion -q":
+                return "FBX201400"
             if command.endswith(" -q"):
                 return False
             if command.startswith("FBXExport -f "):

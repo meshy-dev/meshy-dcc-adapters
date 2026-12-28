@@ -57,6 +57,7 @@ tools:
         default: false
       fbx_version:
         type: string
+        default: FBX202000
         enum:
         - FBX202000
         - FBX201900

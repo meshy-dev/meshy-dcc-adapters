@@ -24,7 +24,7 @@ _VALID_UP_AXES = ("y", "z")
 
 #: Allowed values for ``fbx_version``.  Tracks the FBX SDK version
 #: strings the plugin has shipped with for at least the last 4 Maya LTS
-#: cycles.  ``None`` means "leave the plugin default in place".
+#: cycles, newest first. Use the newest supported version unless explicitly pinned.
 _VALID_FBX_VERSIONS = (
     "FBX202000",
     "FBX201900",
@@ -119,8 +119,7 @@ def _fbx_options(
         options["FBXExportBakeComplexStep"] = step
     if up_axis is not None:
         options["FBXExportUpAxis"] = up_axis
-    if fbx_version is not None:
-        options["FBXExportFileVersion"] = fbx_version
+    options["FBXExportFileVersion"] = fbx_version or _VALID_FBX_VERSIONS[0]
     # Preserve the string booleans in the existing applied_options result.
     return {key: str(value).lower() if isinstance(value, bool) else value for key, value in options.items()}
 
@@ -228,11 +227,11 @@ def export_fbx(  # noqa: PLR0913 — parameter set is the public contract
         Override Maya's playback range when ``bake_animation`` is on.
         ``None`` falls back to the current playback range.
     up_axis
-        ``"y"`` or ``"z"``.  ``None`` = leave plugin default.
+        ``"y"`` or ``"z"``. Omit to keep the current FBX up axis.
     embed_media
         Embed referenced textures in the FBX.
     fbx_version
-        One of :data:`_VALID_FBX_VERSIONS`; e.g. ``"FBX202000"``.
+        One of :data:`_VALID_FBX_VERSIONS`. Defaults to ``"FBX202000"``.
     ascii
         Write the FBX in ASCII format (debugging) instead of binary.
     cameras, lights, constraints, smoothing_groups, triangulate, instances, tangents_binormals

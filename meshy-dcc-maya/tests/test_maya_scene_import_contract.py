@@ -1261,3 +1261,23 @@ def test_unavailable_texture_list_does_not_discard_the_import(tmp_path):
     assert result["success"], result
     assert result["context"]["imported_nodes"] == ["|Golem"]
     assert result["context"]["warnings"][0]["code"] == "missing_textures"
+
+
+@pytest.mark.parametrize("fmt", ["ma", "mb"])
+def test_native_scene_keeps_authored_color_space_when_copying_texture(tmp_path, fmt):
+    cmds = FakeCmds(adds=["|Golem"], project=tmp_path / "project")
+    texture = tmp_path / "roughness.png"
+    texture.write_bytes(b"map")
+
+    def read(*args, **kwargs):
+        cmds._file(*args, **kwargs)
+        cmds.add_file_node("roughness", str(texture))
+        cmds.attrs["roughness.colorSpace"] = "sRGB"
+
+    cmds.file.side_effect = read
+    cmds.listConnections.return_value = ["shader.specularRoughness"]
+    result = _call(cmds, **_standard_request(_model(tmp_path, "." + fmt), fmt))
+    assert result["success"], result
+    assert cmds.attrs["roughness.colorSpace"] == "sRGB"
+    assert "roughness.ignoreColorSpaceFileRules" not in cmds.attrs
+    assert cmds.attrs["roughness.fileTextureName"] == str(tmp_path / "project/sourceimages/Stone_Golem/roughness.png")
