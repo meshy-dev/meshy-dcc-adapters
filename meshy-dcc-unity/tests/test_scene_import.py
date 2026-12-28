@@ -623,6 +623,14 @@ def test_a_missing_clip_is_reported_without_its_name(unity, download):
     ]
 
 
+@pytest.mark.parametrize("names", [["Walking", 1], [["Walking"]], [None], "Walking", {"a": 1}, None])
+def test_anything_but_a_list_of_names_counts_as_not_given(unity, download, names):
+    fields, warnings = _import_animated(unity, download, ["Walking"], animation_names=names)
+
+    assert fields == {"imported_animations": ["Walking"], "imported_animation_count": 1}
+    assert warnings == []
+
+
 def test_no_clip_is_imported_when_the_caller_wants_none(unity, download):
     fields, warnings = _import_animated(
         unity, download, ["rest"], animation=False, animation_names=[]

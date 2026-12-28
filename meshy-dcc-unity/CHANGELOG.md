@@ -9,6 +9,9 @@
 - `--dcc-path` also takes the folder of one Editor version, as Unity Hub lays it out on Linux.
 - Importing a model with several animations reports which clips arrived, and warns when some are missing.
 - With `extra.animation: false` no animation clip is imported; the skeleton and skin stay.
+- `extra.animation_names` counts as not given unless it is a list of strings, so one wrong entry can no longer fail an
+  import.
+- The skills name the Meshy DCC Core version they need.
 - Requires Meshy DCC Core 0.4.3.
 
 ## 0.1.5 (2026-12-25)

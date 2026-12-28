@@ -614,6 +614,10 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
                 "extra.animation false was ignored: Unity imports the animation clips the file has",
             )
         )
+    names = extra.get("animation_names")
+    if not isinstance(names, list) or not all(isinstance(given, str) for given in names):
+        # Anything but a list of names counts as not given.
+        extra = {**extra, "animation_names": None}
     animation_fields, animation_warnings = check_imported_animations(animations, extra)
     warnings.extend(animation_warnings)
     outcome = ImportToSceneResult(
