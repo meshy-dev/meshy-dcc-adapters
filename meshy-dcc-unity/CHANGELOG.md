@@ -10,6 +10,13 @@
 - Waiting for a Unity test run no longer creates a new object on every Editor update. The objects of a run are removed
   when it ends and before a script reload.
 - An idle Editor no longer parses the stored jobs on every update.
+- Importing a model with several animations reports which clips arrived, and warns when some are missing.
+- With `extra.animation: false` no animation clip is imported; the skeleton and skin stay.
+- `extra.animation_names` counts as not given unless it is a list of strings, so one wrong entry can no longer fail an
+  import.
+- An import that Unity refuses because scripts started compiling is reported as `editor_busy`, not `import_failed`.
+- The skills name the Meshy DCC Core version they need.
+- Requires Meshy DCC Core 0.4.3.
 
 ## 0.1.5 (2026-12-25)
 

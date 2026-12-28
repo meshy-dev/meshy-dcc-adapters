@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional, Sequence
 # Import third-party modules
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
 
-from meshy_dcc_maya._fbx_rig import fbx_import_settings
+from meshy_dcc_maya._fbx_rig import SceneSnapshot, TakeSelectionError, fbx_import_settings, set_data_texture_spaces
 
 logger = logging.getLogger(__name__)
 
@@ -134,6 +134,7 @@ def import_fbx(  # noqa: PLR0913 — public skill contract
             )
 
         before = cmds.ls(long=True) or []
+        snapshot = SceneSnapshot(cmds)
 
         import_kwargs: Dict[str, Any] = {
             "i": True,  # invariant alias for `import=True`
@@ -152,6 +153,8 @@ def import_fbx(  # noqa: PLR0913 — public skill contract
         try:
             with fbx_import_settings(mel, animation=True, take_index=take, generate_log=generate_log):
                 cmds.file(normalized, **import_kwargs)
+        except TakeSelectionError as exc:
+            return skill_error(str(exc), "import_failed", path=normalized)
         except RuntimeError as exc:
             return skill_exception(
                 exc,
@@ -161,6 +164,9 @@ def import_fbx(  # noqa: PLR0913 — public skill contract
 
         after = cmds.ls(long=True) or []
         new_long = _select_difference(before, after)
+        if not new_long:
+            return skill_error("Import added nothing", "nothing_imported", path=normalized)
+        set_data_texture_spaces(cmds, snapshot.new_files(new_long) or [])
         new_short = sorted({_short_name(n) for n in new_long})
 
         # Optional re-grouping of new top-level transforms.

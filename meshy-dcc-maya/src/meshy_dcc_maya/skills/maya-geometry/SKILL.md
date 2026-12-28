@@ -66,9 +66,15 @@ When handing FBX to **another Maya year** or a different DCC, treat these fields
 | `start_frame` / `end_frame` | Set explicitly to the bake window you need for production; do not rely on UI playback range alone. |
 | `up_axis` | Set `y` or `z` explicitly when your pipeline requires a fixed world orientation. |
 
-The `export_fbx` script resets the FBX plugin option store (`FBXResetExport`) before export and returns `applied_options` plus `size_bytes` in the success envelope for audit and regression triage.
+`export_fbx` saves the settings it changes and restores them after each export,
+including failed attempts. If it cannot read a required setting, it stops
+before changing any options. A successful result includes `applied_options`
+and `size_bytes`.
 
 ## Import acceptance
+
+`import_fbx` reports `nothing_imported` if Maya reads the file without adding
+any nodes. Check that the file is complete before trying again.
 
 `import_file` loads the required translator plugin for FBX (`fbxmaya`), OBJ
 (`objExport`), Alembic (`AbcImport`), and USD/USDA/USDC (`mayaUsdPlugin`).

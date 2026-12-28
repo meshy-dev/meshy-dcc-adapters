@@ -648,7 +648,7 @@ tools:
       Takes path (with parent_path and name), or a standard scene import request (descriptor,
       material_mode, placement, target_collection, skip_existing, extra): then the file and the
       files it needs are copied into the project's imports folder first (glb, gltf, fbx and usdz
-      only; loose USD layers are refused there), the component goes in
+      only; loose USD layers are refused there, and so is an animated FBX or USDZ), the component goes in
       /project1 with a numbered name when its name is taken, and the result lists it in
       imported_nodes with warnings. Refuses URLs, other file types and glTF files that point
       outside their folder.
@@ -684,7 +684,10 @@ tools:
         placement: {type: object, additionalProperties: true}
         target_collection: {type: string}
         skip_existing: {type: boolean}
-        extra: {type: object, additionalProperties: true}
+        extra:
+          type: object
+          additionalProperties: true
+          description: animation (the model is animated; GLB or glTF only), animation_names (the names in the file, to check them; naming any says the same).
     output_schema:
       type: object
       required: [success, message, context]

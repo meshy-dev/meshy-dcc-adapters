@@ -22,6 +22,7 @@ SCENE_IMPORT_CAPABILITY: Dict[str, Any] = {
     # a real editor. USD needs the USD Importer plugin and is not declared.
     "formats": ["glb", "fbx"],
     "accepts_animation": True,
+    "accepts_multiple_animations": True,
     # The import runs on the editor thread within one call, which the caller
     # ends after 120 s.
     "max_file_size_mb": 256,

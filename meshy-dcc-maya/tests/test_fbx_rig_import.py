@@ -799,3 +799,19 @@ def test_an_older_request_is_one_plain_import(scene, tmp_path, extra):
     assert not any("animation" in key for key in result["context"].get("extra", result["context"]))
     # Without a word about animation, Maya's importer still brings in the last take.
     assert set(scene.animated().values()) == (set() if extra else {"Jump: high"})
+
+
+def test_locked_curve_does_not_discard_static_rig(scene, tmp_path, monkeypatch):
+    scene.lists_takes = False
+    delete = scene.delete
+
+    def reject_curves(nodes):
+        if _types(scene, "animCurve"):
+            raise RuntimeError("locked")
+        delete(nodes)
+
+    monkeypatch.setattr(scene, "delete", reject_curves)
+    result = _import(scene, tmp_path, takes=[("rest", 1 / 30)], extra={"animation": False, "skeletal": True})
+    assert result["success"] is True, result
+    assert len(_types(scene, "skinCluster")) == 1
+    assert any("animation" in warning["message"] for warning in result["context"]["warnings"])
