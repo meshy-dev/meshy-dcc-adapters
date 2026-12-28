@@ -52,11 +52,13 @@ from meshy_dcc_core.skill import skill_entry, skill_error, skill_success
 # Import local modules
 from meshy_dcc_maya._fbx_rig import (
     SceneSnapshot,
+    TakeSelectionError,
     delete_animation,
     fbx_import_settings,
     file_takes,
     has_animation_keys,
     import_rig,
+    set_data_texture_spaces,
     without_animation_names,
 )
 from meshy_dcc_maya.meshy_import import node_name
@@ -473,7 +475,7 @@ def _import_asset(  # noqa: PLR0913
     source_unit: Optional[str] = None,
     source_up_axis: Optional[str] = None,
     require_semantics: bool = False,
-    after_import: Optional[Callable[[Any, List[str]], List[ImportWarning]]] = None,
+    after_import: Optional[Callable[[Any, List[str], List[str]], List[ImportWarning]]] = None,
     animation: Optional[bool] = None,
     skeletal: bool = False,
     animation_names: Sequence[str] = (),
@@ -526,7 +528,7 @@ def _import_asset(  # noqa: PLR0913
         Refuse to import (instead of warning) when the source unit or up axis
         is undeclared for a format that cannot carry that metadata.
     after_import
-        Called with ``cmds`` and the new nodes before anything is grouped or
+        Called with ``cmds``, the new nodes and their file nodes before anything is grouped or
         moved; its warnings land in ``import_warnings``.
     animation
         Whether an FBX file has animation to import. ``None`` when the caller
@@ -681,8 +683,8 @@ def _import_asset(  # noqa: PLR0913
                     )
                 else:
                     read_file(normalized)
-                    if animation is False:
-                        delete_animation(cmds, snapshot.new_nodes())
+            if animation is False and not delete_animation(cmds, snapshot.new_nodes()):
+                semantics["warnings"].append("Maya could not remove all imported animation curves.")
         # The Time Editor steps come after the last file is read.
         time_warnings.append(_restore_scene_time_settings(cmds, time_before) or "")
         semantics["warnings"].extend([warning for warning in time_warnings if warning][:1])
@@ -703,7 +705,16 @@ def _import_asset(  # noqa: PLR0913
         new_short = sorted({_short_name(n) for n in new_long})
         top_nodes = _top_level_transforms(new_long, cmds)
         # Before grouping or parenting moves the new nodes away from these paths.
-        import_warnings = after_import(cmds, new_long) if after_import is not None else []
+        new_files = snapshot.new_files(new_long)
+        import_warnings = after_import(cmds, new_long, new_files or []) if after_import is not None else []
+        if new_files is None:
+            import_warnings.append(
+                ImportWarning(
+                    code=ImportWarningCode.MISSING_TEXTURES, message="Maya could not list the imported textures"
+                )
+            )
+        elif fmt == "fbx":
+            set_data_texture_spaces(cmds, new_files)
         if renamed_bones:
             import_warnings.append(
                 ImportWarning(
@@ -802,7 +813,9 @@ def _import_asset(  # noqa: PLR0913
             _restore_scene_time_settings(cmds, time_before)
             reason = str(exc)
             return skill_error(
-                "The file could not be imported, so nothing was added to the scene",
+                reason
+                if isinstance(exc, TakeSelectionError)
+                else "The file could not be imported, so nothing was added to the scene",
                 "import_failed",
                 _meta=_error_meta(exc),
                 host_message=without_animation_names(reason, normalized, animation_names) if fmt == "fbx" else reason,
@@ -960,10 +973,10 @@ def _missing_textures(problems: List[str]) -> List[ImportWarning]:
     ]
 
 
-def _keep_file_textures(cmds: Any, new_long: List[str], target_dir: Callable[[], str]) -> List[ImportWarning]:
+def _keep_file_textures(cmds: Any, files: List[str], target_dir: Callable[[], str]) -> List[ImportWarning]:
     """Copy every texture a new ``file`` node reads into the project and repoint the node."""
     problems = []
-    for node in cmds.ls(new_long, type="file") or []:
+    for node in files:
         plug = "{}.fileTextureName".format(node)
         path = cmds.getAttr(plug)
         if not path:
@@ -1293,10 +1306,10 @@ def _import_descriptor(  # noqa: PLR0913
             folder.append(_texture_dir(cmds, desc.asset_id))
         return folder[0]
 
-    def check_import(cmds: Any, new_long: List[str]) -> List[ImportWarning]:
+    def check_import(cmds: Any, new_long: List[str], files: List[str]) -> List[ImportWarning]:
         # The nodes are in the scene by now, so an error here is a warning, not a failed import.
         try:
-            warnings = _keep_file_textures(cmds, new_long, target_dir)
+            warnings = _keep_file_textures(cmds, files, target_dir)
         except Exception as exc:  # noqa: BLE001
             warnings = [
                 ImportWarning(

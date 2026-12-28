@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Se
 
 from meshy_dcc_core.fbx_takes import FbxParseError, FbxTake, list_takes, split_takes
 
-from meshy_dcc_maya._mutation import all_node_uuids
+from meshy_dcc_maya._mutation import all_node_uuids, node_uuid
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +33,14 @@ _NO_TAKE = 0
 _LAST_TAKE = -1
 #: The FBX setting that holds the choice; empty for the last take.
 _TAKE = 'FBXProperty "Import|IncludeGrp|Animation|ExtraGrp|Take"'
+_ANIMATION = 'FBXProperty "Import|IncludeGrp|Animation"'
+_DEFORMATION = 'FBXProperty "Import|IncludeGrp|Animation|Deformation"'
 _AUTO_UNITS = 'FBXProperty "Import|AdvOptGrp|UnitsGrp|DynamicScaleConversion"'
 _UNIT = 'FBXProperty "Import|AdvOptGrp|UnitsGrp|UnitsSelector"'
+
+
+class TakeSelectionError(RuntimeError):
+    """Maya did not clear the take selected in the import dialog."""
 
 
 class RigImport(NamedTuple):
@@ -62,15 +68,15 @@ def fbx_import_settings(
 ) -> Iterator[None]:
     """Import with known FBX settings, and give the user's own back afterwards."""
     if take_index is None:
-        take_index = _LAST_TAKE if animation else _NO_TAKE
+        take_index = _LAST_TAKE
     take_index = int(take_index)
     # Maya has just one FBXPushSettings slot. Another tool may already own it.
     options = {
         "FBXImportMode": "add",
         # Index zero alone can still leave animation enabled.
-        'FBXProperty "Import|IncludeGrp|Animation"': take_index != _NO_TAKE,
+        _ANIMATION: animation and take_index != _NO_TAKE,
         # The parent switch overrides both Skins and Shapes, even when they are on.
-        'FBXProperty "Import|IncludeGrp|Animation|Deformation"': True,
+        _DEFORMATION: True,
         "FBXImportSkins": True,
         "FBXImportShapes": True,
         # Maya's defaults for the bones and normals of a file.
@@ -88,11 +94,17 @@ def fbx_import_settings(
     if not saved[_AUTO_UNITS]:
         # The manual target is editable only after restoring the automatic switch.
         saved[_UNIT] = mel.eval(_UNIT + " -q")
+    # Restore both children while the parent is still enabled.
+    saved[_DEFORMATION] = saved.pop(_DEFORMATION)
+    saved[_ANIMATION] = saved.pop(_ANIMATION)
     take = mel.eval(_TAKE + " -q")
     try:
         for name, value in options.items():
             _set_option(mel, name, value)
-        _set_take(mel, take_index)
+        if take_index == _LAST_TAKE:
+            _select_last_take(mel)
+        else:
+            _set_take(mel, take_index)
         yield
     finally:
         # A rejected setting must not prevent restoring the others or hide an import error.
@@ -141,6 +153,19 @@ def _restore_take(mel: Any, take: str) -> None:
         logger.warning("Could not restore the take that the FBX import settings had")
 
 
+def _select_last_take(mel: Any) -> None:
+    # A stale dialog selection can prevent Maya from reading a different file.
+    # Retry just the setting, before any nodes have been added to the scene.
+    try:
+        for _ in range(2):
+            _set_take(mel, _LAST_TAKE)
+            if mel.eval(_TAKE + " -q") == "":
+                return
+    except RuntimeError as exc:
+        raise TakeSelectionError("Maya could not select the last FBX take.") from exc
+    raise TakeSelectionError("Maya could not clear the previous FBX take. Check Take in the FBX import dialog.")
+
+
 def _set_take(mel: Any, index: int) -> None:
     mel.eval("FBXImportSetTake -takeIndex {}".format(index))
 
@@ -186,6 +211,22 @@ class SceneSnapshot:
         # Maya has nodes that its commands do not show; those are its own.
         return [value for value in all_node_uuids() if value not in self._nodes and self._cmds.ls(value)]
 
+    def new_files(self, imported: Sequence[str]) -> Optional[List[str]]:
+        """A renamed existing file node can appear in the name difference."""
+        try:
+            candidates = self._cmds.ls(list(imported), type="file") or []
+        except RuntimeError:
+            logger.warning("Could not list the imported file nodes")
+            return None
+        files = []
+        for node in candidates:
+            try:
+                if node_uuid(self._cmds, node) not in self._nodes:
+                    files.append(node)
+            except RuntimeError:
+                logger.warning("Could not identify an imported texture")
+        return files
+
     def remove_new(self) -> None:
         """Take out everything added since."""
         for step in self.undo:
@@ -193,6 +234,33 @@ class SceneSnapshot:
         _best_effort(lambda: delete_nodes(self._cmds, self.new_nodes()))
         for namespace in sorted(self._list_namespaces() - self._namespaces, key=len, reverse=True):
             _best_effort(self._cmds.namespace, removeNamespace=":" + namespace, deleteNamespaceContent=True)
+
+
+def set_data_texture_spaces(cmds: Any, files: Sequence[str]) -> None:
+    """Read data maps without applying the input colour transform."""
+    for node in files:
+        try:
+            if _is_data_texture(cmds, node):
+                cmds.setAttr(node + ".colorSpace", "Raw", type="string")
+                cmds.setAttr(node + ".ignoreColorSpaceFileRules", 1)
+        except RuntimeError as exc:
+            logger.warning("Could not set a data texture to Raw: %s", type(exc).__name__)
+
+
+def _is_data_texture(cmds: Any, node: str) -> bool:
+    """Use shader connections, not filenames. Leave mixed colour/data maps alone."""
+    data = False
+    for plug in cmds.listConnections(node, source=False, destination=True, plugs=True) or []:
+        target, _, attr = plug.rpartition(".")
+        if attr in {"color", "baseColor", "diffuseColor", "emissionColor", "incandescence"}:
+            return False
+        if attr in {"normalCamera", "metalness", "metallic", "roughness", "specularRoughness"}:
+            data = True
+        elif attr == "bumpValue" and cmds.objectType(target) in {"bump2d", "bump3d"}:
+            data = True
+        elif attr == "input" and cmds.objectType(target) == "aiNormalMap":
+            data = True
+    return data
 
 
 def _best_effort(command: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
@@ -217,12 +285,21 @@ def delete_nodes(cmds: Any, uuids: Sequence[str]) -> None:
                 _best_effort(cmds.delete, node)
 
 
-def delete_animation(cmds: Any, uuids: Sequence[str]) -> None:
+def delete_animation(cmds: Any, uuids: Sequence[str]) -> bool:
     """Delete the curves among the nodes *uuids*.
 
     Maya can import motion whatever its settings are when the FBX lists no takes.
     """
-    delete_nodes(cmds, _curves(uuids))
+    curves = _curves(uuids)
+    if not curves:
+        return True
+    delete_nodes(cmds, curves)
+    # A batch delete can also silently skip unlocked curves beside a locked one.
+    remaining = _curves(curves)
+    for value in remaining:
+        for node in cmds.ls(value, long=True) or []:
+            _best_effort(cmds.delete, node)
+    return not remaining or not _curves(remaining)
 
 
 def _curves(uuids: Sequence[str]) -> List[str]:
@@ -272,7 +349,7 @@ def import_rig(  # noqa: PLR0913
     # The skeleton comes without animation first, and the takes go onto it afterwards.
     with fbx_import_settings(mel, False) if several else contextlib.nullcontext():
         space, nodes = _read_apart(cmds, read_file, path)
-    if several or not animation:
+    if several:
         delete_animation(cmds, nodes)
         nodes = [value for value in nodes if cmds.ls(value)]
     #: The file's own path of each node, which is the same in every copy.

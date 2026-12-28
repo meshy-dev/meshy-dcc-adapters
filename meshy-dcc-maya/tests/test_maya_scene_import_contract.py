@@ -131,12 +131,17 @@ class FakeCmds(MagicMock):
         return {uuid: node for uuid, node in self.uuids().items() if self._object_type(node) == "animCurve"}
 
     def _ls(self, *args, **kwargs):
+        if args and kwargs.get("uuid"):
+            names = args[0] if isinstance(args[0], list) else args
+            return [uid for uid, name in self.uuids().items() if name in names]
         if not args and kwargs.get("type") == "animCurve":
             # With no objects, Maya can return names even when uuid=True.
             return list(self.curves().values())
         uuids = self.uuids()
         if args and isinstance(args[0], str) and args[0] in uuids:
             return [uuids[args[0]]]
+        if args and isinstance(args[0], str) and args[0].startswith("uuid-"):
+            return []
         if args and isinstance(args[0], (list, tuple)):
             found = [self._find(uuids.get(name, name)) for name in args[0]]
             if "type" in kwargs:
@@ -1078,3 +1083,201 @@ def test_manual_meters_in_a_meter_scene_keeps_the_model_at_its_authored_size(tmp
     assert result["context"]["extra"]["target_unit"] == "m"
     assert heights_cm == [99.95]
     assert mel.settings == before
+
+
+@pytest.mark.parametrize("request_kind", ["static", "default", "legacy", "geometry"])
+@pytest.mark.parametrize("ignored", [0, 1, 2])
+def test_default_take_is_verified_before_import(tmp_path, request_kind, ignored):
+    mel = FakeMel()
+    mel.settings["take"] = "Previous"
+    mel.takes = ["Previous"]
+    before = dict(mel.settings)
+    cmds = FakeCmds(adds=["|Golem"])
+    path = _model(tmp_path)
+    evaluate = mel.eval
+    indices = []
+
+    def select(command):
+        if command.startswith("FBXImportSetTake"):
+            indices.append(int(command.split()[-1]))
+            if len(indices) <= ignored:
+                return None
+        return evaluate(command)
+
+    mel.eval = select
+    if request_kind == "geometry":
+        result = load_and_call_with_mel("maya-geometry/scripts/import_fbx.py", cmds, mel, path=path)
+    elif request_kind == "legacy":
+        result = _call(cmds, mel, asset={"path": path, "format": "fbx"})
+    else:
+        request = _standard_request(path, "fbx")
+        request["extra"] = {"animation": False} if request_kind == "static" else {}
+        result = _call(cmds, mel, **request)
+
+    assert indices == [-1] * min(ignored + 1, 2)
+    assert mel.settings == before
+    assert result["success"] is (ignored < 2), result
+    assert cmds.file.call_count == int(ignored < 2)
+    if ignored == 2:
+        assert "take" in result["message"].lower()
+        assert "Previous" not in str(result)
+
+
+@pytest.mark.parametrize("skins", [True, False])
+def test_restore_deformation_children_while_parent_is_enabled(tmp_path, skins):
+    mel = FakeMel()
+    mel.settings["FBXImportSkins"] = skins
+    before = dict(mel.settings)
+    evaluate = mel.eval
+
+    def set_child(command):
+        if command.startswith(("FBXImportSkins -v", "FBXImportShapes -v")) and not mel.settings[DEFORMATION]:
+            raise RuntimeError("Deformed Models is disabled")
+        return evaluate(command)
+
+    mel.eval = set_child
+    _call(FakeCmds(adds=["|Golem"]), mel, **_standard_request(_model(tmp_path), "fbx"))
+    assert mel.settings == before
+
+
+@pytest.mark.parametrize("obstacle", ["locked", "referenced", "partial", "ignored"])
+def test_static_import_finishes_even_if_maya_rejects_curve_deletion(tmp_path, obstacle):
+    cmds = FakeCmds(adds=["|Golem", "blocked", "free", "other"])
+    cmds.nodes.append("existing")
+    cmds.types.update(dict.fromkeys(["blocked", "free", "other", "existing"], "animCurve"))
+
+    def delete(nodes):
+        if isinstance(nodes, str):
+            nodes = [nodes]
+        if "blocked" in nodes:
+            if obstacle == "ignored":
+                return
+            if obstacle == "partial" and len(nodes) > 1:
+                cmds.nodes.remove("other")
+            raise RuntimeError(obstacle)
+        for node in nodes:
+            cmds.nodes.remove(node)
+
+    cmds.delete.side_effect = delete
+    request = _standard_request(_model(tmp_path), "fbx")
+    request["extra"]["animation"] = False
+    result = _call(cmds, FakeMel(), **request)
+    assert result["success"] is True, result
+    (warning,) = result["context"]["warnings"]
+    assert "animation" in warning["message"].lower()
+    assert set(cmds.curves().values()) == {"existing", "blocked"}
+    assert result["context"]["imported_nodes"] == ["|Golem"]
+
+
+@pytest.mark.parametrize("existing", [[], ["|Existing"]])
+def test_geometry_rejects_fbx_that_adds_nothing(tmp_path, existing):
+    cmds = FakeCmds(adds=[])
+    cmds.nodes = existing
+    mel = FakeMel()
+    before = dict(mel.settings)
+    result = load_and_call_with_mel(
+        "maya-geometry/scripts/import_fbx.py", cmds, mel, path=_model(tmp_path), group_name="Group"
+    )
+    assert not result["success"]
+    assert result["error"] == "nothing_imported"
+    cmds.group.assert_not_called()
+    assert mel.settings == before
+
+
+def test_take_selection_error_stops_before_the_file_and_restores_the_options(tmp_path):
+    cmds = FakeCmds(adds=["|Golem"])
+    mel = FakeMel()
+    saved = dict(mel.settings)
+    mel.fail = "FBXImportSetTake -takeIndex -1"
+    result = _call(cmds, mel, **_standard_request(_model(tmp_path), "fbx"))
+    assert not result["success"]
+    assert "take" in result["message"].lower()
+    cmds.file.assert_not_called()
+    assert mel.settings == saved
+
+
+@pytest.mark.parametrize("entry", ["scene", "legacy", "geometry"])
+def test_only_new_data_textures_are_read_as_raw(tmp_path, entry):
+    cmds = FakeCmds(adds=["|Golem"], project=tmp_path / "project")
+    cmds.add_file_node("user", "user.png")
+    cmds.attrs["user.colorSpace"] = "sRGB"
+    cmds.curve_ids["user"] = "original-user-id"
+    plugs = {
+        "user": ["shader.metalness"],
+        "renamed": ["shader.metalness"],
+        "normal": ["bump.bumpValue", "list.textures[1]"],
+        "direct": ["shader.normalCamera"],
+        "arnold": ["normalMap.input"],
+        "metal": ["shader.metalness"],
+        "rough": ["shader.specularRoughness"],
+        "packed": ["shader.metalness", "shader.specularRoughness"],
+        "albedo": ["shader.baseColor"],
+        "shared": ["shader.baseColor", "shader.metalness"],
+        "other": ["something.input"],
+    }
+    cmds.types.update(bump="bump2d", normalMap="aiNormalMap")
+    cmds.listConnections.side_effect = lambda node, **kw: plugs.get(node, [])
+    path = _model(tmp_path)
+    texture = tmp_path / "sample.png"
+    texture.write_bytes(b"image")
+
+    def read(*args, **kwargs):
+        cmds._file(*args, **kwargs)
+        cmds.nodes.remove("user")
+        cmds.curve_ids["renamed"] = cmds.curve_ids["user"]
+        for node in plugs:
+            if node != "user":
+                cmds.add_file_node(node, str(texture))
+                cmds.attrs[node + ".colorSpace"] = "sRGB"
+
+    cmds.file.side_effect = read
+    if entry == "geometry":
+        result = load_and_call_with_mel("maya-geometry/scripts/import_fbx.py", cmds, FakeMel(), path=path)
+    elif entry == "legacy":
+        result = _call(cmds, FakeMel(), asset={"path": path, "format": "fbx"})
+    else:
+        result = _call(cmds, FakeMel(), **_standard_request(path, "fbx"))
+    assert result["success"] is True, result
+    for node in ("normal", "direct", "arnold", "metal", "rough", "packed"):
+        assert cmds.attrs[node + ".colorSpace"] == "Raw"
+        assert cmds.attrs[node + ".ignoreColorSpaceFileRules"] == 1
+    assert cmds.attrs["renamed.fileTextureName"] == str(texture)
+    for node in ("user", "renamed", "albedo", "shared", "other"):
+        assert cmds.attrs[node + ".colorSpace"] == "sRGB"
+        assert node + ".ignoreColorSpaceFileRules" not in cmds.attrs
+    cmds.colorManagementPrefs.assert_not_called()
+
+
+def test_unavailable_texture_list_does_not_discard_the_import(tmp_path):
+    cmds = FakeCmds(adds=["|Golem"])
+
+    def ls(*args, **kwargs):
+        if kwargs.get("type") == "file":
+            raise RuntimeError("Could not list file nodes")
+        return cmds._ls(*args, **kwargs)
+
+    cmds.ls.side_effect = ls
+    result = _call(cmds, FakeMel(), **_standard_request(_model(tmp_path), "fbx"))
+    assert result["success"], result
+    assert result["context"]["imported_nodes"] == ["|Golem"]
+    assert result["context"]["warnings"][0]["code"] == "missing_textures"
+
+
+@pytest.mark.parametrize("fmt", ["ma", "mb"])
+def test_native_scene_keeps_authored_color_space_when_copying_texture(tmp_path, fmt):
+    cmds = FakeCmds(adds=["|Golem"], project=tmp_path / "project")
+    texture = tmp_path / "roughness.png"
+    texture.write_bytes(b"map")
+
+    def read(*args, **kwargs):
+        cmds._file(*args, **kwargs)
+        cmds.add_file_node("roughness", str(texture))
+        cmds.attrs["roughness.colorSpace"] = "sRGB"
+
+    cmds.file.side_effect = read
+    cmds.listConnections.return_value = ["shader.specularRoughness"]
+    result = _call(cmds, **_standard_request(_model(tmp_path, "." + fmt), fmt))
+    assert result["success"], result
+    assert cmds.attrs["roughness.colorSpace"] == "sRGB"
+    assert "roughness.ignoreColorSpaceFileRules" not in cmds.attrs
+    assert cmds.attrs["roughness.fileTextureName"] == str(tmp_path / "project/sourceimages/Stone_Golem/roughness.png")
