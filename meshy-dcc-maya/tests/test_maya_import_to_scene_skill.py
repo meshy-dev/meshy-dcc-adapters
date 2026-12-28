@@ -15,19 +15,17 @@ def _make_asset(path: str, fmt: str = "fbx", name: str = "hero") -> dict:
 
 
 def _setup_cmds(before=None, after=None):
-    """Return a mock cmds where ls() returns before first, then after."""
+    """Return a mock cmds where ls() returns before until a file is read, then after."""
     cmds = MagicMock()
     cmds.pluginInfo.return_value = False
     _before = before or []
     _after = after or ["|pCube1", "|pCube1|pCubeShape1"]
-    call_count = [0]
 
     def ls_side_effect(*args, **kwargs):
-        if kwargs.get("long") or (args and args[0] == "-long"):
-            call_count[0] += 1
-            if call_count[0] == 1:
-                return list(_before)
-            return list(_after)
+        if kwargs.get("uuid"):
+            return list(args[0])
+        if kwargs.get("long"):
+            return list(_after if cmds.file.called else _before)
         return []
 
     cmds.ls.side_effect = ls_side_effect
@@ -57,7 +55,7 @@ def test_import_to_scene_fbx_loads_plugin(tmp_path):
 
     assert result["success"] is True, result
     cmds.loadPlugin.assert_called_with("fbxmaya")
-    mel.eval.assert_any_call("FBXResetImport")
+    mel.eval.assert_any_call("FBXImportSetTake -takeIndex -1")
 
 
 def test_import_to_scene_obj_loads_plugin(tmp_path):
@@ -419,14 +417,12 @@ def test_import_to_scene_selection_placement_queries_pivot(tmp_path):
     cmds = _setup_cmds(before=[], after=["|hero"])
     cmds.objectType.return_value = "transform"
     cmds.ls.side_effect = None  # override the closure
-    call_count = [0]
 
     def ls_side_effect(*args, **kwargs):
+        if kwargs.get("uuid"):
+            return list(args[0])
         if kwargs.get("long"):
-            call_count[0] += 1
-            if call_count[0] == 1:
-                return []
-            return ["|hero"]
+            return ["|hero"] if cmds.file.called else []
         if kwargs.get("selection"):
             return ["pSphere1"]
         return []

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.8 (Unreleased)
+
+- An FBX with several animations brings in all of them: one skeleton, and for each animation a Time Editor clip with
+  its name from the file. The first one plays, the others are muted. Before, only the last one arrived.
+- In clip names, characters that Maya does not allow become underscores, and a name in use gets `_2`, `_3` and so on.
+- When fewer animations arrive than you asked for or the file lists, the result says how many.
+- A rig without animations no longer gets curves from its placeholder take.
+- Importing a rig next to one with the same bone names, or the same model twice, keeps the bone names and leaves the
+  existing rig, its animation and the Time Editor content alone.
+- An import that fails leaves nothing in the scene.
+- Requires Meshy DCC Core 0.4.3. With an older one the installer and the plug-in stop and name both versions.
+
+## 0.1.7 (2026-12-28)
+
+- Fixed a problem that could leave an animated FBX model standing still in Maya. If you request animation and Maya imports no curves from a file with keyframes, the connector now warns you.
+- When you ask to import an FBX without animation, the scene tool now leaves out motion even if the file lists no takes.
+- The scene and geometry tools now import skinning, blend shapes and bones even if you turned them off for another file.
+- Both tools restore your FBX import settings, even when an import fails. If Maya no longer accepts your previous take name, the next import uses the last take in the file.
+
 ## 0.1.6 (2026-12-25)
 
 - A failed model import now returns a stable error code, with the exception name when Maya raised one.

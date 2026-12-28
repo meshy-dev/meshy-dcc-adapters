@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import yaml
-from conftest import load_and_call, wire_named_undo_queue
+from conftest import load_and_call, maya_ls, wire_named_undo_queue
 
 SKILL_ROOT = Path(__file__).parents[1] / "src" / "meshy_dcc_maya" / "skills" / "maya-mesh-ops"
 
@@ -39,14 +39,7 @@ def test_loft_sections_is_discoverable_and_verifies_a_polygon_mesh():
         "loft1": "loft-history-new",
     }
 
-    def _loft_ls(*args, **kwargs):
-        if not kwargs.get("uuid"):
-            return list(args)
-        if args:
-            return [uuid_by_node[str(args[0])]]
-        return ["section-a-shape", "section-b-shape"]
-
-    cmds.ls.side_effect = _loft_ls
+    cmds.ls.side_effect = maya_ls(["sectionAShape", "sectionBShape"], uuid_by_node.__getitem__)
 
     result = load_and_call(
         "maya-mesh-ops/scripts/loft_sections.py",
@@ -106,14 +99,7 @@ def test_lathe_profile_verifies_the_polygon_result():
         "revolve1": "lathe-history-new",
     }
 
-    def _lathe_ls(*args, **kwargs):
-        if not kwargs.get("uuid"):
-            return list(args)
-        if args:
-            return [uuid_by_node[str(args[0])]]
-        return ["profile-shape"]
-
-    cmds.ls.side_effect = _lathe_ls
+    cmds.ls.side_effect = maya_ls(["profileShape"], uuid_by_node.__getitem__)
 
     result = load_and_call(
         "maya-mesh-ops/scripts/lathe_profile.py",
@@ -152,14 +138,7 @@ def test_array_instances_reads_back_every_requested_transform():
         "rotorBlade_03Shape": "shape-source",
     }
 
-    def _array_ls(*args, **kwargs):
-        if not kwargs.get("uuid"):
-            return list(args)
-        if args:
-            return [uuid_by_node[str(args[0])]]
-        return ["transform-source", "shape-source"]
-
-    cmds.ls.side_effect = _array_ls
+    cmds.ls.side_effect = maya_ls(["rotorBlade", "rotorBladeShape"], uuid_by_node.__getitem__)
     translations = {
         "rotorBlade": [0.0, 0.0, 0.0],
         "rotorBlade_01": [2.0, 0.0, 0.0],
@@ -227,18 +206,7 @@ def test_array_instances_rejects_source_name_replay_and_rolls_back():
     cmds.xform.return_value = [0.0, 0.0, 0.0]
     cmds.listRelatives.return_value = ["bladeShape"]
     uuid_by_node = {"blade": "transform-source", "bladeShape": "shape-source"}
-    inventory_calls = 0
-
-    def _ls(*args, **kwargs):
-        nonlocal inventory_calls
-        if not kwargs.get("uuid"):
-            return list(args)
-        if args:
-            return [uuid_by_node[str(args[0])]]
-        inventory_calls += 1
-        return ["transform-source", "shape-source"]
-
-    cmds.ls.side_effect = _ls
+    cmds.ls.side_effect = maya_ls(["blade", "bladeShape"], uuid_by_node.__getitem__)
 
     result = load_and_call(
         "maya-mesh-ops/scripts/array_instances.py",
@@ -251,7 +219,7 @@ def test_array_instances_rejects_source_name_replay_and_rolls_back():
     assert result["success"] is False
     assert result["context"]["rollback_attempted"] is True
     assert result["context"]["rollback_verified"] is True
-    assert inventory_calls >= 2
+    assert sum(not call[0] for call in cmds.ls.call_args_list) >= 2
     cmds.undo.assert_called_once_with()
 
 
@@ -270,14 +238,9 @@ def test_loft_sections_rejects_preexisting_mesh_result_and_rolls_back():
         "preExistingLoft": "history-old",
     }
 
-    def _ls(*args, **kwargs):
-        if not kwargs.get("uuid"):
-            return list(args)
-        if args:
-            return [uuid_by_node.get(str(args[0]), "input-{}".format(args[0]))]
-        return ["mesh-transform-old", "mesh-shape-old", "history-old", "input-sectionA", "input-sectionB"]
-
-    cmds.ls.side_effect = _ls
+    cmds.ls.side_effect = maya_ls(
+        [*uuid_by_node, "sectionA", "sectionB"], lambda name: uuid_by_node.get(name, "input-{}".format(name))
+    )
 
     result = load_and_call(
         "maya-mesh-ops/scripts/loft_sections.py",
@@ -306,14 +269,7 @@ def test_lathe_profile_rejects_preexisting_mesh_result_and_rolls_back():
         "preExistingRevolve": "history-old",
     }
 
-    def _ls(*args, **kwargs):
-        if not kwargs.get("uuid"):
-            return list(args)
-        if args:
-            return [uuid_by_node.get(str(args[0]), "profile-input")]
-        return ["mesh-transform-old", "mesh-shape-old", "history-old", "profile-input"]
-
-    cmds.ls.side_effect = _ls
+    cmds.ls.side_effect = maya_ls([*uuid_by_node, "profile"], lambda name: uuid_by_node.get(name, "profile-input"))
 
     result = load_and_call(
         "maya-mesh-ops/scripts/lathe_profile.py",

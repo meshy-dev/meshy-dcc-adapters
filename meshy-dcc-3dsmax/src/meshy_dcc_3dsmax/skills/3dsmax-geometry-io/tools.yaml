@@ -81,7 +81,9 @@ tools:
         units:
           type: string
           enum: [mm, cm, dm, m, km, in, ft, yd]
-          description: Optional FBX ConvertUnit value.
+          description: >-
+            Optional FBX ConvertUnit value for this import. Leave it out to
+            convert to the scene's unit.
         up_axis:
           type: string
           enum: [Y, Z]

@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 import struct
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 # FBX stores absolute time in "KTime" units; one second is exactly this many
 # units, which is what lets non-integer frame rates stay exact.
@@ -136,12 +136,15 @@ def apply_source_timeline(
     runtime: Any,
     file_path: Any,
     fbx_options: Optional[Dict[str, Any]] = None,
+    moves: Callable[[Any], bool] = lambda _path: True,
 ) -> Dict[str, Any]:
     """Align the scene timeline with an FBX file's own time settings.
 
     The report always contains the source settings plus the scene timeline
     before and afterwards, so a caller can see whether frame numbers still line
-    up even when nothing could be aligned.
+    up even when nothing could be aligned. ``moves`` tells whether anything in
+    the file moves; without that, frame numbers mean nothing and a timeline
+    left as it was needs no warning.
     """
     options = fbx_options or {}
     mode = str(options.get("timeline_mode") or "source")
@@ -165,10 +168,11 @@ def apply_source_timeline(
         report["mode"] = mode
 
     if options.get("include_animation") is False:
-        report["warnings"].append(
-            "FBX animation is not imported (include_animation=false); the scene timeline was left unchanged"
-        )
-        return _finish_timeline_report(runtime, report)
+        if moves(file_path):
+            report["warnings"].append(
+                "FBX animation is not imported (include_animation=false); the scene timeline was left unchanged"
+            )
+        return _finish_timeline_report(runtime, report, frames_matter=False)
     if source is None or not source.get("frame_rate"):
         before = report["scene_before"]
         report["warnings"].append(
@@ -182,7 +186,7 @@ def apply_source_timeline(
         report["warnings"].append(_no_animation_warning(source))
         return _finish_timeline_report(runtime, report)
     if mode == "off":
-        return _finish_timeline_report(runtime, report)
+        return _finish_timeline_report(runtime, report, frames_matter=moves(file_path))
 
     source_rate = float(source["frame_rate"])
     requested_rate = _max_frame_rate(source_rate)
@@ -268,11 +272,12 @@ def verify_timeline_after_import(runtime: Any, report: Optional[Dict[str, Any]])
     return report
 
 
-def _finish_timeline_report(runtime: Any, report: Dict[str, Any]) -> Dict[str, Any]:
+def _finish_timeline_report(runtime: Any, report: Dict[str, Any], frames_matter: bool = True) -> Dict[str, Any]:
     """Record the resulting scene timeline and any remaining alignment warnings."""
     report["scene_after"] = scene_time_settings(runtime)
     _refresh_alignment(report)
-    report["warnings"].extend(_alignment_warnings(report))
+    if frames_matter:
+        report["warnings"].extend(_alignment_warnings(report))
     return report
 
 
