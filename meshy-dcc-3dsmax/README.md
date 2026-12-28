@@ -69,6 +69,33 @@ printed to the MAXScript Listener and never stops 3ds Max from starting.
   is unchecked, so the stop is refused unless the request carries
   `discard_unsaved`. A 3ds Max the user opened is never stopped this way.
 
+## Models with several animations
+
+A model with several animations arrives as one skeleton and mesh, with one
+animation layer per animation. Each layer has the animation's name (with `_2`,
+`_3` and so on when the scene already has a layer of that name), and all of them
+start at frame 0. After the import the first one is on.
+
+Ask your agent to switch, or use 3ds Max's own toolbar, opened with
+**Animation > Animation Layers**:
+
+- **Switch.** Select the whole skeleton. In the layer list, click the light bulb
+  of the layer that is on to switch it off, and the one you want to switch it on.
+  Then choose that layer in the list to make it the active one, and set the end
+  of the timeline to the length of the animation. Keep only one of the
+  animations on, or they add up.
+- **Leave `Base Layer` on.** It holds a neutral pose. Layers of the same name are
+  switched together in the whole scene, so it would also go off for your other
+  objects.
+- **Edit.** Make the layer that is on the active one, then animate the bones as
+  usual, for example with Auto Key. New keys go into the active layer only; when
+  that layer is off, your changes do not show.
+- **Export.** Switch to the animation, select the skeleton and the mesh, and
+  export the selection as FBX with **Animation** and **Bake Animation** on, over
+  the frames of the animation. Without **Bake Animation** most of the movement is
+  lost. Do this once for each animation.
+- **Delete.** Deleting the model removes its layers.
+
 ## Other installers
 
 `meshy-dcc-3dsmax` (`install_cli.py`, pip into 3ds Max's Python) and

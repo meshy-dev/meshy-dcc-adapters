@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.8 (unreleased)
+
+- A model sent with several animations brings in all of them, not only the last. There is one skeleton and mesh, and one animation layer named after each animation. All of them start at frame 0, and the first one is on.
+- Ask your agent to switch to another animation: it changes the layers and the end of the timeline in one step. 3ds Max's Animation Layers toolbar works too; see "Models with several animations" in the README.
+- The result says which animations arrived, and warns when some are missing.
+- When an import with several animations fails halfway, everything it added is removed again.
+- Requires Meshy DCC Core 0.4.3. The installer and the connector refuse an older one and say which version they need.
+
 ## 0.1.7 (unreleased)
 
 - FBX models sent to 3ds Max stand upright instead of lying on their back, with or without a skeleton and with one or several animations. After each import the connector compares the new nodes with the file, and warns you when the model is not upright or it cannot tell.

@@ -545,7 +545,7 @@ def test_runtime_dependencies_exclude_jsonschema() -> None:
     dependencies = payload["project"]["dependencies"]
 
     assert not [raw for raw in dependencies if "jsonschema" in raw.lower()]
-    assert any(raw.startswith("meshy-dcc-core>=0.2.0") for raw in dependencies)
+    assert any(raw.startswith("meshy-dcc-core>=0.4.3") for raw in dependencies)
 
 
 def test_dry_run_does_not_write_a_hook_receipt_or_install_package(tmp_path, capsys, monkeypatch) -> None:
@@ -581,7 +581,7 @@ def test_dry_run_does_not_write_a_hook_receipt_or_install_package(tmp_path, caps
         (
             {
                 "python_version": "3.6.15",
-                "core_version": "0.2.0",
+                "core_version": "0.4.3",
                 "server_version": "0.2.0",
                 "host_version": "2025",
             },
@@ -655,19 +655,19 @@ def _write_probe_distribution(
 
 def test_probes_allow_core_without_separate_server(tmp_path, monkeypatch):
     cli = _install_cli()
-    _write_probe_distribution(tmp_path, "meshy_dcc_core", "meshy-dcc-core", "0.4.0")
+    _write_probe_distribution(tmp_path, "meshy_dcc_core", "meshy-dcc-core", "0.4.3")
     _write_probe_distribution(tmp_path, "meshy_dcc_3dsmax", "meshy-dcc-3dsmax", cli.ADAPTER_VERSION)
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     context = SimpleNamespace(python_path=Path(sys.executable), host_version="2027")
     for versions in (cli._probe_compatibility(context), cli._probe_target(context.python_path)):
-        assert versions["core_version"] == "0.4.0"
+        assert versions["core_version"] == "0.4.3"
         assert versions["server_version"] is None
         cli._validate_dependency_versions(versions, allow_both_missing=False)
 
 
 def test_target_probes_read_canonical_distribution_metadata(tmp_path, monkeypatch) -> None:
     cli = _install_cli()
-    _write_probe_distribution(tmp_path, "meshy_dcc_core", "meshy-dcc-core", "0.2.0")
+    _write_probe_distribution(tmp_path, "meshy_dcc_core", "meshy-dcc-core", "0.4.3")
     _write_probe_distribution(tmp_path, "meshy_dcc_server", "meshy-dcc-server", "0.2.0")
     _write_probe_distribution(tmp_path, "meshy_dcc_3dsmax", "meshy-dcc-3dsmax", "0.2.2", module_version="0.2.2")
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
@@ -676,9 +676,9 @@ def test_target_probes_read_canonical_distribution_metadata(tmp_path, monkeypatc
     compatibility = cli._probe_compatibility(SimpleNamespace(python_path=Path(sys.executable), host_version="2025"))
 
     assert target["adapter_version"] == "0.2.2"
-    assert target["core_version"] == "0.2.0"
+    assert target["core_version"] == "0.4.3"
     assert target["server_version"] == "0.2.0"
-    assert compatibility["core_version"] == "0.2.0"
+    assert compatibility["core_version"] == "0.4.3"
     assert compatibility["server_version"] == "0.2.0"
 
 
@@ -1556,7 +1556,7 @@ def test_readiness_does_not_capture_base_exceptions(tmp_path, capsys, monkeypatc
         (
             {
                 "python_version": "3.6.15",
-                "core_version": "0.2.0",
+                "core_version": "0.4.3",
                 "server_version": "0.2.0",
                 "host_version": "2025",
             },
@@ -1578,7 +1578,7 @@ def test_readiness_does_not_capture_base_exceptions(tmp_path, capsys, monkeypatc
         (
             {
                 "python_version": "3.11.9",
-                "core_version": "0.2.0",
+                "core_version": "0.4.3",
                 "server_version": "0.2.0",
                 "host_version": "2016",
             },

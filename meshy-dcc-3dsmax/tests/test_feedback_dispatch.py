@@ -17,11 +17,10 @@ def _project_dependencies():
 
 
 def test_runtime_dependency_accepts_supported_core_minor_releases():
-    """The adapter runs on meshy-dcc-core 0.2.x, 0.3.x or 0.4.x, which owns the feedback forwarder."""
+    """The adapter runs on meshy-dcc-core 0.4.x, which owns the feedback forwarder and reads FBX takes since 0.4.3."""
     requirement = _project_dependencies()["meshy-dcc-core"]
-    assert requirement.specifier.contains("0.2.0")
-    assert requirement.specifier.contains("0.3.0")
-    assert requirement.specifier.contains("0.4.0")
+    assert requirement.specifier.contains("0.4.3")
+    assert not requirement.specifier.contains("0.4.2")
     assert not requirement.specifier.contains("0.5.0")
 
 

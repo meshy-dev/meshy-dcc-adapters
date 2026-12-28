@@ -35,6 +35,15 @@ def test_year_comes_from_the_install_folder():
         host_install.max_year(r"D:\Apps\Max\3dsmax.exe")
 
 
+def test_a_package_with_an_older_core_is_not_installed(home):
+    (home["payload"] / "meshy_dcc_core-0.4.2.dist-info").mkdir()
+
+    with pytest.raises(host_install.InstallError, match="needs meshy-dcc-core 0.4.3 or newer"):
+        host_install.install(DCC, env=home["env"], payload=home["payload"])
+
+    assert not list(home["root"].glob("*/scripts/startup/*.ms"))
+
+
 def test_install_writes_every_language_and_uninstall_removes_only_its_files(home):
     result = host_install.install(DCC, env=home["env"], payload=home["payload"])
     scripts = [home["root"] / lang / "scripts" / "startup" / host_install.STARTUP_SCRIPT_NAME for lang in ("CHS", "ENU")]

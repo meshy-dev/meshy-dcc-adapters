@@ -20,7 +20,7 @@ from typing import Optional, Tuple
 ASSET_SOURCE_ACTION = "3dsmax_asset_source__search_assets"
 PACKAGE_NAME = "meshy-dcc-3dsmax"
 TARGET_PLATFORM = "win64"
-MIN_CORE_VERSION = "0.2.0"
+MIN_CORE_VERSION = "0.4.3"
 MAX_CORE_VERSION = "0.5.0"
 MIN_SERVER_VERSION = "0.2.0"
 MAX_SERVER_VERSION = "0.4.0"

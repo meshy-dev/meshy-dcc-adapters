@@ -447,7 +447,7 @@ def startup() -> Any:
     try:
         from meshy_dcc_core import capture_bootstrap_errors  # noqa: PLC0415
 
-        with capture_bootstrap_errors("3dsmax", adapter_version=__version__, min_core_version="0.2.0", phase="startup"):
+        with capture_bootstrap_errors("3dsmax", adapter_version=__version__, min_core_version="0.4.3", phase="startup"):
             started = main()
             from meshy_dcc_3dsmax._safe_stop import attach_safe_stop  # noqa: PLC0415
             from meshy_dcc_3dsmax.server import get_server  # noqa: PLC0415

@@ -60,6 +60,7 @@ from meshy_dcc_3dsmax.context_snapshot import (
     MaxContextSnapshotProvider,
     collect_gateway_metadata,
 )
+from meshy_dcc_3dsmax.host_install import require_core
 
 logger = logging.getLogger(__name__)
 
@@ -255,6 +256,9 @@ class MaxMcpServer(DccServerBase):
                 execution_bridge=execution_bridge,
                 readiness_timeout_secs=readiness_timeout_secs,
             )
+
+        # Before anything is registered: an older Core cannot tell the animations of a file apart.
+        require_core(str(meshy_dcc_core.__version__), os.path.dirname(meshy_dcc_core.__file__ or "") or "memory")
 
         _configure_ui_control_scope(
             process_id=options.dcc_pid,

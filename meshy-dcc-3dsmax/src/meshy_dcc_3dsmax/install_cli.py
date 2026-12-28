@@ -31,7 +31,7 @@ COMMAND = "meshy-dcc-3dsmax"
 STARTUP_SCRIPT_NAME = "meshy_dcc_3dsmax_startup.ms"
 # Supported Core versions ship the native (Rust) Install SOP validator,
 # ``meshy_dcc_core.deployment.validate_install_sop_report``.
-MIN_CORE_VERSION = "0.2.0"
+MIN_CORE_VERSION = "0.4.3"
 MAX_CORE_VERSION = "0.5.0"
 MIN_SERVER_VERSION = "0.2.0"
 MAX_SERVER_VERSION = "0.4.0"
@@ -62,7 +62,7 @@ except ImportError:
 # Core 0.20.41 answers "what goes in a report's ``schema_version``?" itself, so the
 # hand-rolled read is only the fallback for cores that predate it. Import guarded at
 # module scope rather than inside the function: the name does not exist at this
-# adapter's declared floor of 0.2.0, so a static import would break every older core
+# adapter's declared floor, so a static import would break every older core
 # at import time, while an in-function import would leave tests no attribute to
 # substitute and branch coverage would ride on whichever core pip happened to resolve.
 try:

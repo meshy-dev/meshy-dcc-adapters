@@ -572,6 +572,7 @@ def test_scene_import_declaration():
         "tool": "3dsmax_import_to_scene__import_to_scene",
         "formats": ["fbx", "obj"],
         "accepts_animation": True,
+        "accepts_multiple_animations": True,
         "max_file_size_mb": 1024,
         "supports_project_open_options": False,
     }

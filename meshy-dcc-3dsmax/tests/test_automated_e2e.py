@@ -248,7 +248,7 @@ class TestServerLifecycle:
             port=0,
             gateway_port=19765,
             server_name="test",
-            server_version="0.1.7",
+            server_version="0.1.8",
             enable_gateway_failover=False,
             job_storage_path="",
         )

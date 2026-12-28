@@ -40,13 +40,14 @@ TO_Y_UP = [(1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (0.0, 1.0, 0.0)]
 
 
 class Model:
-    def __init__(self, name, parent=None, kind="LimbNode", t=(0, 0, 0), r=(0, 0, 0), s=(1, 1, 1), pre=None, takes=(), take_scale=None, slope=0.0, key_flags=0x408):
+    def __init__(self, name, parent=None, kind="LimbNode", t=(0, 0, 0), r=(0, 0, 0), s=(1, 1, 1), pre=None, takes=(), take_scale=None, slope=0.0, key_flags=0x408, skinned=False):
         self.name, self.parent, self.kind, self.pre = name, parent, kind, pre
         self.t, self.r, self.s = t, r, s
         #: One list of (frame, (rx, ry, rz)) keys per take.
         self.takes = takes
         #: The first two numbers of every key, and its mode: user-set slopes on a cubic curve unless told otherwise.
         self.slope, self.key_flags = slope, key_flags
+        self.skinned = skinned  # A mesh that bones move.
         self.take_scale = take_scale  # A scale every take holds throughout, unlike the one at rest.
 
 
@@ -55,7 +56,7 @@ def _array(code, fmt, values):
     return code + struct.pack("<III", len(values), 1, len(data)) + data
 
 
-def _write_fbx(path, models, up=1, takes=0, fps=None):
+def _write_fbx(path, models, up=1, takes=0, fps=None, names=()):
     writer = _FbxWriter(wide=False)
     links, ids = [], {model.name: 100 + i for i, model in enumerate(models)}
 
@@ -76,15 +77,28 @@ def _write_fbx(path, models, up=1, takes=0, fps=None):
         writer.node("Model", head, count=3, children=lambda: writer.node("Properties70", children=entries))
         links.append(("OO", ids[model.name], ids.get(model.parent, 0), None))
 
-    def simple(name, object_id, children=None):
-        head = _long_property(object_id) + _string_property("\0\1" + name) + _string_property("")
+    def simple(name, object_id, children=None, label="", kind=""):
+        head = _long_property(object_id) + _string_property(label + "\0\1" + name) + _string_property(kind)
         writer.node(name, head, count=3, children=children)
 
     def objects():
         for model in models:
             model_node(model)
+            if model.skinned:
+                shape = 500 + 10 * ids[model.name]
+                simple("Geometry", shape, kind="Mesh")
+                simple("Deformer", shape + 1, kind="Skin")
+                links.append(("OO", shape, ids[model.name], None))
+                links.append(("OO", shape + 1, shape, None))
         for take in range(takes):
-            simple("AnimationStack", 1000 + take)
+            frames = [frame for model in models if model.takes for frame, _ in model.takes[take]] or [0]
+
+            def times(frames=frames):
+                _property_entry(writer, "LocalStart", _long_property(min(frames) * SECOND // 30))
+                _property_entry(writer, "LocalStop", _long_property(max(frames) * SECOND // 30))
+
+            label = names[take] if names else ""
+            simple("AnimationStack", 1000 + take, lambda: writer.node("Properties70", children=times), label=label)
             simple("AnimationLayer", 2000 + take)
             links.append(("OO", 2000 + take, 1000 + take, None))
             for i, model in enumerate(models):
@@ -134,6 +148,7 @@ def _write_fbx(path, models, up=1, takes=0, fps=None):
     )
     writer.node("Objects", children=objects)
     writer.node("Connections", children=connections)
+    writer.end_list()
     path.write_bytes(writer.bytes(7400))
     return str(path)
 
@@ -231,6 +246,7 @@ class _Max:
         self.automatic, self.converted_to, self.fixed = True, None, ()
         self.save_required = False
         self.history = []
+        self.last_handle = 9
 
     def Name(self, value):  # noqa: N802 - pymxs naming.
         return "#" + value
@@ -304,9 +320,10 @@ class _Max:
         if {"Y": 1, "Z": 2}[self.params["UpAxis"]] != self.up and not (animated and self.takes > 1):
             conversion = TO_Z_UP if self.up == 1 else TO_Y_UP
         nodes = {}
-        for i, model in enumerate(self.models):
+        for model in self.models:
             take = self.takes - 1 if animated else None
-            nodes[model.name] = Node(self, model, 10 + i, nodes.get(model.parent), take, conversion)
+            self.last_handle += 1
+            nodes[model.name] = Node(self, model, self.last_handle, nodes.get(model.parent), take, conversion)
         self.objects.extend(nodes.values())
         self.selection = list(nodes.values())
         self.after_import(nodes)
@@ -350,7 +367,7 @@ def load(host, tmp_path):
 
 def _request(path, extra=None, **descriptor):
     descriptor.update(asset_id="Golem", variants=[{"local_path": path, "format": "fbx"}])
-    return _executor.run_skill_script(SCRIPT, {"descriptor": descriptor, "extra": extra or {"animation": True}})
+    return _executor.run_skill_script(SCRIPT, {"descriptor": descriptor, "extra": extra or {}})
 
 
 def _orientation_warnings(result):

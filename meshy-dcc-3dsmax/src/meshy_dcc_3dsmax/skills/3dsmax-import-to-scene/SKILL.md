@@ -68,10 +68,27 @@ carry the `meshy_dcc_asset_id` user property, which `skip_existing` looks for;
 it is set before the texture steps below, and an error in those steps is
 reported as a warning, not a failed import.
 
+With `extra.animation: true`, or a list of names in `extra.animation_names`,
+an FBX with several animations brings in all of them: one skeleton and mesh, and
+one animation layer on the bones for each animation, named as in the file. When
+the scene already has a layer of that name, the new one gets `_2`, `_3` and so
+on; an animation without a name gets `Action`. All of them start at frame 0, and
+the first one is on. `Base Layer` holds a neutral pose and must stay on. Use
+`switch_animation` of the `3dsmax-animation` skill to play another one.
+
+The result's `extra` lists the file's names in `imported_animations`, and the
+layer of each in `animation_layers`. An animation that did not arrive is
+reported as `missing_animations`, with the reasons in `animation_problems`; tell
+the user instead of reporting a clean import. When an import with several
+animations fails, everything it added is removed again. A request with neither
+hint gets only the last animation of the file, as before, and so do the `merge`
+and `exmerge` modes. Each animation is imported on its own, so many of them take
+a while: about three seconds each on the machine they were measured on.
+
 An FBX ends up upright in the Z-up scene. After the import the new nodes are
 compared with the rotations stored in the file. The result carries a warning
 when the model is not upright (3ds Max cannot convert a file with several takes
-whose top node is itself animated), and another when that could not be
+whose top node is itself animated, unless each comes in on its own as above), and another when that could not be
 confirmed (an ASCII FBX, or one older than version 7.0). Tell the user about
 either instead of reporting a clean import.
 

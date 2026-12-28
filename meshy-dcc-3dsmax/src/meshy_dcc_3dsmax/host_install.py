@@ -38,9 +38,10 @@ MACRO_GLOB = "Meshy DCC-MeshyDcc3dsmax_*.mcr"
 FOREIGN_STARTUP_NAMES = ("dcc_mcp_3dsmax_startup.ms",)
 EXIT_PREFLIGHT = 10
 EXIT_INSTALL = 30
+MIN_CORE_VERSION = "0.4.3"  # As in pyproject.toml.
 
 
-class InstallError(Exception):
+class InstallError(RuntimeError):
     def __init__(self, code: str, message: str, exit_code: int = EXIT_PREFLIGHT) -> None:
         super().__init__(message)
         self.code = code
@@ -50,6 +51,23 @@ class InstallError(Exception):
 def payload_dir() -> Path:
     """The package's ``payload/`` folder: the one this module was loaded from."""
     return Path(os.path.abspath(__file__)).parent.parent
+
+
+def require_core(version: str, where: str) -> None:
+    """Raise when *version* of meshy-dcc-core, found at *where*, is older than the adapter needs."""
+
+    def release(text: str) -> tuple:
+        match = re.match(r"(\d+)\.(\d+)\.(\d+)", text)
+        if match is None:
+            raise InstallError("core_version_unknown", "{!r} is no version of meshy-dcc-core ({}).".format(text, where))
+        return tuple(int(part) for part in match.groups())
+
+    if release(version) < release(MIN_CORE_VERSION):
+        raise InstallError(
+            "core_version_too_old",
+            "The 3ds Max connector needs meshy-dcc-core {} or newer, but the one in {} is {}. "
+            "Install Meshy DCC for 3ds Max again from a newer package.".format(MIN_CORE_VERSION, where, version),
+        )
 
 
 def max_year(dcc_path: str) -> str:
@@ -135,6 +153,8 @@ def install(dcc_path: str, env: Optional[dict] = None, payload: Optional[Path] =
     payload = payload or payload_dir()
     if not (payload / "meshy_dcc_3dsmax").is_dir() or not (payload / "meshy_dcc_core").is_dir():
         raise InstallError("payload_missing", "{} does not hold meshy_dcc_3dsmax and meshy_dcc_core.".format(payload))
+    for core in payload.glob("meshy_dcc_core-*.dist-info"):
+        require_core(core.name[len("meshy_dcc_core-") : -len(".dist-info")], str(payload))
     text = startup_script(payload)
     targets = [language / "scripts" / "startup" / STARTUP_SCRIPT_NAME for language in languages]
     for target in targets:

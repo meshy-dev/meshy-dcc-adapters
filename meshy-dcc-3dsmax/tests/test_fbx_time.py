@@ -77,7 +77,12 @@ class _FbxWriter:
         self.buffer += properties
         if children is not None:
             children()
+            self.end_list()
         struct.pack_into(self.fmt, self.buffer, start, len(self.buffer), count, len(properties), len(name_bytes))
+
+    def end_list(self) -> None:
+        """An empty record ends every list of nodes."""
+        self.buffer += bytes(struct.calcsize(self.fmt))
 
     def bytes(self, version: int) -> bytes:
         self.buffer[0:27] = b"Kaydara FBX Binary  \x00" + b"\x1a\x00" + struct.pack("<I", version)
