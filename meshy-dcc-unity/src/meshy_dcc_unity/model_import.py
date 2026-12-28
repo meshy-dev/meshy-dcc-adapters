@@ -38,6 +38,7 @@ from meshy_dcc_core.asset_import import (
     ImportWarning,
     ImportWarningCode,
     MaterialMode,
+    check_imported_animations,
 )
 from meshy_dcc_core.bridge import BridgeConnectionError, BridgeRpcError, BridgeTimeoutError
 from meshy_dcc_core.skill import skill_error, skill_success
@@ -78,6 +79,8 @@ _CONTROL = re.compile(r"[\x00-\x1f]")
 _READY_WAIT_SECONDS = 10.0
 # What the Editor says when the model has no vertices to instantiate.
 EMPTY_GEOMETRY = "Imported asset contains no geometry"
+# What the Editor says while it compiles, updates or plays.
+EDITOR_BUSY = "Wait for the Editor to be idle in Edit Mode"
 # The JSON-RPC error the Editor sends instead of an answer too large to send; the command ran.
 _RESPONSE_TOO_LARGE = -32003
 _MTL = frozenset((".mtl",))
@@ -527,6 +530,7 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
         "name": _object_name(label),
         "companion_paths": [f"{folder_asset}/{relative}" for _source, relative in copied],
         "material_fallback": True,
+        "import_animation": extra.get("animation") is not False,
     }
     if material_textures is not None:
         parameters["material_root"] = folder_asset
@@ -563,7 +567,7 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             )
         return _failed(
             f"Unity could not import {model.name}: {_reason(exc)}",
-            "import_failed",
+            "editor_busy" if _reason(exc).startswith(EDITOR_BUSY) else "import_failed",
             warnings,
             exc=exc,
         )
@@ -612,6 +616,12 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
                 "extra.animation false was ignored: Unity imports the animation clips the file has",
             )
         )
+    names = extra.get("animation_names")
+    if not isinstance(names, list) or not all(isinstance(given, str) for given in names):
+        # Anything but a list of names counts as not given.
+        extra = {**extra, "animation_names": None}
+    animation_fields, animation_warnings = check_imported_animations(animations, extra)
+    warnings.extend(animation_warnings)
     outcome = ImportToSceneResult(
         success=True,
         imported_nodes=[name],
@@ -629,6 +639,7 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             "materials": result.get("materials"),
             "animations": animations,
             "material_delivery": delivery,
+            **animation_fields,
         },
     )
     return skill_success(

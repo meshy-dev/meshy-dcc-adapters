@@ -5,6 +5,7 @@ from pathlib import Path
 
 from meshy_dcc_unity import __version__
 from meshy_dcc_unity import server as server_module
+from meshy_dcc_unity.install import MIN_CORE_VERSION
 from meshy_dcc_unity.server import UnityMcpServer
 
 ROOT = Path(__file__).parents[1]
@@ -407,6 +408,8 @@ def test_runtime_version_matches_distribution_metadata():
             skill_version = re.search(r'^    version: "([^"]+)"', skill_text, re.MULTILINE)
             assert skill_version is not None
             assert __version__ == skill_version.group(1)
+            # The skills run on the Core the sidecar brings, so they need the same one.
+            assert f"meshy-dcc-core {MIN_CORE_VERSION} or a later 0.4.x" in skill_text
 
 
 
