@@ -7,6 +7,9 @@
 - On Linux, the installer finds Editors in Unity Hub's default folder, in the folder set in the Hub, and those added
   to the Hub by hand.
 - `--dcc-path` also takes the folder of one Editor version, as Unity Hub lays it out on Linux.
+- Waiting for a Unity test run no longer creates a new object on every Editor update. The objects of a run are removed
+  when it ends and before a script reload.
+- An idle Editor no longer parses the stored jobs on every update.
 
 ## 0.1.5 (2026-12-25)
 

@@ -1,6 +1,8 @@
 using System;
 using System.Collections;
 using System.IO;
+using System.Linq;
+using System.Reflection;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
@@ -423,6 +425,54 @@ namespace MeshyDcc.Unity.Tests
         }
 
         [Test]
+        public void WaitingForTestsKeepsOneRunnerObjectAndReleaseRemovesIt()
+        {
+            var requestId = Guid.NewGuid().ToString("D");
+            var reportPath = Path.Combine("Library", "MeshyDccCallbackProbe-" + requestId + ".xml");
+            var before = RunnerObjects();
+
+            try
+            {
+                // An Editor waiting for a test run does this on every update.
+                for (var update = 0; update < 5; update++)
+                {
+                    MeshyDccTestFrameworkBridge.EnsureCallback(requestId, reportPath);
+                }
+                Assert.That(RunnerObjects(), Is.LessThanOrEqualTo(before + 1));
+            }
+            finally
+            {
+                MeshyDccTestFrameworkBridge.ReleaseCallback(requestId, reportPath);
+            }
+
+            Assert.That(RunnerObjects(), Is.LessThanOrEqualTo(before));
+        }
+
+        [Test]
+        public void NothingOfATestRunSurvivesAScriptReload()
+        {
+            var requestId = Guid.NewGuid().ToString("D");
+            var reportPath = Path.Combine("Library", "MeshyDccCallbackProbe-" + requestId + ".xml");
+            var before = RunnerObjects();
+
+            // What beforeAssemblyReload does: Unity keeps ScriptableObjects across a reload.
+            MeshyDccTestFrameworkBridge.EnsureCallback(requestId, reportPath);
+            MeshyDccTestFrameworkBridge.ReleaseAll();
+            MeshyDccTestFrameworkBridge.ReleaseAll();
+
+            Assert.That(MeshyDccTestFrameworkBridge.IsCallbackRegistered(requestId), Is.False);
+            Assert.That(Resources.FindObjectsOfTypeAll<ScriptableObject>().Any(
+                found => found.name.EndsWith(requestId, StringComparison.Ordinal)), Is.False);
+            Assert.That(RunnerObjects(), Is.LessThanOrEqualTo(before));
+        }
+
+        private static int RunnerObjects()
+        {
+            return Resources.FindObjectsOfTypeAll<ScriptableObject>().Count(
+                found => found.name.StartsWith("Meshy DCC Test Runner", StringComparison.Ordinal));
+        }
+
+        [Test]
         public void TestRunnerCallbackRegistrationKeepsOnlyActiveRequest()
         {
             var firstRequestId = Guid.NewGuid().ToString("D");
@@ -687,6 +737,31 @@ namespace MeshyDcc.Unity.Tests
 
             Assert.That(exception.Message, Does.Contain("Resume Play Mode"));
             Assert.That(exception.Message, Does.Contain("new request_id"));
+        }
+
+        [Test]
+        public void AnIdleEditorStillPicksUpTheNextJob()
+        {
+            var tick = typeof(MeshyDccJobs).GetMethod("Tick", BindingFlags.NonPublic | BindingFlags.Static);
+            var job = new JObject
+            {
+                ["request_id"] = Guid.NewGuid().ToString("D"),
+                ["kind"] = "test.unknown",
+                ["state"] = "succeeded",
+                ["phase"] = "complete",
+            };
+            var store = new JObject { ["jobs"] = new JArray { job } };
+            SessionState.SetString(MeshyDccJobs.SessionStateKey, store.ToString());
+            tick.Invoke(null, null);
+            tick.Invoke(null, null);
+
+            job["state"] = "queued";
+            SessionState.SetString(MeshyDccJobs.SessionStateKey, store.ToString());
+            tick.Invoke(null, null);
+
+            var persisted = MeshyDccJobs.ParseStore(
+                SessionState.GetString(MeshyDccJobs.SessionStateKey, string.Empty));
+            Assert.That((string)persisted["jobs"][0]["state"], Is.EqualTo("failed"));
         }
 
         [Test]
