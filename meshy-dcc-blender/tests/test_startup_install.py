@@ -131,6 +131,8 @@ def test_startup_bridge_captures_and_reraises_bootstrap_failures(monkeypatch, tm
     blender_python.touch()
     startup_path = setup.install_startup_script(blender_python, str(tmp_path / "scripts"))
     startup = _load_startup_module(startup_path, monkeypatch)
+    from meshy_dcc_blender._core_compat import MIN_CORE_VERSION
+
     captured = []
 
     @contextlib.contextmanager
@@ -154,6 +156,7 @@ def test_startup_bridge_captures_and_reraises_bootstrap_failures(monkeypatch, tm
 
     assert captured[0][0] == "blender"
     assert captured[0][1]["phase"] == "startup"
+    assert captured[0][1]["min_core_version"] == MIN_CORE_VERSION
     assert captured[0][2].args == ("startup exploded",)
 
 

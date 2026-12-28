@@ -10,11 +10,13 @@ import pytest
 from meshy_dcc_maya import __version__, module_install
 
 
-def _module(tmp_path):
+def _module(tmp_path, core=module_install.MIN_CORE_VERSION):
     module = tmp_path / "package" / "module"
     for item in module_install.REQUIRED:
         (module / item).parent.mkdir(parents=True, exist_ok=True)
         (module / item).write_text("", encoding="utf-8")
+    if core:
+        (module / "python" / "meshy_dcc_core-{}.dist-info".format(core)).mkdir()
     return module
 
 
@@ -55,6 +57,18 @@ def test_incomplete_module_is_refused(tmp_path):
     with pytest.raises(RuntimeError, match="incomplete"):
         module_install.install(tmp_path / "modules", tmp_path / "empty")
     assert not (tmp_path / "modules").exists()
+
+
+def test_an_older_core_in_the_package_is_refused(tmp_path):
+    target = tmp_path / "modules"
+    with pytest.raises(RuntimeError, match=r"needs meshy-dcc-core 0\.4\.3 or newer, but .* is 0\.4\.2"):
+        module_install.install(target, _module(tmp_path, core="0.4.2"))
+    assert not target.exists()
+
+
+def test_a_package_that_does_not_tell_its_core_version_is_refused(tmp_path):
+    with pytest.raises(RuntimeError, match="incomplete"):
+        module_install.install(tmp_path / "modules", _module(tmp_path, core=None))
 
 
 def test_modules_dir_resolution(tmp_path):

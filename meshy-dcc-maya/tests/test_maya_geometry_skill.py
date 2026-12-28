@@ -173,6 +173,8 @@ def test_export_fbx_pushes_options_through_mel_and_verifies(tmp_path):
     out_path = tmp_path / "out.fbx"
 
     def _mel_eval(command):
+        if command.endswith(" -q"):
+            return {"FBXExportUpAxis -q": "z", "FBXExportFileVersion -q": "FBX201800"}.get(command, 1)
         if command.startswith("FBXExport -f "):
             out_path.write_bytes(b"FBX-bytes")
 
@@ -203,10 +205,10 @@ def test_export_fbx_pushes_options_through_mel_and_verifies(tmp_path):
     assert applied["FBXExportBakeComplexEnd"] == 10
     assert applied["FBXExportFileVersion"] == "FBX202000"
     assert applied["FBXExportUpAxis"] == "y"
-    # Plugin loaded; options reset before the selected-only FBX command.
+    # The plug-in must be loaded without resetting unrelated options.
     cmds.pluginInfo.assert_any_call("fbxmaya", query=True, loaded=True)
     cmds.loadPlugin.assert_called_once_with("fbxmaya")
-    mel.eval.assert_any_call("FBXResetExport")
+    assert call("FBXResetExport") not in mel.eval.call_args_list
     normalized = str(out_path).replace("\\", "/")
     mel.eval.assert_any_call('FBXExport -f "{}" -s;'.format(normalized))
     cmds.file.assert_not_called()
@@ -228,6 +230,8 @@ def test_export_fbx_does_not_depend_on_maya_2026_translator_name(tmp_path):
     cmds.pluginInfo.side_effect = _plugin_info
 
     def _mel_eval(command):
+        if command.endswith(" -q"):
+            return {"FBXExportUpAxis -q": "z", "FBXExportFileVersion -q": "FBX201800"}.get(command, 1)
         if command.startswith("FBXExport -f "):
             out_path.write_bytes(b"FBX-bytes")
 
@@ -257,6 +261,8 @@ def test_export_fbx_reports_zero_byte_failure(tmp_path):
     out_path = tmp_path / "empty.fbx"
 
     def _mel_eval(command):
+        if command.endswith(" -q"):
+            return {"FBXExportUpAxis -q": "z", "FBXExportFileVersion -q": "FBX201800"}.get(command, 1)
         if command.startswith("FBXExport -f "):
             out_path.write_bytes(b"")
 
@@ -305,7 +311,9 @@ def test_import_fbx_returns_new_node_names(tmp_path):
     # Simulate cmds.ls before/after the import.
     before_nodes = ["|persp", "|top", "|front", "|side"]
     after_nodes = before_nodes + ["|imported_grp", "|imported_grp|mesh1"]
-    cmds.ls.side_effect = [before_nodes, after_nodes]
+    cmds.ls.side_effect = lambda *args, **kw: (
+        [] if kw.get("type") else (after_nodes if cmds.file.called else before_nodes)
+    )
     cmds.objectType.return_value = "transform"
 
     result = load_and_call_with_mel(
@@ -332,7 +340,7 @@ def test_import_fbx_disables_maya_import_prompts(tmp_path):
     cmds = MagicMock()
     mel = MagicMock()
     cmds.pluginInfo.return_value = True
-    cmds.ls.side_effect = [[], ["|imported_grp"]]
+    cmds.ls.side_effect = lambda *args, **kw: ["|imported_grp"] if cmds.file.called and not kw.get("type") else []
     cmds.objectType.return_value = "transform"
 
     result = load_and_call_with_mel(

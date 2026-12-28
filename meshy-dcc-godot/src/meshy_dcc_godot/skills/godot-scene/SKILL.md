@@ -7,7 +7,7 @@ description: >-
   GDScript authoring — use godot-project. Not for complete game generation —
   use godot-roguelike.
 license: MIT
-compatibility: "Godot 4.4+; meshy-dcc-core 0.2.x, 0.3.x or 0.4.x"
+compatibility: "Godot 4.4+; meshy-dcc-core 0.4.3 or a later 0.4.x"
 allowed-tools: "python"
 metadata:
   meshy-dcc:
@@ -41,6 +41,12 @@ are copied: nothing on a network share, no link that leads out of the model's fo
 the `.fbm` folder. A GLB that refers to a file outside its folder is refused
 (`external_reference`); a texture that is not copied comes back as a `missing_textures` warning,
 and a model without vertices is refused with `nothing_imported`.
+
+The result's `extra` lists the model's animations in `imported_animations`. With
+`extra.animation: false` Godot imports none. With `extra.animation_names`, an animation that did
+not arrive is reported as `missing_animations`. Godot replaces characters such as `/` and `:` in
+animation names and removes a `loop` or `cycle` ending after turning looping on; the result gives
+the name in the file whenever only one can be meant.
 
 With `path` (a model already imported below `res://assets/meshy/` or `res://assets/imports/`)
 and an optional `name` instead, it only instances that model, as `meshy_godot__import_model` did.

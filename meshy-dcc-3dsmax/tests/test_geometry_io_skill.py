@@ -70,6 +70,9 @@ class _FakeRuntime:
         self.import_params.append((key, value))
         return "OK"
 
+    def execute(self, code):  # The FBX importer settings as this runtime starts out.
+        return dict(self.import_params).get(code.split('"')[1], "default")
+
     def FbxExporterSetParam(self, key, value):  # noqa: N802 - mirrors pymxs runtime naming.
         self.export_params.append((key, value))
         return "OK"

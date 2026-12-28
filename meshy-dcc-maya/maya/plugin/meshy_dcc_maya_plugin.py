@@ -589,11 +589,14 @@ def _start_impl() -> None:
     _record_bootstrap_stage("adapter_import", "started")
     try:
         import meshy_dcc_maya  # noqa: PLC0415
+        from meshy_dcc_maya._core_compat import require_compatible_core  # noqa: PLC0415
         from meshy_dcc_maya._plugin_dispatcher import (  # noqa: PLC0415
             PluginDispatcherError,
             install_plugin_host_startup,
             resolve_plugin_host_startup,
         )
+
+        require_compatible_core()
     except Exception as exc:
         _record_bootstrap_stage("adapter_import", "failed", error_type=type(exc).__name__)
         logger.error("Failed to import MCP server: %s", exc)

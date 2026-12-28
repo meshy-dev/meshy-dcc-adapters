@@ -29,6 +29,8 @@ from typing import Any, Dict, List, Optional, Sequence
 # Import third-party modules
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
 
+from meshy_dcc_maya._fbx_rig import SceneSnapshot, TakeSelectionError, fbx_import_settings, set_data_texture_spaces
+
 logger = logging.getLogger(__name__)
 
 
@@ -90,7 +92,7 @@ def import_fbx(  # noqa: PLR0913 — public skill contract
         Script Editor diagnostics on a stuck import.
     take
         FBX "take" index (1-based) for files containing multiple
-        animation takes.  ``None`` keeps the plugin default.
+        animation takes.  ``None`` imports the last take.
 
     Returns
     -------
@@ -131,15 +133,8 @@ def import_fbx(  # noqa: PLR0913 — public skill contract
                 path=normalized,
             )
 
-        # Configure import options through the plugin's MEL globals.
-        mel.eval("FBXResetImport")
-        mel.eval("FBXImportMode -v add")
-        mel.eval("FBXImportMergeAnimationLayers -v true")
-        mel.eval("FBXImportGenerateLog -v {}".format("true" if generate_log else "false"))
-        if take is not None:
-            mel.eval("FBXImportSetTake -ti {}".format(int(take)))
-
         before = cmds.ls(long=True) or []
+        snapshot = SceneSnapshot(cmds)
 
         import_kwargs: Dict[str, Any] = {
             "i": True,  # invariant alias for `import=True`
@@ -156,7 +151,10 @@ def import_fbx(  # noqa: PLR0913 — public skill contract
             import_kwargs["mergeNamespacesOnClash"] = bool(merge_namespaces)
 
         try:
-            cmds.file(normalized, **import_kwargs)
+            with fbx_import_settings(mel, animation=True, take_index=take, generate_log=generate_log):
+                cmds.file(normalized, **import_kwargs)
+        except TakeSelectionError as exc:
+            return skill_error(str(exc), "import_failed", path=normalized)
         except RuntimeError as exc:
             return skill_exception(
                 exc,
@@ -166,6 +164,9 @@ def import_fbx(  # noqa: PLR0913 — public skill contract
 
         after = cmds.ls(long=True) or []
         new_long = _select_difference(before, after)
+        if not new_long:
+            return skill_error("Import added nothing", "nothing_imported", path=normalized)
+        set_data_texture_spaces(cmds, snapshot.new_files(new_long) or [])
         new_short = sorted({_short_name(n) for n in new_long})
 
         # Optional re-grouping of new top-level transforms.

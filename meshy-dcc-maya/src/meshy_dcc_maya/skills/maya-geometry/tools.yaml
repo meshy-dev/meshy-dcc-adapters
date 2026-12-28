@@ -16,12 +16,10 @@ tools:
         type: string
         description: Path to test for existence.
 - name: export_fbx
-  description: "Export the current Maya scene or selection to FBX. Animation is baked\n\
-    by default so constraints / IK / driven keys round-trip correctly.\nAll FBXExport*\
-    \ options are pushed via mel.eval before cmds.file is\ncalled, and the destination\
-    \ is verified for non-zero size afterwards.\nPrefer this over raw ``FBXExport``\
-    \ MEL from ``execute_mel`` / ``execute_python`` \u2014 the tool sets the correct\
-    \ MEL command spelling and plugin state.\n"
+  description: >-
+    Export the current Maya scene or selection to FBX. Animation is baked by
+    default. The tool restores the previous export settings and checks that
+    the output file is nonempty.
   execution: async
   affinity: main
   timeout_hint_secs: 300
@@ -59,6 +57,7 @@ tools:
         default: false
       fbx_version:
         type: string
+        default: FBX202000
         enum:
         - FBX202000
         - FBX201900
