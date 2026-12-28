@@ -47,7 +47,7 @@ from meshy_dcc_core.asset_import import (
 )
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_success
 
-from meshy_dcc_maya._fbx_rig import fbx_import_settings, has_animation_keys
+from meshy_dcc_maya._fbx_rig import animation_curve_uuids, fbx_import_settings, has_animation_keys
 
 logger = logging.getLogger(__name__)
 
@@ -630,7 +630,7 @@ def _import_asset(  # noqa: PLR0913
 
             settings = fbx_import_settings(mel, animation is not False)
             if animation is False:
-                existing_curves = set(cmds.ls(type="animCurve", uuid=True) or [])
+                existing_curves = animation_curve_uuids()
         time_before = _scene_time_settings(cmds)
         try:
             with settings:
@@ -638,7 +638,7 @@ def _import_asset(  # noqa: PLR0913
                 if existing_curves is not None:
                     # Maya can still import motion when the FBX lists no takes.
                     # Compare UUIDs so even a renamed pre-existing curve is safe.
-                    added = set(cmds.ls(type="animCurve", uuid=True) or []) - existing_curves
+                    added = animation_curve_uuids() - existing_curves
                     curves = cmds.ls(list(added), long=True, type="animCurve") if added else []
                     if curves:
                         cmds.delete(curves)

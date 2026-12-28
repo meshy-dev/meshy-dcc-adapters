@@ -6,7 +6,7 @@ import contextlib
 import json
 import logging
 import re
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, Optional, Set
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +106,18 @@ def _restore_take(mel: Any, take: str) -> None:
 
 def _set_take(mel: Any, index: int) -> None:
     mel.eval("FBXImportSetTake -takeIndex {}".format(index))
+
+
+def animation_curve_uuids() -> Set[str]:
+    """Maya can return names for ls(uuid=True) without explicit objects."""
+    from maya.api import OpenMaya as om  # noqa: PLC0415
+
+    values = set()
+    nodes = om.MItDependencyNodes(om.MFn.kAnimCurve)
+    while not nodes.isDone():
+        values.add(om.MFnDependencyNode(nodes.thisNode()).uuid().asString())
+        nodes.next()
+    return values
 
 
 # A nonempty array of key times in binary or ASCII FBX. A take alone can be

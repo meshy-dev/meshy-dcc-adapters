@@ -6,8 +6,9 @@ from __future__ import annotations
 # Import built-in modules
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 # Import third-party modules
 import jsonschema
@@ -34,6 +35,7 @@ class FakeCmds(MagicMock):
         self.nodes: List[str] = ["|persp", "|persp|perspShape"]
         self.attrs: Dict[str, Any] = {}
         self.types: Dict[str, str] = {}
+        self.curve_ids: Dict[str, str] = {}
         self.connections: List[tuple] = []
         self.assigned: Dict[str, str] = {}
         self.unit_calls: List[Dict[str, Any]] = []
@@ -121,11 +123,20 @@ class FakeCmds(MagicMock):
         }
         return [short]
 
+    def curves(self):
+        return {
+            self.curve_ids.get(node, "uuid-" + node): node
+            for node in self.nodes
+            if self._object_type(node) == "animCurve"
+        }
+
     def _ls(self, *args, **kwargs):
-        if kwargs.get("uuid") and kwargs.get("type") == "animCurve":
-            return ["uuid-" + node for node in self.nodes if self._object_type(node) == "animCurve"]
+        if not args and kwargs.get("type") == "animCurve":
+            # With no objects, Maya can return names even when uuid=True.
+            return list(self.curves().values())
         if args and isinstance(args[0], (list, tuple)):
-            found = [self._find(name.removeprefix("uuid-")) for name in args[0]]
+            curves = self.curves()
+            found = [self._find(curves.get(name, name)) for name in args[0]]
             if "type" in kwargs:
                 found = [name for name in found if name and self._object_type(name) == kwargs["type"]]
             return found
@@ -179,7 +190,27 @@ def _standard_request(local_path: str, fmt: str) -> dict:
 
 
 def _call(cmds, mel=None, **kwargs):
-    return load_and_call_with_mel(SCRIPT, cmds, mel or MagicMock(), "main", **kwargs)
+    class Iterator:
+        def __init__(self, kind):
+            assert kind == "animCurve"
+            self._left = list(cmds.curves())
+
+        def isDone(self):
+            return not self._left
+
+        def thisNode(self):
+            return self._left[0]
+
+        def next(self):
+            self._left.pop(0)
+
+    om = SimpleNamespace(
+        MFn=SimpleNamespace(kAnimCurve="animCurve"),
+        MItDependencyNodes=Iterator,
+        MFnDependencyNode=lambda node: SimpleNamespace(uuid=lambda: SimpleNamespace(asString=lambda: node)),
+    )
+    with patch.dict("sys.modules", {"maya.api": SimpleNamespace(OpenMaya=om)}):
+        return load_and_call_with_mel(SCRIPT, cmds, mel or MagicMock(), "main", **kwargs)
 
 
 def test_tool_schema_accepts_the_standard_request():
@@ -835,6 +866,30 @@ def test_fbx_motion_is_optional_even_when_the_file_lists_no_takes(tmp_path, list
     else:
         cmds.delete.assert_not_called()
     assert mel.settings == before
+
+
+@pytest.mark.parametrize("rename_existing", [True, False])
+def test_static_import_only_deletes_the_new_curve_after_a_name_clash(tmp_path, rename_existing):
+    cmds = FakeCmds(adds=["|Golem"])
+    cmds.nodes.append("hips_rotateX")
+    cmds.types.update(hips_rotateX="animCurve", hips_rotateX1="animCurve")
+    cmds.curve_ids["hips_rotateX"] = "original-id"
+    old, new = ("hips_rotateX1", "hips_rotateX") if rename_existing else ("hips_rotateX", "hips_rotateX1")
+
+    def read(*args, **kwargs):
+        cmds._file(*args, **kwargs)
+        cmds.nodes.append("hips_rotateX1")
+        cmds.curve_ids = {old: "original-id", new: "imported-id"}
+
+    cmds.file.side_effect = read
+    cmds.delete.side_effect = lambda nodes: cmds.nodes.remove(nodes[0])
+    request = _standard_request(_model(tmp_path), "fbx")
+    request["extra"]["animation"] = False
+    result = _call(cmds, FakeMel(), **request)
+
+    assert result["success"] is True, result
+    cmds.delete.assert_called_once_with([new])
+    assert cmds.curves() == {"original-id": old}
 
 
 @pytest.mark.parametrize("take", ["", "No Animation", "Walk"])
