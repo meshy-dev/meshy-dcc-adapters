@@ -900,3 +900,26 @@ def test_import_uses_scene_units_and_restores_the_manual_target(tmp_path, fails)
     assert result["success"] is not fails
     assert during[AUTO_UNITS] is True
     assert mel.settings == before
+
+
+def test_manual_meters_in_a_meter_scene_keeps_the_model_at_its_authored_size(tmp_path):
+    mel = FakeMel()
+    mel.settings.update({AUTO_UNITS: False, UNIT: "Meters"})
+    before = dict(mel.settings)
+    cmds = FakeCmds(adds=["|Golem"])
+    cmds.time["linear"] = "m"
+    heights_cm = []
+
+    def read(*args, **kwargs):
+        # Measured in Maya 2027.3. In a cm scene both modes gave 99.95 cm.
+        manual_meters = not mel.settings[AUTO_UNITS] and mel.settings[UNIT] == "Meters"
+        heights_cm.append(9995.0 if cmds.time["linear"] == "m" and manual_meters else 99.95)
+        cmds._file(*args, **kwargs)
+
+    cmds.file.side_effect = read
+    result = _call(cmds, mel, **_standard_request(_model(tmp_path), "fbx"))
+
+    assert result["success"] is True, result
+    assert result["context"]["extra"]["target_unit"] == "m"
+    assert heights_cm == [99.95]
+    assert mel.settings == before
