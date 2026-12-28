@@ -970,6 +970,22 @@ def test_a_model_without_vertices_is_nothing_imported_and_leaves_no_copy(unity, 
     assert list((project / "Assets" / "Imports").iterdir()) == []
 
 
+def test_an_editor_that_turns_busy_after_the_copy_is_editor_busy_and_leaves_no_copy(
+    unity, project, download
+):
+    handoff = (
+        Path(__file__).parents[1] / "src/meshy_dcc_unity/unity_package/Editor/MeshyDccHandoff.cs"
+    ).read_text(encoding="utf-8")
+    assert f'"{model_import.EDITOR_BUSY}."' in handoff
+    unity.fail = BridgeRpcError(-32000, f"{model_import.EDITOR_BUSY}.")
+    fbx, _textures = _fbx_with_textures(download)
+
+    result = _tool(SCENE, "import_model")(**_request(fbx))
+
+    assert result["error"] == "editor_busy"
+    assert list((project / "Assets" / "Imports").iterdir()) == []
+
+
 def test_a_model_unity_logged_an_import_error_for_is_import_failed_and_leaves_no_copy(
     unity, project, download
 ):

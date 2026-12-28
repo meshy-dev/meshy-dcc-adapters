@@ -79,6 +79,8 @@ _CONTROL = re.compile(r"[\x00-\x1f]")
 _READY_WAIT_SECONDS = 10.0
 # What the Editor says when the model has no vertices to instantiate.
 EMPTY_GEOMETRY = "Imported asset contains no geometry"
+# What the Editor says while it compiles, updates or plays.
+EDITOR_BUSY = "Wait for the Editor to be idle in Edit Mode"
 # The JSON-RPC error the Editor sends instead of an answer too large to send; the command ran.
 _RESPONSE_TOO_LARGE = -32003
 _MTL = frozenset((".mtl",))
@@ -565,7 +567,7 @@ def _import_to_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
             )
         return _failed(
             f"Unity could not import {model.name}: {_reason(exc)}",
-            "import_failed",
+            "editor_busy" if _reason(exc).startswith(EDITOR_BUSY) else "import_failed",
             warnings,
             exc=exc,
         )

@@ -11,6 +11,7 @@
 - With `extra.animation: false` no animation clip is imported; the skeleton and skin stay.
 - `extra.animation_names` counts as not given unless it is a list of strings, so one wrong entry can no longer fail an
   import.
+- An import that Unity refuses because scripts started compiling is reported as `editor_busy`, not `import_failed`.
 - The skills name the Meshy DCC Core version they need.
 - Requires Meshy DCC Core 0.4.3.
 
