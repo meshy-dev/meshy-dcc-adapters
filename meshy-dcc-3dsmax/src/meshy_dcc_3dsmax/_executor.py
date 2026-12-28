@@ -52,14 +52,16 @@ def _is_read_only(script_path: str) -> bool:
     return any(tool.source_file == path.name and tool.read_only for tool in getattr(skill, "tools", None) or ())
 
 
-def _scene_edit(script_path: str) -> ContextManager[Any]:
+def _scene_edit(script_path: str, record: bool = True) -> ContextManager[Any]:
     """Record a writing tool in 3ds Max's undo.
 
     pymxs runs with undo off, and 3ds Max then never marks the scene as
     modified: an edit made by a tool would look saved, and opening another
     scene would drop it without asking. An undo record sets that flag (and lets
     the user undo the tool). Read-only tools stay outside, since accepting even
-    an empty record marks the scene modified.
+    an empty record marks the scene modified. So does a script that sets
+    ``RECORD_UNDO = False`` because half of what it does cannot be undone; it
+    marks the scene itself.
     """
     try:
         import pymxs  # noqa: PLC0415 - only importable inside 3ds Max
@@ -68,6 +70,8 @@ def _scene_edit(script_path: str) -> ContextManager[Any]:
     undo = getattr(pymxs, "undo", None)
     if undo is None or _is_read_only(script_path):
         return contextlib.nullcontext()
+    if not record:
+        return undo(False)
     return undo(True, "Meshy: {}".format(Path(script_path).stem))
 
 
@@ -106,7 +110,7 @@ def _run_skill_script_untracked(script_path: str, params: Dict[str, Any]) -> Dic
                     "success": False,
                     "message": "Skill script has no main() entry point: {}".format(script_path),
                 }
-            with _scene_edit(script_path):
+            with _scene_edit(script_path, getattr(module, "RECORD_UNDO", True)):
                 result = main(**params)
         except Exception as exc:  # noqa: BLE001
             return skill_exception(exc)

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from meshy_dcc_3dsmax._fbx_time import apply_source_timeline, verify_timeline_after_import
+from meshy_dcc_3dsmax._fbx_upright import fbx_moves
 from meshy_dcc_3dsmax._scene_utils import iter_scene_nodes, node_identity
 
 SUPPORTED_IMPORT_FORMATS = {
@@ -24,6 +26,18 @@ FBX_IMPORT_MODES = {"create", "merge", "exmerge"}
 # "source" adopts them, "union" widens the range instead of shrinking it,
 # "off" leaves the scene untouched (and still reports the mismatch).
 FBX_TIMELINE_MODES = {"source", "union", "off"}
+
+#: ``ConvertUnit`` value for each 3ds Max system unit the FBX importer can convert to.
+_SYSTEM_UNITS = {
+    "inches": "in",
+    "feet": "ft",
+    "millimeters": "mm",
+    "centimeters": "cm",
+    "meters": "m",
+    "kilometers": "km",
+}
+_AUTOMATIC_UNITS = Path(__file__).resolve().with_name("automatic_units.fbximportpreset")
+_FBX_IMPORT_SETTERS = ("FbxImporterSetParam", "FBXImporterSetParam", "FBXIMPSetParam")
 
 _IMPORT_PLUGINS = {
     "fbx": ("FBXIMP", "FbxImporter"),
@@ -106,8 +120,57 @@ def import_geometry_file(
     format_name: str,
     fbx_options: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Import one geometry file and return created node identities."""
+    """Import one geometry file and return created node identities.
+
+    The FBX importer's settings belong to the user, and 3ds Max keeps them for
+    the next import, so they are put back afterwards whatever happens.
+    """
+    if format_name != "fbx":
+        return _import_geometry_file(runtime, file_path, format_name=format_name, fbx_options=fbx_options)
+    with contextlib.suppress(Exception):
+        # The importer has no settings to read until its plug-in is loaded.
+        runtime.pluginManager.loadClass(runtime.FBXIMP)
+    options = fbx_options or {}
+    names = [name for name, _value in _fbx_import_settings(runtime, options)]
+    problems: List[str] = []
+    automatic = _converts_by_itself(runtime)
+    system_unit = _system_unit(runtime)
+    if automatic and options.get("units"):
+        names.remove("ConvertUnit")  # Writing it back would end the automatic unit.
+    elif automatic and (system_unit is None or str(_fbx_import_setting(runtime, "ConvertUnit")) != system_unit):
+        # Either 3ds Max will update this unit by itself, or another tool wrote it and it would stay.
+        _resume_automatic_units(runtime)
+    # ScaleConversion is put back last, in case writing the unit changes it.
+    names.sort(key="ScaleConversion".__eq__)
+    try:
+        with _borrowed_fbx_settings(runtime, names, problems):
+            result = _import_geometry_file(runtime, file_path, format_name=format_name, fbx_options=fbx_options)
+            if result.get("success") and not options.get("units"):
+                problems.extend(_size_warnings(runtime, not automatic))
+    finally:
+        if automatic and options.get("units") and _resume_automatic_units(runtime):
+            if system_unit is not None:
+                # The next best thing: right for as long as the scene keeps its unit.
+                _apply_options(runtime, _FBX_IMPORT_SETTERS, [("ConvertUnit", system_unit)])
+            problems.append(
+                "Importing with units='{}' ended 3ds Max's automatic FBX unit conversion, for your own imports too, "
+                "until 3ds Max is restarted".format(options["units"])
+            )
+    result["data"]["warnings"].extend(problems)
+    return result
+
+
+def _import_geometry_file(
+    runtime: Any,
+    file_path: Path,
+    *,
+    format_name: str,
+    fbx_options: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
     before = _node_keys(iter_scene_nodes(runtime))
+    # Without an undo record 3ds Max may not see that the scene changes from here on, also when the import fails.
+    with contextlib.suppress(Exception):
+        runtime.setSaveRequired(True)
     warnings = []
     timeline = None
     if format_name == "fbx":
@@ -116,7 +179,7 @@ def import_geometry_file(
         # 24 fps clip imported into a 30 fps scene no longer matches its source
         # frame-for-frame. Align the timeline before importing so frame N here
         # is frame N there. See _fbx_time for why this must happen first.
-        timeline = apply_source_timeline(runtime, file_path, fbx_options)
+        timeline = apply_source_timeline(runtime, file_path, fbx_options, fbx_moves)
         warnings.extend(timeline.pop("warnings", []))
 
     try:
@@ -230,17 +293,105 @@ def export_geometry_file(
 
 def apply_fbx_import_options(runtime: Any, options: Mapping[str, Any]) -> List[str]:
     """Apply supported FBX import options and return warnings."""
-    fbx_options = []
+    return _apply_options(runtime, _FBX_IMPORT_SETTERS, _fbx_import_settings(runtime, options))
+
+
+def _fbx_import_settings(runtime: Any, options: Mapping[str, Any]) -> List[Tuple[str, Any]]:
+    """The FBX importer settings for one import.
+
+    Skinning and morphs are always asked for: another tool may have left them
+    off, and the importer then drops them without a word.
+    """
+    settings: List[Tuple[str, Any]] = [("Skin", True), ("Shape", True)]
     mode = options.get("mode")
     if mode is not None:
-        fbx_options.append(("Mode", _max_name(runtime, str(mode))))
-    if options.get("units") is not None:
-        fbx_options.append(("ConvertUnit", str(options["units"])))
+        settings.append(("Mode", _max_name(runtime, str(mode))))
+    settings.extend(_unit_settings(runtime, options.get("units")))
     if options.get("up_axis") is not None:
-        fbx_options.append(("UpAxis", str(options["up_axis"]).upper()))
+        settings.append(("UpAxis", str(options["up_axis"]).upper()))
     if options.get("include_animation") is not None:
-        fbx_options.append(("Animation", bool(options["include_animation"])))
-    return _apply_options(runtime, ("FbxImporterSetParam", "FBXImporterSetParam", "FBXIMPSetParam"), fbx_options)
+        settings.append(("Animation", bool(options["include_animation"])))
+    return settings
+
+
+def _unit_settings(runtime: Any, units: Optional[str]) -> List[Tuple[str, Any]]:
+    """What it takes to bring the model in at its real size; nothing when 3ds Max converts by itself.
+
+    Writing ``ConvertUnit`` once ends the automatic conversion, and the settings
+    do not show it: the user's own imports would come in at the wrong size.
+    """
+    settings: List[Tuple[str, Any]] = [] if _converts_by_itself(runtime) else [("ScaleConversion", True)]
+    unit = units or (_system_unit(runtime) if settings else None)
+    if unit is not None and (units or str(_fbx_import_setting(runtime, "ConvertUnit")) != unit):
+        settings.append(("ConvertUnit", str(unit)))
+    return settings
+
+
+def _converts_by_itself(runtime: Any) -> bool:
+    return str(_fbx_import_setting(runtime, "ScaleConversion")).lower() != "false"
+
+
+def _resume_automatic_units(runtime: Any) -> List[str]:
+    """Let 3ds Max choose the unit by itself again; returns what went wrong.
+
+    Nothing else brings this back within a session, except resetting all of the
+    user's import settings.
+    """
+    return _apply_options(runtime, _FBX_IMPORT_SETTERS, [("LoadImportPresetFile", str(_AUTOMATIC_UNITS))])
+
+
+def _size_warnings(runtime: Any, was_off: bool) -> List[str]:
+    """Say so when the file just imported was not converted to the scene's unit."""
+    system_unit, used = _system_unit(runtime), _fbx_import_setting(runtime, "ConvertUnit")
+    if not _converts_by_itself(runtime) or (was_off and system_unit is None):
+        return [
+            "The FBX unit conversion is switched off in 3ds Max and could not be set to the scene's unit, so the model "
+            "may have the wrong size. Check its size, or switch Automatic on in the FBX import settings and import again"
+        ]
+    # The automatic conversion leaves the unit it used in this setting.
+    if system_unit is None or used is None or str(used) == system_unit:
+        return []
+    return [
+        "The model was converted to '{}' but the scene uses '{}', so its size is wrong: another tool set the FBX "
+        "import unit. Restart 3ds Max and import again".format(used, system_unit)
+    ]
+
+
+def _system_unit(runtime: Any) -> Optional[str]:
+    """The scene's system unit as a ``ConvertUnit`` value, when one unit is exactly that."""
+    try:
+        if float(runtime.units.SystemScale) != 1.0:
+            return None
+        return _SYSTEM_UNITS.get(str(runtime.units.SystemType).lstrip("#").lower())
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+@contextlib.contextmanager
+def _borrowed_fbx_settings(runtime: Any, names: Sequence[str], problems: List[str]) -> Iterator[None]:
+    """Put the FBX importer settings *names* back on the way out, adding what could not be to *problems*."""
+    saved = {name: _fbx_import_setting(runtime, name) for name in names}
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is not None and str(_fbx_import_setting(runtime, name)) != str(value):
+                _apply_options(runtime, _FBX_IMPORT_SETTERS, [(name, value)])
+        # Checked once all are written, since one setting may change another.
+        for name, value in saved.items():
+            if value is None:
+                problems.append("The FBX import setting {} could not be read, so it was not put back".format(name))
+            elif str(_fbx_import_setting(runtime, name)) != str(value):
+                problems.append("The FBX import setting {} could not be put back to {}".format(name, value))
+
+
+def _fbx_import_setting(runtime: Any, name: str) -> Any:
+    """Read one FBX importer setting; ``None`` when this 3ds Max does not have it."""
+    try:
+        value = runtime.execute('FBXImporterGetParam "{}"'.format(name))
+    except Exception:  # noqa: BLE001 - pymxs raises host-specific errors
+        return None
+    return None if str(value).lower() in ("undefined", "unsupplied") else value
 
 
 def apply_fbx_export_options(runtime: Any, options: Mapping[str, Any]) -> List[str]:
