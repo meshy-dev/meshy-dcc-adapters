@@ -81,10 +81,10 @@ def temporary_files(monkeypatch, tmp_path):
 
 @pytest.fixture
 def send(tmp_path):
-    def run(host, models=None, names=NAMES, extra=None, **request):
+    def run(host, models=None, names=NAMES, extra=None, file=None, **request):
         models = models or rig()
         host.known = {"models": models}
-        path = _write_fbx(tmp_path / "model.fbx", models, takes=len(names), names=names, fps=30)
+        path = _write_fbx(tmp_path / "model.fbx", models, takes=len(names), names=names, fps=30, **(file or {}))
         if extra is None:
             extra = {"animation": True, "skeletal": True, "animation_names": list(names)}
         descriptor = {"asset_id": "Golem", "variants": [{"local_path": path, "format": "fbx"}], "extra": request.pop("more", {})}
@@ -282,6 +282,45 @@ def test_an_animation_that_only_changes_a_face_is_missing(host, send):
     assert result["data"]["extra"]["imported_animations"] == [NAMES[0], NAMES[2]]
     assert result["data"]["extra"]["animation_problems"] == ["the animation moves no nodes, and a layer holds nothing else"]
     assert [w["code"] for w in result["data"]["warnings"]] == ["missing_animations"]
+
+
+def test_one_animation_that_only_changes_a_face_is_not_missing(host, send):
+    models = rig([STILL])
+    models[1].morph = [(0, 100)]
+
+    result = send(host, models, ["Smile"])
+
+    assert result["data"]["extra"]["imported_animations"] == ["Smile"]
+    assert result["data"]["warnings"] == []
+
+
+@pytest.mark.parametrize("ranges_in", ["AnimationStack", "Takes"])
+def test_a_late_animation_starts_at_frame_0_wherever_the_file_says_so(make_host, alone, send, ranges_in):
+    late = [[(frame + 15, angles) for frame, angles in take] for take in (WAVE, STEP)]
+    wanted = alone(one_moving_bone(WAVE, STEP), ["Run", "Walk"])
+    host = make_host()
+
+    result = send(host, one_moving_bone(*late), ["Run", "Walk"], file={"ranges_in": ranges_in})
+
+    assert result["data"]["extra"]["imported_animations"] == ["Run", "Walk"]
+    for number, name in enumerate(["Run", "Walk"]):
+        assert switch(animation=name)["success"]
+        close(poses(ours(host)), wanted[number])
+
+
+@pytest.mark.parametrize(
+    "file",
+    [{"version": 8000}, {"clock": 0}, {"clock": 127}, {"version": 8000, "clock": 127}],
+    ids=["fbx-8", "new-clock", "old-clock", "fbx-8-old-clock"],
+)
+@pytest.mark.parametrize("count", [1, 2])
+def test_a_short_movement_is_found_in_either_unit_of_time(host, send, file, count):
+    late = [(frame + 15, angles) for frame, angles in BRIEF]
+
+    result = send(host, one_moving_bone(*[late] * count), ["Blink", "Nod"][:count], file=file)
+
+    assert result["data"]["extra"]["imported_animations"] == ["Blink", "Nod"][:count]
+    assert result["data"]["warnings"] == []
 
 
 # ── when 3ds Max behaves otherwise ─────────────────────────────────────────
@@ -631,6 +670,23 @@ def test_whatever_call_fails_the_import_works_or_leaves_no_trace(make_host, send
     assert "Walk" not in caplog.text
 
 
+@pytest.mark.parametrize("name", ["Secret " * 20, "Top\nsecret  name", "Secret"])
+def test_an_error_never_says_what_the_animation_or_its_layer_is_called(host, send, caplog, name):
+    models = rig((WAVE, STEP))
+    send(host, models, [name, "Walk"])  # So that the next layer gets a number at its end.
+
+    def broken(_node, _key, value):
+        raise RuntimeError("-- Runtime error: {} {}".format(name, host.AnimLayerManager.names()))
+
+    set_property, host.setUserProp = host.setUserProp, lambda *args: (broken if "animations" in args[1] else set_property)(*args)
+
+    result = send(host, models, [name, "Walk"])
+
+    assert result["success"] is False and result["error"] == "import_failed"
+    assert "RuntimeError" in result["data"]["error_message"]
+    assert "ecret" not in str(result) + caplog.text
+
+
 # ── the copies of the file ─────────────────────────────────────────────────
 
 
@@ -641,8 +697,8 @@ def test_a_take_that_starts_late_is_moved_to_the_start(tmp_path, bones_only):
     folder = tmp_path / "copies"
     folder.mkdir()
     with split_takes(path, folder, fill_takes=False) as copies:
-        _take, copy = next(copies)
-        moved = animation_copy(copy, bones_only=bones_only)
+        late_take, copy = next(copies)
+        moved = animation_copy(copy, bones_only=bones_only, start=late_take.start)
 
         assert [frame for frame, _ in read_models(moved)[0]["Hips"]["keys"]] == [0, 10]
         assert read_models(moved)[0]["Hips"]["keys"][1][1] == pytest.approx(WAVE[1][1])
@@ -653,7 +709,7 @@ def test_a_take_that_starts_late_is_moved_to_the_start(tmp_path, bones_only):
 def test_a_file_that_needs_no_change_is_not_copied(tmp_path):
     path = _write_fbx(tmp_path / "model.fbx", rig([WAVE]), takes=1, names=["Run"])
 
-    assert animation_copy(path, bones_only=False) == path
+    assert animation_copy(path, bones_only=False, start=0) == path
 
 
 @pytest.mark.parametrize("change", ["not-skinned", "carries-a-bone"])
@@ -663,7 +719,7 @@ def test_a_mesh_that_matters_to_the_movement_is_not_left_out(tmp_path, change):
         models.append(Model("Hat", "Body"))
     path = _write_fbx(tmp_path / "model.fbx", models, takes=1, names=["Run"])
 
-    assert animation_copy(path, bones_only=True) is None
+    assert animation_copy(path, bones_only=True, start=0) is None
 
 
 SAMPLES = Path(os.environ.get("MESHY_FBX_SAMPLES", "/nonexistent"))
@@ -679,7 +735,7 @@ def test_bones_only_copies_of_real_files_are_sound(tmp_path):
             continue
         with split_takes(sample, tmp_path, fill_takes=False) as copies:
             for take, copy in copies:
-                bones = animation_copy(copy, bones_only=True)
+                bones = animation_copy(copy, bones_only=True, start=take.start)
                 if bones is None:
                     continue
                 assert [t.name for t in list_takes(bones)] == [take.name]
@@ -779,6 +835,30 @@ def test_a_model_loses_its_claim_on_a_layer_that_was_deleted(host, send):
     assert switch(animation="Run", handle=first["Head"].handle)["success"] is False
 
 
+@pytest.mark.parametrize("reopened", [False, True])
+def test_two_models_whose_layers_have_the_same_names_are_two(host, send, reopened):
+    send(host)
+    first = ours(host)
+    manager = host.AnimLayerManager
+    bones = [node for name, node in first.items() if name != "Body"]
+    for layer in ("Run", "Walk_2", "奔跑 (1)/2"):
+        manager.deleteLayerNodes(manager.names().index(layer) + 1, bones)
+    send(host)
+    second = ours(host, 6)
+    if reopened:  # Handles may change; what is on the nodes does not.
+        for node in host.objects[1:]:
+            node.handle += 1000
+
+    (model,) = switch()["data"]["models"]
+
+    assert model["handle"] == second["Armature"].handle
+    assert [entry["layer"] for entry in model["animations"]] == ["Run", "Walk_2", "奔跑 (1)/2"]
+    assert switch(animation="Walk", handle=first["Head"].handle)["success"] is False
+    before = {node.handle: manager.active.get(node.handle) for node in first.values()}
+    assert switch(animation="Walk")["success"]
+    assert {node.handle: manager.active.get(node.handle) for node in first.values()} == before
+
+
 # ── declarations ───────────────────────────────────────────────────────────
 
 
@@ -809,4 +889,4 @@ def test_a_damaged_file_is_refused(tmp_path):
     good = Path(_write_fbx(tmp_path / "model.fbx", rig([WAVE]), takes=1, names=["Run"])).read_bytes()
     path.write_bytes(good[:27] + struct.pack("<I", 5) + good[31:])
     with pytest.raises(_animation_layers.LayerError):
-        animation_copy(str(path), bones_only=True)
+        animation_copy(str(path), bones_only=True, start=0)

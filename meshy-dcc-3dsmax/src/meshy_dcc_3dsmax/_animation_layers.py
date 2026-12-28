@@ -33,6 +33,7 @@ import mmap
 import os
 import re
 import struct
+import uuid
 import zlib
 from collections import Counter, defaultdict
 from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
@@ -286,7 +287,8 @@ class LayeredRig:
 
     def remember(self, nodes: Iterable[Any]) -> None:
         """Note the layers on *nodes*, for :func:`rigs_in_scene`."""
-        text = json.dumps([list(known) for known in self.layers])
+        # The number tells this model from another whose layers got the same names after these were deleted.
+        text = json.dumps([uuid.uuid4().hex, [list(known) for known in self.layers]])
         # User properties are lines of text that 3ds Max reads as numbers where it can.
         coded = "v1_" + base64.urlsafe_b64encode(text.encode("ascii")).decode("ascii").rstrip("=")
         for node in nodes:
@@ -364,7 +366,7 @@ def add_animations(
             loaded: List[Any] = []
             copy: Optional[str] = None
             try:
-                copy = animation_copy(path, bones_only=bones_only)
+                copy = animation_copy(path, bones_only=bones_only, start=take.start)
                 if copy is None:
                     continue
                 moments, more = movement(copy).moments, movement(path).more
@@ -415,7 +417,8 @@ def rigs_in_scene(runtime: Any) -> List[LayeredRig]:
     for coded, nodes in models.items():
         with contextlib.suppress(ValueError, TypeError):  # Someone edited the property.
             text = base64.urlsafe_b64decode(coded[3:] + "=" * (-len(coded[3:]) % 4))
-            layers = [AnimationLayer(*entry) for entry in json.loads(text)]
+            _number, entries = json.loads(text)
+            layers = [AnimationLayer(*entry) for entry in entries]
             rig = LayeredRig(runtime, nodes, layers)
             # Once a layer is gone, another model may have one of that name.
             rig.layers = [
@@ -478,8 +481,11 @@ class _Record(NamedTuple):
 _Change = Callable[["_Record"], Optional[Tuple[bytes, Optional[Callable]]]]
 
 
-def animation_copy(source: str, *, bones_only: bool) -> Optional[str]:
+def animation_copy(source: str, *, bones_only: bool, start: float) -> Optional[str]:
     """Write a copy of the FBX file *source*, which holds one take, with that take starting at time zero.
+
+    *start* is when it starts in *source*, in seconds. The file itself may not
+    say, since some say it only in the list of takes, which a copy may lack.
 
     With *bones_only* the copy has no meshes, skins, materials or textures;
     ``None`` when that would lose a movement, since a mesh that is not skinned
@@ -490,14 +496,14 @@ def animation_copy(source: str, *, bones_only: bool) -> Optional[str]:
         mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
     ) as data:
         fbx = _Fbx(data)
-        dropped, start = fbx.mesh_objects() if bones_only else set(), fbx.take_start()
+        dropped, by = fbx.mesh_objects() if bones_only else set(), round(start * fbx.second)
         if dropped is None:
             return None
-        if not dropped and not start:
+        if not dropped and not by:
             return source
         target = source + (".bones.fbx" if bones_only else ".zero.fbx")
         with open(target, "wb") as out:
-            fbx.write(out, dropped, start)
+            fbx.write(out, dropped, by)
     return target
 
 
@@ -582,6 +588,7 @@ class _Fbx:
         version = struct.unpack_from("<I", data, len(_MAGIC))[0]
         self.header = struct.Struct("<QQQB" if version >= 7500 else "<IIIB")
         self.roots = list(self.records(len(_MAGIC) + 4, len(data)))
+        self.second = self._second(version)
         self.objects = [record for root in self._root(b"Objects") for record in self._below(root)]
         self.links = [self._values(record)[1:3] for root in self._root(b"Connections") for record in self._below(root)]
 
@@ -642,16 +649,20 @@ class _Fbx:
         parts = {object_id for object_id, (name, _kind) in kinds.items() if name in _MESH_PARTS}
         return parts | meshes | {child for child, parent in self.links if child in attributes and parent in meshes}
 
-    def take_start(self) -> int:
-        """When the take begins, in the file's own time unit."""
-        for record in self.objects:
-            if record.name == b"AnimationStack":
-                for block in self._below(record):
-                    for entry in self._below(block):
-                        values = self._values(entry)
-                        if values[:1] == [b"LocalStart"] and len(values) == 5:
-                            return int(values[4])
-        return 0
+    def _second(self, version: int) -> int:
+        """Units of time in a second."""
+        revision, definition = 0, None
+        for root in self._root(b"FBXHeaderExtension"):
+            for record in self._below(root):
+                if record.name == b"FBXHeaderVersion":
+                    revision = (self._values(record) or [0])[0]
+                elif record.name == b"OtherFlags":
+                    definition = next(
+                        (self._values(flag) for flag in self._below(record) if flag.name == b"TCDefinition"), definition
+                    )
+        # Headers before revision 1004 do not have the definition.
+        old = definition == [127] if definition is not None and revision >= 1004 else version < 8000
+        return 46186158000 if old else 141120000
 
     def movement(self) -> Movement:
         kinds = {self._values(record, 1)[0]: record for record in self.objects}
@@ -686,7 +697,7 @@ class _Fbx:
                 moments.append(curve.moment)
         if moving:
             moments.append(min(curve.times[0] for curve in moving))
-        return Movement(sorted({moment / _SECOND for moment in moments}), more)
+        return Movement(sorted({moment / self.second for moment in moments}), more)
 
     def write(self, out: Any, dropped: Set[int], start: int) -> None:
         gone = Counter(record.name for record in self.objects if self._values(record, 1)[0] in dropped)
@@ -769,8 +780,6 @@ class _Fbx:
             out.write(footer)
 
 
-#: Units of FBX time in a second.
-_SECOND = 46186158000
 #: The kinds of number array, and how struct calls them.
 _ARRAYS = {b"l": "q", b"i": "i", b"f": "f", b"d": "d"}
 

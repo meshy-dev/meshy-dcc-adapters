@@ -55,7 +55,6 @@ from meshy_dcc_3dsmax._animation_layers import (
 from meshy_dcc_3dsmax._display_utils import assign_nodes_to_layer
 from meshy_dcc_3dsmax._fbx_time import _frame_value, _set_scene_timeline, apply_source_timeline, scene_time_settings
 from meshy_dcc_3dsmax._fbx_upright import (
-    FbxScene,
     fbx_moves,
     importer_up_axis,
     not_confirmed,
@@ -171,8 +170,10 @@ def _import_all_animations(
             result = _import_variant(runtime, request, variant, "fbx", takes, False)
             result["data"]["extra"]["animation_problems"] = exc.problems
     except Exception as exc:  # noqa: BLE001 - pymxs raises host-specific errors
+        # What 3ds Max says may quote an animation, or the layer named after it, so only the kind of error is kept.
+        problem = str(exc) if isinstance(exc, LayerError) else "{} while importing".format(_exception_name(exc))
         result = _envelope(
-            ImportToSceneResult(success=False, error_message=_without_names(str(exc), takes)),
+            ImportToSceneResult(success=False, error_message=problem),
             message="Asset import failed",
             error="import_failed",
             exception_type=_exception_name(exc),
@@ -188,13 +189,6 @@ class _NoAnimationArrived(Exception):
     def __init__(self, problems: List[str]) -> None:
         super().__init__("no animation could be imported")
         self.problems = problems
-
-
-def _without_names(message: str, takes: Sequence[FbxTake]) -> str:
-    """*message* from 3ds Max, without the animation names it may quote."""
-    for name in sorted({take.name for take in takes if take.name.strip()}, key=len, reverse=True):
-        message = message.replace(name, "<animation>")
-    return message
 
 
 class _SceneBefore:
@@ -386,9 +380,7 @@ def _import_variant(
         warnings.extend(_restore_timeline(runtime, timeline_before))
     else:
         fields = {
-            "imported_animations": _arrived_animations(
-                runtime, imported_nodes, variant.local_path, takes, animated, fbx_scene
-            )
+            "imported_animations": _arrived_animations(runtime, imported_nodes, variant.local_path, takes, animated)
         }
     fields, animation_warnings = _check_animations(request_obj, takes, fields)
     warnings.extend(animation_warnings)
@@ -515,26 +507,22 @@ def _import_take(
 
 
 def _arrived_animations(
-    runtime: Any,
-    nodes: Sequence[Any],
-    path: Any,
-    takes: Optional[List[FbxTake]],
-    animated: bool,
-    scene: Optional[FbxScene],
+    runtime: Any, nodes: Sequence[Any], path: Any, takes: Optional[List[FbxTake]], animated: bool
 ) -> Optional[List[str]]:
     """The animation 3ds Max imported by itself; ``None`` when there is one whose name is not known."""
     if not animated or takes == []:
         return []
-    if scene is None or scene.moves:
-        # The importer may leave the animation out without a word.
+    moments: Optional[List[float]] = None
+    with contextlib.suppress(Exception):  # Then the usual frames have to do.
+        moments = movement(str(path)).moments
+    # The importer may leave the animation out without a word. One that moves no nodes, but changes a face, shows
+    # nothing here and counts as imported.
+    if moments != []:
         rate = float(runtime.frameRate)
         end = int(round(takes[-1].stop * rate)) if takes else 100
-        moments: List[float] = []
-        with contextlib.suppress(Exception):  # Then the usual frames have to do.
-            moments = movement(str(path)).moments
         poses: List[Any] = []
         with contextlib.suppress(Exception):  # Not being able to look must not fail a finished import.
-            poses = [pose(runtime, nodes, frame) for frame in sample_frames(max(end, 1), moments, rate)]
+            poses = [pose(runtime, nodes, frame) for frame in sample_frames(max(end, 1), moments or (), rate)]
         if poses and all(other == poses[0] for other in poses[1:]):
             return []
     # Of several takes 3ds Max reads the last.

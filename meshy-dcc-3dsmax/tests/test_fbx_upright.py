@@ -29,7 +29,7 @@ from meshy_dcc_3dsmax import _executor, _fbx_upright
 
 SKILLS = Path(__file__).resolve().parents[1] / "src" / "meshy_dcc_3dsmax" / "skills"
 SCRIPT = str(SKILLS / "3dsmax-import-to-scene" / "action_import_to_scene.py")
-SECOND = 46186158000
+SECOND, NEW_SECOND = 46186158000, 141120000
 IDENTITY = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]
 #: Row-vector matrix that takes Y-up coordinates to Z-up ones, and its inverse.
 TO_Z_UP = [(1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, -1.0, 0.0)]
@@ -57,8 +57,17 @@ def _array(code, fmt, values):
     return code + struct.pack("<III", len(values), 1, len(data)) + data
 
 
-def _write_fbx(path, models, up=1, takes=0, fps=None, names=()):
-    writer = _FbxWriter(wide=False)
+def _write_fbx(path, models, up=1, takes=0, fps=None, names=(), version=7400, clock=None, ranges_in="AnimationStack"):
+    """*clock* is the time definition in the header; every other than 127, and FBX 8 without one, counts in other units."""
+    writer = _FbxWriter(wide=version >= 7500)
+    second = NEW_SECOND if clock not in (None, 127) or (version >= 8000 and clock is None) else SECOND
+    if clock is not None:
+
+        def extension():
+            writer.node("FBXHeaderVersion", _int_property(1004), count=1)
+            writer.node("OtherFlags", children=lambda: writer.node("TCDefinition", _int_property(clock), count=1))
+
+        writer.node("FBXHeaderExtension", children=extension)
     links, ids = [], {model.name: 100 + i for i, model in enumerate(models)}
 
     def vector(key, value):
@@ -82,6 +91,20 @@ def _write_fbx(path, models, up=1, takes=0, fps=None, names=()):
         head = _long_property(object_id) + _string_property(label + "\0\1" + name) + _string_property(kind)
         writer.node(name, head, count=3, children=children)
 
+    def span(take):
+        frames = [frame for model in models if model.takes for frame, _ in model.takes[take]] or [0]
+        return min(frames) * second // 30, max(frames) * second // 30
+
+    def list_of_takes():
+        for take in range(takes):
+            start, stop = (_long_property(time) for time in span(take))
+
+            def limits(both=start + stop):
+                writer.node("LocalTime", both, count=2)
+                writer.node("ReferenceTime", both, count=2)
+
+            writer.node("Take", _string_property(names[take]), count=1, children=limits)
+
     def objects():
         for model in models:
             model_node(model)
@@ -97,14 +120,15 @@ def _write_fbx(path, models, up=1, takes=0, fps=None, names=()):
                     links.append(("OO", shape + 2, shape, None))
                     links.append(("OO", shape + 3, shape + 2, None))
         for take in range(takes):
-            frames = [frame for model in models if model.takes for frame, _ in model.takes[take]] or [0]
+            start, stop = span(take)
 
-            def times(frames=frames):
-                _property_entry(writer, "LocalStart", _long_property(min(frames) * SECOND // 30))
-                _property_entry(writer, "LocalStop", _long_property(max(frames) * SECOND // 30))
+            def limits(start=start, stop=stop):
+                _property_entry(writer, "LocalStart", _long_property(start))
+                _property_entry(writer, "LocalStop", _long_property(stop))
 
+            inside = (lambda: writer.node("Properties70", children=limits)) if ranges_in == "AnimationStack" else None
             label = names[take] if names else ""
-            simple("AnimationStack", 1000 + take, lambda: writer.node("Properties70", children=times), label=label)
+            simple("AnimationStack", 1000 + take, inside, label=label)
             simple("AnimationLayer", 2000 + take)
             links.append(("OO", 2000 + take, 1000 + take, None))
             for i, model in enumerate(models):
@@ -112,7 +136,7 @@ def _write_fbx(path, models, up=1, takes=0, fps=None, names=()):
                     weights = 50000 + take * 1000 + i * 10
 
                     def weight(values=model.morph[take]):
-                        writer.node("KeyTime", _array(b"l", "q", [0, 10 * SECOND // 30]), count=1)
+                        writer.node("KeyTime", _array(b"l", "q", [0, 10 * second // 30]), count=1)
                         writer.node("KeyValueFloat", _array(b"f", "f", values), count=1)
 
                     simple("AnimationCurveNode", weights)
@@ -127,7 +151,7 @@ def _write_fbx(path, models, up=1, takes=0, fps=None, names=()):
                 links.append(("OO", curves, 2000 + take, None))
                 links.append(("OP", curves, ids[model.name], "Lcl Rotation"))
                 for axis in range(3):
-                    times = [frame * SECOND // 30 for frame, _ in model.takes[take]]
+                    times = [frame * second // 30 for frame, _ in model.takes[take]]
                     values = [angles[axis] for _, angles in model.takes[take]]
 
                     def keys(times=times, values=values, slope=model.slope, flags=model.key_flags):
@@ -157,7 +181,7 @@ def _write_fbx(path, models, up=1, takes=0, fps=None, names=()):
     settings = {"UpAxis": _int_property(up), "UpAxisSign": _int_property(1)}
     if fps:
         settings["TimeMode"] = _int_property({24: 11, 30: 6}[fps])
-        settings.update(TimeSpanStart=_long_property(0), TimeSpanStop=_long_property(SECOND))
+        settings.update(TimeSpanStart=_long_property(0), TimeSpanStop=_long_property(second))
     writer.node(
         "GlobalSettings",
         children=lambda: writer.node(
@@ -166,8 +190,10 @@ def _write_fbx(path, models, up=1, takes=0, fps=None, names=()):
     )
     writer.node("Objects", children=objects)
     writer.node("Connections", children=connections)
+    if ranges_in == "Takes":
+        writer.node("Takes", children=list_of_takes)
     writer.end_list()
-    path.write_bytes(writer.bytes(7400))
+    path.write_bytes(writer.bytes(version))
     return str(path)
 
 

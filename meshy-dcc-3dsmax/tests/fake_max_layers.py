@@ -17,7 +17,7 @@ import struct
 import types
 import zlib
 
-from test_fbx_upright import IDENTITY, SECOND, Model, Node, _Max, _times
+from test_fbx_upright import IDENTITY, NEW_SECOND, SECOND, Model, Node, _Max, _times
 
 from meshy_dcc_3dsmax._animation_layers import _Fbx
 
@@ -29,6 +29,9 @@ def read_models(path):
     with open(path, "rb") as handle:
         fbx = _Fbx(handle.read())
     values = {fbx._values(record, 1)[0]: record for record in fbx.objects}
+    said = fbx.data[:300].partition(b"TCDefinition")[2][:2]
+    new_clock = said != b"I\x7f" if said else fbx.data[24] >= 0x1F  # From FBX 8000 on.
+    second = NEW_SECOND if new_clock else SECOND
     links = [fbx._values(record) for root in fbx._root(b"Connections") for record in fbx._below(root)]
     stacks = [object_id for object_id, record in values.items() if record.name == b"AnimationStack"]
 
@@ -54,7 +57,7 @@ def read_models(path):
                 for axis in (b"d|X", b"d|Y", b"d|Z"):
                     curve = {r.name: array(r) for r in fbx._below(values[below(node, b"AnimationCurve", axis)[0]]) if r.name.startswith(b"KeyT") or r.name == b"KeyValueFloat"}
                     tracks.append(curve[b"KeyValueFloat"])
-                keys = list(zip([time * 30 // SECOND for time in curve[b"KeyTime"]], zip(*tracks)))
+                keys = list(zip([time * 30 // second for time in curve[b"KeyTime"]], zip(*tracks)))
         name = name.split(b"\0")[0].decode()
         models[name] = dict(kind=kind.decode(), skinned=any(below(shape, b"Deformer") for shape in shapes), keys=keys)
     return models, len(stacks)
