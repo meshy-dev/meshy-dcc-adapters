@@ -29,6 +29,13 @@ def fbx_import_settings(
         "FBXImportMode": "add",
         'FBXProperty "Import|IncludeGrp|Animation"': True,
         "FBXImportSkins": True,
+        "FBXImportShapes": True,
+        # Maya's defaults for the bones, normals and axes of a file.
+        "FBXImportConvertDeformingNullsToJoint": True,
+        "FBXImportMergeBackNullPivots": True,
+        "FBXImportUnlockNormals": False,
+        "FBXImportHardEdges": False,
+        "FBXImportAxisConversionEnable": False,
         "FBXImportMergeAnimationLayers": True,
         "FBXImportGenerateLog": generate_log,
         "FBXImportSetMayaFrameRate": False,
@@ -76,9 +83,15 @@ def _restore_take(mel: Any, take: str) -> None:
     """Maya starts with an empty take, which the property cannot accept directly."""
     if mel.eval(_TAKE + " -q") == take:
         return
-    if take:
-        mel.eval("{} -v {}".format(_TAKE, json.dumps(take, ensure_ascii=False)))
-    else:
+    try:
+        if take:
+            mel.eval("{} -v {}".format(_TAKE, json.dumps(take, ensure_ascii=False)))
+    except RuntimeError:
+        # Maya only accepts names from the file it read last.
+        # Better the last take than "No Animation" for the user's next import.
+        take = ""
+        logger.warning("The take in the FBX import settings is of another file, so the last one is chosen")
+    if not take:
         # The property cannot be set to nothing. This does it.
         _set_take(mel, _LAST_TAKE)
     if mel.eval(_TAKE + " -q") != take:

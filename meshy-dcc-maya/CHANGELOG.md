@@ -3,7 +3,8 @@
 ## 0.1.7 (2026-12-28)
 
 - Fixed a problem that could leave an animated FBX model standing still in Maya. If you request animation and Maya imports no curves from a file with keyframes, the connector now warns you.
-- The scene and geometry import tools now restore your FBX import settings, even when an import fails.
+- The scene and geometry tools now import blend shapes and bones even if you turned them off for another file.
+- Both tools restore your FBX import settings, even when an import fails. If Maya no longer accepts your previous take name, the next import uses the last take in the file.
 
 ## 0.1.6 (2026-12-25)
 

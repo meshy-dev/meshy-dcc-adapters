@@ -685,6 +685,12 @@ UNIT = 'FBXProperty "Import|AdvOptGrp|UnitsGrp|UnitsSelector"'
 FACTORY = {
     "FBXImportMode": "merge",
     "FBXImportSkins": True,
+    "FBXImportShapes": True,
+    "FBXImportConvertDeformingNullsToJoint": True,
+    "FBXImportMergeBackNullPivots": True,
+    "FBXImportUnlockNormals": False,
+    "FBXImportHardEdges": False,
+    "FBXImportAxisConversionEnable": False,
     "FBXImportSetMayaFrameRate": True,
     "FBXImportFillTimeline": True,
     "FBXImportGenerateLog": False,
@@ -700,7 +706,18 @@ class FakeMel:
     """Maya's FBX settings have one backup slot, which another tool may already own."""
 
     def __init__(self) -> None:
-        self.settings = dict(FACTORY, FBXImportMode="exmerge", FBXImportSkins=False, FBXImportGenerateLog=True)
+        self.settings = dict(
+            FACTORY,
+            FBXImportMode="exmerge",
+            FBXImportSkins=False,
+            FBXImportShapes=False,
+            FBXImportConvertDeformingNullsToJoint=False,
+            FBXImportMergeBackNullPivots=False,
+            FBXImportUnlockNormals=True,
+            FBXImportHardEdges=True,
+            FBXImportAxisConversionEnable=True,
+            FBXImportGenerateLog=True,
+        )
         self.settings[ANIMATION] = False
         self.saved = None
         self.takes: List[str] = []
@@ -745,8 +762,10 @@ def test_a_single_take_keeps_its_curves(tmp_path, shape):
     cmds = FakeCmds(adds=["|Golem"])
     path = _model(tmp_path)
     Path(path).write_bytes(b"KeyTime: *2 { a: 0,100 }")
+    during = {}
 
     def read(*args, **kwargs):
+        during.update(mel.settings)
         cmds._file(*args, **kwargs)
         if mel.settings[ANIMATION] and mel.settings["FBXImportSkins"] and mel.settings["take"] != "No Animation":
             cmds.nodes.append("hips_rotateX")
@@ -763,6 +782,10 @@ def test_a_single_take_keeps_its_curves(tmp_path, shape):
 
     assert result["success"] is True, result
     assert "hips_rotateX" in cmds.nodes
+    assert during["FBXImportShapes"] and during["FBXImportSkins"]
+    assert during["FBXImportConvertDeformingNullsToJoint"] and during["FBXImportMergeBackNullPivots"]
+    assert not during["FBXImportUnlockNormals"] and not during["FBXImportHardEdges"]
+    assert not during["FBXImportAxisConversionEnable"]
     assert mel.settings == before
     assert mel.saved is None
 
@@ -795,6 +818,7 @@ def test_the_users_settings_are_back_after_every_import(tmp_path, take, fails):
 def test_geometry_keeps_explicit_options_and_restores_the_empty_take(tmp_path, take):
     mel = FakeMel()
     mel.settings["take"] = ""
+    mel.settings["FBXImportGenerateLog"] = False
     before = dict(mel.settings)
     cmds = FakeCmds(adds=["|Golem"])
     during = {}
@@ -812,6 +836,36 @@ def test_geometry_keeps_explicit_options_and_restores_the_empty_take(tmp_path, t
     assert during["take"] == ("Walk" if take else "No Animation")
     assert during["FBXImportGenerateLog"] is True
     assert mel.settings == before
+
+
+@pytest.mark.parametrize("geometry", [False, True])
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_take_from_another_file_never_becomes_no_animation(tmp_path, caplog, geometry, fails):
+    mel = FakeMel()
+    mel.settings["take"] = "Running"
+    mel.takes = ["Running"]
+    before = dict(mel.settings)
+    cmds = FakeCmds(adds=["|Golem"])
+    path = _model(tmp_path)
+
+    def read(*args, **kwargs):
+        mel.takes = ["Walk"] if geometry else []
+        if fails:
+            raise RuntimeError("could not import the model")
+        cmds._file(*args, **kwargs)
+
+    cmds.file.side_effect = read
+    if geometry:
+        result = load_and_call_with_mel("maya-geometry/scripts/import_fbx.py", cmds, mel, path=path, take=1)
+    else:
+        request = _standard_request(path, "fbx")
+        request["extra"]["animation"] = False
+        result = _call(cmds, mel, **request)
+
+    assert result["success"] is not fails
+    assert mel.settings == dict(before, take="")
+    assert "of another file" in caplog.text
+    assert "Running" not in caplog.text
 
 
 def test_a_take_that_does_not_come_back_is_logged(tmp_path, caplog):
