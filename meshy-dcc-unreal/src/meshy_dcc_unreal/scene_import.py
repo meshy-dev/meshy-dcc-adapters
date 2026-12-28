@@ -439,11 +439,11 @@ class UnrealEditor:
                 found.append((asset.get_path_name(), asset.get_class().get_name()))
         return sorted(found)
 
-    def rename_assets(self, names: Dict[str, str]) -> None:
-        """Rename each asset (object path -> new name) within its folder."""
+    def rename_assets(self, names: Dict[str, str]) -> bool:
+        """Rename each asset (object path -> new name) within its folder; False when Unreal turns it down."""
         unreal = self.unreal
         load = unreal.EditorAssetLibrary.load_asset
-        unreal.AssetToolsHelpers.get_asset_tools().rename_assets(
+        return unreal.AssetToolsHelpers.get_asset_tools().rename_assets(
             [unreal.AssetRenameData(load(path), path.rsplit("/", 1)[0], name) for path, name in names.items()]
         )
 
@@ -855,7 +855,7 @@ def _import(
             return failed(str(problem), problem.code, warnings, exc=problem)
         return failed(f"{model.name} has no mesh Unreal can import; nothing was imported", "nothing_imported", warnings)
 
-    imported_animations = _tidy_animations(editor, folder, assets, (name, work_model.stem), extra)
+    imported_animations = _tidy_animations(editor, folder, assets, (name, work_model.stem), extra, warnings)
     animation_fields, animation_warnings = check_imported_animations(imported_animations, extra)
     warnings.extend(animation_warnings)
 
@@ -947,6 +947,7 @@ def _tidy_animations(
     assets: Sequence[Tuple[str, str]],
     prefixes: Sequence[str],
     extra: Dict[str, Any],
+    warnings: List[ImportWarning],
 ) -> List[str]:
     """Give the imported animations the file's names, or remove those not wanted; return the names that are left."""
     animations = [path for path, kind in assets if kind == "AnimSequence"]
@@ -958,18 +959,33 @@ def _tidy_animations(
     )
     taken = {_leaf(path).lower() for path, _kind in assets}
     renamed: Dict[str, str] = {}
+    kept = 0  # animations that do not get the file's name
     for path in animations:
         name = _NOT_ASSET.sub("_", names.get(_leaf(path), ""))
-        if name and not _CONTROL.search(name) and name.lower() not in taken:
+        if not name or _CONTROL.search(name) or name.lower() == _leaf(path).lower():
+            continue
+        if name.lower() in taken:
+            kept += 1
+        else:
             taken.add(name.lower())
             renamed[path] = name
     try:
         if unwanted:
             editor.delete_assets(animations)
-        elif renamed:
-            editor.rename_assets(renamed)
+        elif renamed and not editor.rename_assets(renamed):
+            raise RuntimeError("rename_assets returned false")
     except Exception as exc:  # noqa: BLE001 - the animations are imported, under Unreal's names
         _log.warning("Could not tidy up the imported animations: %s", type(exc).__name__)
+        if not unwanted:
+            # Unreal can have renamed some of them.
+            kept += len(set(renamed) & {path for path, _kind in editor.assets(folder)})
+    if kept and not unwanted:
+        warnings.append(
+            _warning(
+                ImportWarningCode.UNSUPPORTED_FEATURE,
+                f"{kept} of {len(animations)} animations keep the names Unreal gave them, not the names in the file",
+            )
+        )
     if unwanted and animations:
         # Unreal can keep an asset without raising an error.
         animations = [path for path, kind in editor.assets(folder) if kind == "AnimSequence"]
