@@ -552,6 +552,30 @@ def test_a_rename_unreal_turns_down_is_reported_by_count(downloads, renamed_firs
     assert _kept_names(result) == [f"{kept} of 2 animations keep the names Unreal gave them, not the names in the file"]
 
 
+def test_an_import_stays_when_the_names_cannot_be_read_after_a_failed_rename(downloads):
+    editor = FakeEditor()
+    editor.animations = ["Walk", "Secret"]
+    listing = editor.assets
+
+    def turn_down(names):
+        def fail_once(folder):
+            editor.assets = listing
+            raise RuntimeError("Secret")
+
+        editor.assets = fail_once
+        return False
+
+    editor.rename_assets = turn_down
+    model = _ascii_fbx(downloads / "rig.fbx")
+
+    result = scene_import.import_to_scene(_request(model, animation=True, animation_names=["Walk", "Secret"]), editor)
+
+    assert result["success"] is True
+    assert editor.deleted == []
+    assert _codes(result) == ["unsupported_feature"]
+    assert _kept_names(result) == ["Could not check which of 2 animations got the names in the file"]
+
+
 def test_an_animation_named_like_the_mesh_keeps_unreals_name(downloads):
     editor = FakeEditor()
     editor.animations = ["Walk", "Stone_Golem"]

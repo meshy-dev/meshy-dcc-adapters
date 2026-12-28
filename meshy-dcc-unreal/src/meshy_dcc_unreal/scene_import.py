@@ -960,6 +960,7 @@ def _tidy_animations(
     taken = {_leaf(path).lower() for path, _kind in assets}
     renamed: Dict[str, str] = {}
     kept = 0  # animations that do not get the file's name
+    unchecked = False
     for path in animations:
         name = _NOT_ASSET.sub("_", names.get(_leaf(path), ""))
         if not name or _CONTROL.search(name) or name.lower() == _leaf(path).lower():
@@ -978,14 +979,15 @@ def _tidy_animations(
         _log.warning("Could not tidy up the imported animations: %s", type(exc).__name__)
         if not unwanted:
             # Unreal can have renamed some of them.
-            kept += len(set(renamed) & {path for path, _kind in editor.assets(folder)})
-    if kept and not unwanted:
-        warnings.append(
-            _warning(
-                ImportWarningCode.UNSUPPORTED_FEATURE,
-                f"{kept} of {len(animations)} animations keep the names Unreal gave them, not the names in the file",
-            )
-        )
+            try:
+                kept += len(set(renamed) & {path for path, _kind in editor.assets(folder)})
+            except Exception:  # noqa: BLE001 - the assets are imported and stay
+                unchecked = True
+    if not unwanted and (unchecked or kept):
+        message = f"{kept} of {len(animations)} animations keep the names Unreal gave them, not the names in the file"
+        if unchecked:
+            message = f"Could not check which of {len(animations)} animations got the names in the file"
+        warnings.append(_warning(ImportWarningCode.UNSUPPORTED_FEATURE, message))
     if unwanted and animations:
         # Unreal can keep an asset without raising an error.
         animations = [path for path, kind in editor.assets(folder) if kind == "AnimSequence"]
