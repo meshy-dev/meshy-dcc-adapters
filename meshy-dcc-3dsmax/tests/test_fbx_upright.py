@@ -39,12 +39,13 @@ TO_Y_UP = [(1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (0.0, 1.0, 0.0)]
 
 
 class Model:
-    def __init__(self, name, parent=None, kind="LimbNode", t=(0, 0, 0), r=(0, 0, 0), s=(1, 1, 1), pre=None, takes=(), take_scale=None, slope=0.0):
+    def __init__(self, name, parent=None, kind="LimbNode", t=(0, 0, 0), r=(0, 0, 0), s=(1, 1, 1), pre=None, takes=(), take_scale=None, slope=0.0, key_flags=0x408):
         self.name, self.parent, self.kind, self.pre = name, parent, kind, pre
         self.t, self.r, self.s = t, r, s
         #: One list of (frame, (rx, ry, rz)) keys per take.
         self.takes = takes
-        self.slope = slope  # Of the curves at every key; they can swing out between two equal keys.
+        #: The first two numbers of every key, and its mode: user-set slopes on a cubic curve unless told otherwise.
+        self.slope, self.key_flags = slope, key_flags
         self.take_scale = take_scale  # A scale every take holds throughout, unlike the one at rest.
 
 
@@ -96,9 +97,10 @@ def _write_fbx(path, models, up=1, takes=0, fps=None):
                     times = [frame * SECOND // 30 for frame, _ in model.takes[take]]
                     values = [angles[axis] for _, angles in model.takes[take]]
 
-                    def keys(times=times, values=values, slope=model.slope):
+                    def keys(times=times, values=values, slope=model.slope, flags=model.key_flags):
                         writer.node("KeyTime", _array(b"l", "q", times), count=1)
                         writer.node("KeyValueFloat", _array(b"f", "f", values), count=1)
+                        writer.node("KeyAttrFlags", _array(b"i", "i", [flags]), count=1)
                         writer.node("KeyAttrDataFloat", _array(b"f", "f", [slope, slope, 0.0, 0.0]), count=1)
 
                     simple("AnimationCurve", curves + 1 + axis, keys)
@@ -729,6 +731,11 @@ def test_the_scene_is_marked_as_changed_although_nothing_can_be_undone(host, loa
     assert host.save_required is True
 
 
+def test_a_missing_file_does_not_mark_the_scene_as_changed(host, tmp_path):
+    assert _request(str(tmp_path / "gone.fbx"))["success"] is False
+    assert host.save_required is False
+
+
 def _frame_rate_warnings(result):
     return [w["message"] for w in result["data"]["warnings"] if "fps" in w["message"] or "not imported" in w["message"]]
 
@@ -758,6 +765,18 @@ def test_equal_keys_with_a_swing_between_them_are_motion(host, load):
     assert len(_frame_rate_warnings(result)) == 1
     assert host.during["UpAxis"] == "Z"  # A moving top node is left to 3ds Max.
     assert "Could not confirm" in _orientation_warnings(result)[0]
+
+
+@pytest.mark.parametrize("flags", [0x208, 0x4, 0x2], ids=["tension", "linear", "constant"])
+def test_numbers_that_are_no_slopes_are_not_motion(host, load, flags):
+    still = [(0, (0, 0, 0)), (10, (0, 0, 0))]
+    models = [Model("Hips", takes=[still, still], slope=0.5, key_flags=flags), Model("Spine", "Hips", takes=[WAVE, STEP])]
+
+    result = load(models, takes=2)
+
+    assert host.during["UpAxis"] == "Y"
+    assert _orientation_warnings(result) == []
+    _assert_upright(host)
 
 
 def test_the_frame_rate_does_not_matter_when_the_animation_is_left_out(host, load):

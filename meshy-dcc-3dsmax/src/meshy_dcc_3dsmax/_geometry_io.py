@@ -162,6 +162,9 @@ def _import_geometry_file(
     fbx_options: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     before = _node_keys(iter_scene_nodes(runtime))
+    # Without an undo record 3ds Max may not see that the scene changes from here on, also when the import fails.
+    with contextlib.suppress(Exception):
+        runtime.setSaveRequired(True)
     warnings = []
     timeline = None
     if format_name == "fbx":
