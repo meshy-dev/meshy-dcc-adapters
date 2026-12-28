@@ -690,7 +690,6 @@ FACTORY = {
     "FBXImportMergeBackNullPivots": True,
     "FBXImportUnlockNormals": False,
     "FBXImportHardEdges": False,
-    "FBXImportAxisConversionEnable": False,
     "FBXImportSetMayaFrameRate": True,
     "FBXImportFillTimeline": True,
     "FBXImportGenerateLog": False,
@@ -715,7 +714,6 @@ class FakeMel:
             FBXImportMergeBackNullPivots=False,
             FBXImportUnlockNormals=True,
             FBXImportHardEdges=True,
-            FBXImportAxisConversionEnable=True,
             FBXImportGenerateLog=True,
         )
         self.settings[ANIMATION] = False
@@ -785,7 +783,6 @@ def test_a_single_take_keeps_its_curves(tmp_path, shape):
     assert during["FBXImportShapes"] and during["FBXImportSkins"]
     assert during["FBXImportConvertDeformingNullsToJoint"] and during["FBXImportMergeBackNullPivots"]
     assert not during["FBXImportUnlockNormals"] and not during["FBXImportHardEdges"]
-    assert not during["FBXImportAxisConversionEnable"]
     assert mel.settings == before
     assert mel.saved is None
 
