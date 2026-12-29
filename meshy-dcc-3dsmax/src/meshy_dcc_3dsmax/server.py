@@ -60,6 +60,7 @@ from meshy_dcc_3dsmax.context_snapshot import (
     MaxContextSnapshotProvider,
     collect_gateway_metadata,
 )
+from meshy_dcc_3dsmax.host_install import require_core
 
 logger = logging.getLogger(__name__)
 
@@ -255,6 +256,9 @@ class MaxMcpServer(DccServerBase):
                 execution_bridge=execution_bridge,
                 readiness_timeout_secs=readiness_timeout_secs,
             )
+
+        # Before anything is registered: an older Core cannot tell the animations of a file apart.
+        require_core(str(meshy_dcc_core.__version__), os.path.dirname(meshy_dcc_core.__file__ or "") or "memory")
 
         _configure_ui_control_scope(
             process_id=options.dcc_pid,
@@ -699,7 +703,7 @@ class MaxMcpServer(DccServerBase):
         try:
             meta = collect_gateway_metadata(self._snapshot_provider_impl)
         except Exception as exc:  # noqa: BLE001
-            logger.debug("[%s] capability snapshot: provider failed: %s", _DCC_NAME, exc)
+            logger.debug("[%s] capability snapshot: provider failed: %s", _DCC_NAME, type(exc).__name__)
             return False
         if not any((meta.get("scene"), meta.get("version"), meta.get("display_name"))):
             logger.debug("[%s] capability snapshot (%s): skipped — no actionable state", _DCC_NAME, reason)
@@ -712,7 +716,7 @@ class MaxMcpServer(DccServerBase):
                 display_name=meta.get("display_name"),
             )
         except Exception as exc:  # noqa: BLE001
-            logger.debug("[%s] update_gateway_metadata failed (%s): %s", _DCC_NAME, reason, exc)
+            logger.debug("[%s] update_gateway_metadata failed (%s): %s", _DCC_NAME, reason, type(exc).__name__)
             return False
         return bool(ok)
 
@@ -817,7 +821,7 @@ class MaxMcpServer(DccServerBase):
                 )
             )
         except Exception as exc:  # noqa: BLE001
-            logger.debug("MaxMcpServer: search_skills failed: %s", exc)
+            logger.debug("MaxMcpServer: search_skills failed: %s", type(exc).__name__)
             return []
 
         # Parity #313: opt-in semantic augmentation. ``base`` ordering is
@@ -827,7 +831,7 @@ class MaxMcpServer(DccServerBase):
             try:
                 return semantic.augment(base, query, self.list_skills(), limit=limit)
             except Exception as exc:  # noqa: BLE001
-                logger.debug("[%s] semantic augment failed: %s", _DCC_NAME, exc)
+                logger.debug("[%s] semantic augment failed: %s", _DCC_NAME, type(exc).__name__)
         return base
 
     def is_skill_loaded(self, skill_name: str) -> bool:

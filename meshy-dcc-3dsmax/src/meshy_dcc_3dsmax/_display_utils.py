@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -259,6 +260,41 @@ def set_display_state(
     if summary["errors"]:
         return display_error("Could not apply every requested display state change", **data)
     return display_success("Updated node display state", **data)
+
+
+#: Side of the box that stands for a bone, as a share of the model's height.
+_BONE_SIZE = 0.02
+
+
+def make_bones_small(runtime: Any, nodes: Sequence[Any]) -> None:
+    """Show the bones among *nodes* as small boxes, without the lines between them.
+
+    The FBX importer makes every bone a dummy with a side of 1 and a scale of
+    39.37 or so: boxes of a metre each, or long lines, that hide the model.
+    """
+
+    def kind(node: Any) -> str:
+        return str(runtime.classOf(node)).lstrip("#")
+
+    dummies = [node for node in nodes if kind(node) == "Dummy"]
+    if not dummies:
+        return
+    for node in dummies:
+        node.showLinks = node.showLinksOnly = False
+    meshes = [node for node in nodes if str(runtime.superClassOf(node)).lstrip("#") == "GeometryClass"]
+    if meshes:
+        low, high = min(float(node.min.z) for node in meshes), max(float(node.max.z) for node in meshes)
+    else:
+        heights = [float(node.transform.row4.z) for node in dummies]
+        low, high = min(heights), max(heights)
+    if not high > low:
+        return
+    for node in dummies:
+        matrix = node.transform
+        scale = max(math.sqrt(row.x**2 + row.y**2 + row.z**2) for row in (matrix.row1, matrix.row2, matrix.row3))
+        if scale > 0:
+            side = _BONE_SIZE * (high - low) / scale
+            node.boxsize = runtime.Point3(side, side, side)
 
 
 def custom_properties(node: Any) -> Dict[str, Any]:

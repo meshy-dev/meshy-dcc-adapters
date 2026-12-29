@@ -718,14 +718,14 @@ def _write_distribution_metadata(root, distribution, version, *, suffix=""):
 
 def test_release_payload_checker_executes_strict_runtime_version_contract(tmp_path):
     checker = _load_payload_checker()
-    _write_distribution_metadata(tmp_path, "meshy-dcc-core", "0.2.0")
+    _write_distribution_metadata(tmp_path, "meshy-dcc-core", "0.4.3")
     _write_distribution_metadata(tmp_path, "meshy-dcc-server", "0.2.0")
 
     checker.verify_runtime_dependency_versions(tmp_path)
 
     core_metadata = next(tmp_path.glob("meshy_dcc_core-*.dist-info/METADATA"))
     core_metadata.write_text(
-        "Metadata-Version: 2.1\nName: meshy-dcc-core\nVersion: 0.2.0rc1\n",
+        "Metadata-Version: 2.1\nName: meshy-dcc-core\nVersion: 0.4.3rc1\n",
         encoding="utf-8",
     )
     with pytest.raises(RuntimeError, match="invalid meshy-dcc-core version"):
@@ -735,9 +735,9 @@ def test_release_payload_checker_executes_strict_runtime_version_contract(tmp_pa
 def test_release_payload_checker_rejects_missing_or_ambiguous_runtime_metadata(tmp_path):
     (tmp_path / "meshy_dcc_server").mkdir()
     checker = _load_payload_checker()
-    _write_distribution_metadata(tmp_path, "meshy-dcc-core", "0.3.0")
+    _write_distribution_metadata(tmp_path, "meshy-dcc-core", "0.4.3")
     _write_distribution_metadata(tmp_path, "meshy-dcc-server", "0.3.0")
-    _write_distribution_metadata(tmp_path, "meshy-dcc-core", "0.3.0", suffix=".duplicate")
+    _write_distribution_metadata(tmp_path, "meshy-dcc-core", "0.4.3", suffix=".duplicate")
 
     with pytest.raises(RuntimeError, match="ambiguous meshy-dcc-core metadata"):
         checker.verify_runtime_dependency_versions(tmp_path)
@@ -757,7 +757,7 @@ def test_embedded_runtime_guard_checks_optional_server(tmp_path, template):
     end = source.index("    with capture_bootstrap_errors(", start)
     namespace = {"re": re, "Parser": Parser, "pkg": tmp_path}
     exec(textwrap.dedent(source[start:end]), namespace)
-    _write_distribution_metadata(tmp_path, "meshy-dcc-core", "0.4.0")
+    _write_distribution_metadata(tmp_path, "meshy-dcc-core", "0.4.3")
     namespace["_require_runtime_versions"]()
     _write_distribution_metadata(tmp_path, "meshy-dcc-server", "0.1.9")
     with pytest.raises(RuntimeError, match="unsupported meshy-dcc-server"):
@@ -807,15 +807,15 @@ def _metadata_wheel(path, name, requirements=(), version="0.20.22", extra_files=
 def test_core_04_mzp_uses_only_the_modern_wheel(tmp_path, monkeypatch):
     assembler = _load_assembler()
     checker = _load_payload_checker()
-    wheel = tmp_path / "meshy_dcc_core-0.4.0-cp38-abi3-win_amd64.whl"
-    _metadata_wheel(wheel, "meshy-dcc-core", version="0.4.0", extra_files={"meshy_dcc_core/_core.pyd": b"abi3"})
-    assert assembler._core_wheel_tags("0.4.0") == [("cp38", "abi3", "win_amd64")]
+    wheel = tmp_path / "meshy_dcc_core-0.4.3-cp38-abi3-win_amd64.whl"
+    _metadata_wheel(wheel, "meshy-dcc-core", version="0.4.3", extra_files={"meshy_dcc_core/_core.pyd": b"abi3"})
+    assert assembler._core_wheel_tags("0.4.3") == [("cp38", "abi3", "win_amd64")]
     index = {
         "0.3.0": [
             {"filename": f"meshy_dcc_core-0.3.0-{tag}-win_amd64.whl", "packagetype": "bdist_wheel"}
             for tag in ("cp37-cp37m", "cp38-abi3")
         ],
-        "0.4.0": [
+        "0.4.3": [
             {
                 "filename": wheel.name,
                 "packagetype": "bdist_wheel",
@@ -1057,7 +1057,7 @@ def test_adapter_has_no_runtime_backfill_lock_and_requires_fixed_public_core():
     project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 
     assert not (ROOT / "packaging" / "mzp-runtime.lock.json").exists()
-    assert assembler.resolve_dependency_minimum(ROOT, "meshy-dcc-core") == "0.2.0"
+    assert assembler.resolve_dependency_minimum(ROOT, "meshy-dcc-core") == "0.4.3"
     assert "typing-extensions" not in project.casefold()
 
 
@@ -1348,18 +1348,18 @@ def test_runtime_and_legacy_bootstrap_dependency_ranges():
     install_template = (TEMPLATES_DIR / "install.ms").read_text(encoding="utf-8")
     startup_template = (TEMPLATES_DIR / "meshy_dcc_3dsmax_startup.ms").read_text(encoding="utf-8")
 
-    assert cli.MIN_CORE_VERSION == "0.2.0"
+    assert cli.MIN_CORE_VERSION == "0.4.3"
     assert cli.MIN_SERVER_VERSION == "0.2.0"
     assert cli.MAX_CORE_VERSION == "0.5.0"
     assert cli.MAX_SERVER_VERSION == "0.4.0"
     for template in (install_template, startup_template):
-        assert "min_core_version='0.2.0'" in template
+        assert "min_core_version='0.4.3'" in template
         assert "min_server_version = '0.2.0'" in template
         assert "max_core_version = '0.5.0'" in template
         assert "max_server_version = '0.4.0'" in template
 
 
-@pytest.mark.parametrize("core_version", ["0.3.0", "0.4.0"])
+@pytest.mark.parametrize("core_version", ["0.4.3", "0.4.10"])
 def test_lifecycle_accepts_supported_core_with_server_0_3(core_version):
     from meshy_dcc_3dsmax import install_cli as cli
 
@@ -1375,7 +1375,7 @@ def test_lifecycle_accepts_supported_core_with_server_0_3(core_version):
             {
                 "python_version": "3.7.9",
                 "host_version": "2022",
-                "core_version": "0.1.9",
+                "core_version": "0.4.2",
                 "server_version": "0.2.0",
             },
             "core_version_too_old",
@@ -1393,7 +1393,7 @@ def test_lifecycle_accepts_supported_core_with_server_0_3(core_version):
             {
                 "python_version": "3.7.9",
                 "host_version": "2022",
-                "core_version": "0.2.0",
+                "core_version": "0.4.3",
                 "server_version": "0.1.9",
             },
             "server_version_too_old",
@@ -1402,7 +1402,7 @@ def test_lifecycle_accepts_supported_core_with_server_0_3(core_version):
             {
                 "python_version": "3.7.9",
                 "host_version": "2022",
-                "core_version": "0.2.0",
+                "core_version": "0.4.3",
                 "server_version": "0.4.0",
             },
             "server_version_unsupported",

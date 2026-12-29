@@ -68,14 +68,35 @@ carry the `meshy_dcc_asset_id` user property, which `skip_existing` looks for;
 it is set before the texture steps below, and an error in those steps is
 reported as a warning, not a failed import.
 
+With `extra.animation: true`, or a list of names in `extra.animation_names`,
+an FBX with several animations brings in all of them: one skeleton and mesh, and
+one animation layer on the bones for each animation, named as in the file. When
+the scene already has a layer of that name, the new one gets `_2`, `_3` and so
+on; an animation without a name gets `Action`. All of them start at frame 0, and
+the first one is on; with `timeline_mode` `source` or `union` the range covers
+the longest. `Base Layer` holds a neutral pose and must stay on. Use
+`switch_animation` of the `3dsmax-animation` skill to play another one.
+
+The result's `extra` lists the file's names in `imported_animations`, and the
+layer of each in `animation_layers`. An animation that did not arrive is
+reported as `missing_animations`, with the reasons in `animation_problems`; tell
+the user instead of reporting a clean import. A layer holds the position,
+rotation and scale of nodes: an `animation_stripped` warning says how many of
+the animations also change something else, such as morph targets, which is left
+out. When an import with several
+animations fails, everything it added is removed again. A request with neither
+hint gets only the last animation of the file, as before, and so do the `merge`
+and `exmerge` modes. Each animation is imported on its own, so many of them take
+a while: about three seconds each on the machine they were measured on.
+
 An FBX ends up upright in the Z-up scene. After the import the new nodes are
 compared with the rotations stored in the file. The result carries a warning
 when the model is not upright (3ds Max cannot convert a file with several takes
-whose top node is itself animated), and another when that could not be
+whose top node is itself animated, unless each comes in on its own as above), and another when that could not be
 confirmed (an ASCII FBX, or one older than version 7.0). Tell the user about
 either instead of reporting a clean import.
 
-Skinning and morphs are always imported. The user's FBX import settings,
+Skinning and morph targets are always imported. The user's FBX import settings,
 selection and time slider are put back after the import, also when it fails.
 
 An FBX comes in at its real size: it stores its own unit, so
@@ -89,8 +110,14 @@ its undo history when it imports a file. To remove the model, delete
 The scene does not depend on the imported file afterwards, so the caller may
 delete it: every texture a new bitmap reads, including what the FBX importer
 extracts into a `.fbm` folder, is copied into
-`<project>/sceneassets/images/<asset_id>/` and the bitmap repointed. A texture
-that cannot be copied is reported as `missing_textures`.
+`<project>/sceneassets/images/<asset_id>/` and the bitmap repointed. 3ds Max
+opens an image by the ending of its name, so a copy gets the ending of what the
+file really is: JPEG data named `skin.png` becomes `skin.jpg`. A texture that
+cannot be copied is reported as `missing_textures`.
+
+The bones of an FBX come in as dummies. They are shown as small boxes, 2% of the
+model's height, without the lines between them. Other nodes in the scene keep
+their display.
 
 With `material_mode: as_authored`, the textures in `descriptor.extra.textures`
 (`base_color`, `metallic`, `roughness`, `normal`, `emission`, `height`) become

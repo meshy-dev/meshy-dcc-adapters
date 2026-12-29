@@ -62,7 +62,7 @@ class MaxSceneResolver:
         try:
             file_name = rt.maxFileName
         except Exception as exc:  # noqa: BLE001 — runtime in odd state
-            logger.debug("MaxSceneResolver: rt.maxFileName failed: %s", exc)
+            logger.debug("MaxSceneResolver: rt.maxFileName failed: %s", type(exc).__name__)
             return None
         if not file_name:
             return None
@@ -177,7 +177,7 @@ class ProjectToolsIntegration:
         try:
             scene = self.scene_resolver.current_scene()
         except Exception as exc:  # noqa: BLE001
-            logger.debug("ProjectToolsIntegration: scene resolver raised: %s", exc)
+            logger.debug("ProjectToolsIntegration: scene resolver raised: %s", type(exc).__name__)
             return None
         if not scene:
             return None

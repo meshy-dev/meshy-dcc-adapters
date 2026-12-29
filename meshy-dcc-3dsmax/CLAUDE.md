@@ -22,8 +22,10 @@ shares no names with one. Keep `LICENSE` and `NOTICE` intact.
   installers carried over from the original project. They expect
   `meshy-dcc-core` and `meshy-dcc-server` on PyPI, which Meshy does not
   publish, so the Meshy package does not use them.
-- The core range is declared in `pyproject.toml`, `install_cli.py` and the
-  MAXScript templates; keep them in step.
+- The core range is declared in `pyproject.toml`, `install_cli.py`,
+  `host_install.py` and the MAXScript templates; keep them in step.
+- `_animation_layers.py` stays free of `meshy_dcc_core` and of the rest of this
+  package, so that another 3ds Max plugin can take the file along.
 - Host-specific behavior belongs here, not in meshy-dcc-core.
 - Checked in one real 3ds Max, 2027: install, start, Meshy FBX import with a
   Physical material, save, safe stop, reopen, uninstall. 3ds Max 2027 uses

@@ -49,6 +49,18 @@ Tool contracts live in `tools.yaml`. Mutating tools require explicit targets or
 explicit `use_selection=true`, validate the complete request before mutation,
 and return host-readback evidence with changed-key counts where applicable.
 
+A model that was imported with several animations keeps each one in an
+animation layer of its own. `switch_animation` plays another one: it switches
+the layers, makes the new one active and ends the timeline where the animation
+ends; a timeline that starts after frame 0 then starts there. Call it without
+`animation` to list what there is. It fails when some bones do not follow the
+switch: 3ds Max mixes up their layers when somebody deletes the first animation
+layer in the toolbar. One undo (Ctrl+Z) of that deletion repairs it; otherwise
+import the model again. Do not delete an animation: one that is off does nothing.
+Editing a bone changes the active layer only.
+To export an animation, switch to it, select the model and export an FBX with
+`Bake Animation` on; without baking almost all of the curves are lost.
+
 The anim-curves schema remains a thin adapter contract until the Core
 verification package tracked by `meshy-dcc-core#2261` publishes the shared owner.
 The legacy `export_animation_curves` / `import_animation_curves` tools remain

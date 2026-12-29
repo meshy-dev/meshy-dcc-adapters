@@ -16,6 +16,7 @@ for each take, and the pose the scene agrees with counts.
 from __future__ import annotations
 
 import contextlib
+import functools
 import math
 import os
 import re
@@ -65,15 +66,26 @@ class _Model:
 
 
 class FbxScene:
-    """The nodes of an FBX file, with the properties that differ from rest at time zero of every take."""
+    """The nodes of an FBX file, with the properties that differ from rest at time zero of every take with a name."""
 
     def __init__(
-        self, up: Vector, models: Dict[int, _Model], poses: List[Dict[int, Props]], top_moves: bool, moves: bool
+        self,
+        up: Vector,
+        models: Dict[int, _Model],
+        poses: List[Dict[int, Props]],
+        top_moves: bool,
+        moves: bool,
+        last_left_out: bool,
     ) -> None:
         self.up, self.models, self.poses, self.top_moves, self.moves = up, models, poses, top_moves, moves
+        #: Whether the last take has no name, so that 3ds Max leaves it out.
+        self.last_left_out = last_left_out
+        self._rotations: Dict[int, Dict[int, Matrix]] = {}
 
     def rotations(self, pose: Dict[int, Props]) -> Dict[int, Matrix]:
-        """World rotation of every node, mirrored where the node's scale is negative."""
+        """World rotation of every node in one of :attr:`poses`, mirrored where the node's scale is negative."""
+        if id(pose) in self._rotations:
+            return self._rotations[id(pose)]
         world: Dict[int, Matrix] = {0: _IDENTITY}
         for start in self.models:
             chain, node = [], start
@@ -85,6 +97,7 @@ class FbxScene:
             for node in reversed(chain):
                 model = self.models[node]
                 world[node] = _multiply(world[model.parent], _local_rotation(dict(model.props, **pose.get(node, {}))))
+        self._rotations[id(pose)] = world
         return world
 
 
@@ -94,14 +107,21 @@ class FbxScene:
 def read_fbx_scene(file_path: Any) -> Optional[FbxScene]:
     """Read the nodes of a binary FBX (version 7.0 or newer); ``None`` when that is not possible."""
     try:
-        with open(os.path.expanduser(str(file_path)), "rb") as handle:
-            if handle.read(21) != _BINARY_MAGIC:
-                return None
-            handle.read(2)
-            version = struct.unpack("<I", handle.read(4))[0]
-            return _read_scene(handle, version >= 7500) if version >= 7000 else None
+        path = os.path.abspath(os.path.expanduser(str(file_path)))
+        status = os.stat(path)
+        return _read_file(path, status.st_mtime_ns, status.st_size)
     except Exception:  # noqa: BLE001 - 3ds Max may still import a file this reader cannot follow
         return None
+
+
+@functools.lru_cache(maxsize=1)  # Several steps of one import ask for the same file.
+def _read_file(path: str, _changed: int, _size: int) -> Optional[FbxScene]:
+    with open(path, "rb") as handle:
+        if handle.read(21) != _BINARY_MAGIC:
+            return None
+        handle.read(2)
+        version = struct.unpack("<I", handle.read(4))[0]
+        return _read_scene(handle, version >= 7500) if version >= 7000 else None
 
 
 def fbx_moves(file_path: Any) -> bool:
@@ -116,6 +136,7 @@ def _read_scene(handle: Any, wide: bool) -> Optional[FbxScene]:
     curve_nodes: Dict[int, Props] = {}
     curves: Dict[int, Curve] = {}
     takes: List[int] = []
+    last_left_out = False
     links: List[List[Any]] = []
     for section, (end, count) in _iter_nodes(handle, wide):
         if section == "GlobalSettings":
@@ -131,7 +152,10 @@ def _read_scene(handle: Any, wide: bool) -> Optional[FbxScene]:
                     table = _property_table(handle, wide, object_end)
                     models[object_id] = _Model(name.split("\x00")[0], subtype, table)
                 elif kind == "AnimationStack":
-                    takes.append(object_id)
+                    # As measured in 3ds Max 2027, the importer leaves out a take without a name.
+                    last_left_out = not name.split("\x00")[0]
+                    if not last_left_out:
+                        takes.append(object_id)
                 elif kind == "AnimationCurveNode":
                     curve_nodes[object_id] = _property_table(handle, wide, object_end)
                 else:
@@ -150,7 +174,8 @@ def _read_scene(handle: Any, wide: bool) -> Optional[FbxScene]:
     up = [0.0, 0.0, 0.0]
     up[int(up_axis)] = float(settings.get("UpAxisSign", [1])[-1])
     poses, top_moves = _read_poses(models, curve_nodes, curves, takes, links)
-    return FbxScene(tuple(up), models, poses, top_moves, any(changes for _value, changes in curves.values()))
+    moves = any(changes for _value, changes in curves.values())
+    return FbxScene(tuple(up), models, poses, top_moves, moves, last_left_out)
 
 
 def _read_poses(
@@ -345,15 +370,24 @@ def _matching_nodes(nodes: Sequence[Any], scene: FbxScene) -> List[Tuple[int, An
     ]
 
 
-def _file_up_in_scene(nodes: Sequence[Any], scene: FbxScene, animated: bool) -> Optional[Vector]:
-    """Where the file's up axis points in the scene, or ``None`` when the nodes do not agree on it."""
-    agreed: List[Vector] = []
+def _possible_poses(scene: FbxScene, animated: bool) -> List[Dict[int, Props]]:
+    """The poses of the file that 3ds Max may have left the nodes in, the likeliest last."""
+    if animated and scene.last_left_out:
+        return scene.poses  # Whether the nodes are then at rest or in a take before it was not measured.
+    # The nodes follow a take, the last one so far as measured. Without animation 3ds Max 2027 leaves them as they
+    # are at frame 0 of the last take (range_from_0 sees to the frame), and at rest only when there is no take.
+    return (scene.poses[1:] if animated else scene.poses[1:][-1:]) or scene.poses
+
+
+def _file_up_by_pose(
+    nodes: Sequence[Any], scene: FbxScene, poses: Sequence[Dict[int, Props]]
+) -> List[Tuple[Dict[int, Props], Vector]]:
+    """Where the file's up axis points in the scene, for each of *poses* in which the nodes agree on it."""
     pairs = sorted(_matching_nodes(nodes, scene), key=lambda pair: scene.models[pair[0]].parent != 0)
     with _at_frame(0):
         placed = [(model_id, _rows(node)) for model_id, node in pairs]
-    # With animation the nodes follow a take, the last one so far as measured; without it they are at rest.
-    takes = scene.poses[1:] if animated else []
-    for pose in reversed(takes or scene.poses[:1]):
+    agreed: List[Tuple[Dict[int, Props], Vector]] = []
+    for pose in reversed(poses):
         rotations = scene.rotations(pose)
         top, all_nodes = [], []
         for model_id, rows in placed:
@@ -363,17 +397,22 @@ def _file_up_in_scene(nodes: Sequence[Any], scene: FbxScene, animated: bool) -> 
                 if scene.models[model_id].parent == 0:
                     top.append(direction)
         if not all_nodes:
-            return None
+            return []
         # The median is one of the many when no top node was found and a few helper bones point elsewhere.
         found = top[0] if top else tuple(statistics.median(axis) for axis in zip(*all_nodes))
         agreeing = sum(_same(direction, found) for direction in all_nodes)
         if all(_same(direction, found) for direction in top) and agreeing >= _AGREEMENT * len(all_nodes):
-            agreed.append(found)
+            agreed.append((pose, found))
+    return agreed
+
+
+def _one_direction(agreed: Sequence[Vector]) -> Optional[Vector]:
+    """The direction the poses give together, or ``None`` when they contradict each other or give none."""
     # A moving node on its own agrees with itself in any pose; only the right pose gives a clean axis.
     clean = [up for up in agreed if _same(up, _SCENE_UP) or _same(up, _LYING_UP)]
     if clean and not all(_same(up, clean[0]) for up in clean):
         return None  # Which take 3ds Max imported decides, and the nodes do not say.
-    return next(iter(clean + agreed), None)
+    return next(iter(clean + list(agreed)), None)
 
 
 def _carried(rotation: Matrix, rows: Sequence[Vector], up: Vector) -> Optional[Vector]:
@@ -413,12 +452,17 @@ def stand_up(
     """
     if scene is None:
         return not_confirmed("the positions stored in the FBX file could not be read")
-    up = _file_up_in_scene(nodes, scene, animated)
+    poses = _possible_poses(scene, animated)
+    found = _file_up_by_pose(nodes, scene, poses)
+    up = _one_direction([direction for _pose, direction in found])
     problem = "3ds Max did not convert the file's up axis"
     # With Y the importer converted nothing, so nodes that do not tell are lying down too.
     if up_axis == "Y" and (up is None or _same(up, _LYING_UP)):
         problem = _turn(runtime, nodes) or problem
-        up = _file_up_in_scene(nodes, scene, animated)
+        # For the same reason the nodes are in a pose that had them lying, and the others prove nothing.
+        lying = [pose for pose, direction in found if _same(direction, _LYING_UP)]
+        found = _file_up_by_pose(nodes, scene, lying or poses)
+        up = _one_direction([direction for _pose, direction in found])
     if up is None:
         return not_confirmed("the imported nodes do not match the FBX file")
     if _same(up, _SCENE_UP):

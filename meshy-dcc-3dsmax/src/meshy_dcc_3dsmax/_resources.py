@@ -261,14 +261,14 @@ class MaxResourceBinder:
             try:
                 payload = self.snapshot_provider()
             except Exception as exc:  # noqa: BLE001
-                logger.debug("resources: snapshot provider raised: %s", exc)
+                logger.debug("resources: snapshot provider raised: %s", type(exc).__name__)
                 return
         try:
             self.handle.set_scene(payload)
             self.scene_publish_count += 1
             self._last_publish_at = time.monotonic()
         except Exception as exc:  # noqa: BLE001
-            logger.debug("resources: set_scene raised: %s", exc)
+            logger.debug("resources: set_scene raised: %s", type(exc).__name__)
 
     # ── Internals ───────────────────────────────────────────────────────
 

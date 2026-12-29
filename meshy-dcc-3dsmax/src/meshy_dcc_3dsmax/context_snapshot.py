@@ -137,7 +137,7 @@ class MaxContextSnapshotProvider:
         try:
             return self._runtime_provider()
         except Exception as exc:  # noqa: BLE001
-            logger.debug("MaxContextSnapshotProvider: runtime unavailable: %s", exc)
+            logger.debug("MaxContextSnapshotProvider: runtime unavailable: %s", type(exc).__name__)
             return None
 
 
@@ -196,7 +196,7 @@ def _safe_attr(rt: Any, name: str) -> Any:
     try:
         return getattr(rt, name, None)
     except Exception as exc:  # noqa: BLE001
-        logger.debug("MaxContextSnapshot: getattr(rt, %s) raised %s", name, exc)
+        logger.debug("MaxContextSnapshot: getattr(rt, %s) raised %s", name, type(exc).__name__)
         return None
 
 
@@ -225,7 +225,7 @@ def _safe_selection_names(rt: Any) -> Optional[List[str]]:
             if name:
                 names.append(str(name))
     except Exception as exc:  # noqa: BLE001
-        logger.debug("MaxContextSnapshot: selection iteration failed: %s", exc)
+        logger.debug("MaxContextSnapshot: selection iteration failed: %s", type(exc).__name__)
         return None
     return names
 
@@ -238,7 +238,7 @@ def _safe_node_count(rt: Any) -> Optional[int]:
     try:
         return int(len(list(objects)))
     except Exception as exc:  # noqa: BLE001
-        logger.debug("MaxContextSnapshot: objects count failed: %s", exc)
+        logger.debug("MaxContextSnapshot: objects count failed: %s", type(exc).__name__)
         return None
 
 
@@ -257,7 +257,7 @@ def _safe_units(rt: Any) -> Optional[str]:
     try:
         normalized = _string_value(system_type).lower()
     except Exception as exc:  # noqa: BLE001
-        logger.debug("MaxContextSnapshot: units.SystemType() failed: %s", exc)
+        logger.debug("MaxContextSnapshot: units.SystemType() failed: %s", type(exc).__name__)
         return None
     return None if normalized == "unknown" else normalized
 

@@ -158,6 +158,52 @@ tools:
       render: false
       targets: []
     produces: ['time_settings']
+  - name: switch_animation
+    description: >-
+      Play another animation of a model that was imported with several, or list
+      them. Each is an animation layer on the model's bones. Switches that layer
+      on and the model's others off, makes it the layer new keys go into, and
+      ends the animation range where the animation ends. Use this instead of
+      re-importing the model. To go back, switch to the earlier animation.
+      Without `animation` nothing changes and the models and their animations
+      are listed.
+    source_file: action_switch_animation.py
+    execution: sync
+    affinity: main
+    enforce_thread_affinity: true
+    input_schema:
+      type: object
+      additionalProperties: false
+      properties:
+        animation:
+          type: string
+          description: Name of the animation or of its layer, as listed.
+        node_name:
+          type: string
+          description: Any node of the model, when several models have an animation of that name.
+        handle:
+          type: integer
+          description: Handle of any node of the model, when node names are not unique.
+    output_schema: *output_schema
+    timeout_hint_secs: 30
+    read_only: false
+    destructive: false
+    idempotent: true
+    annotations: {read_only_hint: false, destructive_hint: false, idempotent_hint: true, open_world_hint: false}
+    intent: "Switch a model with several animations to one of them, or list them."
+    tool_role: action
+    risk: low
+    search_aliases: ["switch_animation", "switch animation", "list animations", "change animation", "animation layer", "play another animation"]
+    side_effects:
+      creates: false
+      modifies: true
+      deletes: false
+      exports: false
+      imports: false
+      file_output: false
+      render: false
+      targets: ["animation_layers", "timeline"]
+    produces: ["animation_state", "timeline_state"]
   - name: get_animation_controllers
     description: Query transform controller metadata for explicit targets.
     source_file: action_get_animation_controllers.py
