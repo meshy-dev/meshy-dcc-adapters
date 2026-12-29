@@ -5,7 +5,7 @@ description: >-
   developer surfaces. Use for debugging automation, resolving nodes, and
   inspecting runtime symbols when typed tools are not enough.
 license: MIT
-compatibility: "meshy-dcc-core 0.17.56+, 3ds Max 2024+"
+compatibility: "meshy-dcc-core 0.4.3 or a later 0.4.x, 3ds Max 2024+"
 metadata:
   meshy-dcc:
     dcc: 3dsmax

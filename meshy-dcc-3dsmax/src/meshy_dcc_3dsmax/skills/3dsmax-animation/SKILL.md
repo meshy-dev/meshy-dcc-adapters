@@ -5,7 +5,7 @@ description: >-
   exchange anim-curves v1 data, bake simple animation curves, and control
   viewport playback in 3ds Max.
 license: MIT
-compatibility: "meshy-dcc-core 0.17+, 3ds Max 2024+"
+compatibility: "meshy-dcc-core 0.4.3 or a later 0.4.x, 3ds Max 2024+"
 metadata:
   meshy-dcc:
     dcc: 3dsmax

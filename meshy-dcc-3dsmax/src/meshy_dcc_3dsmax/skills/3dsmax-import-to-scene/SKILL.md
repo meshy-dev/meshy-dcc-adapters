@@ -6,7 +6,7 @@ description: >-
   variant selection, unit/axis handling, placement hints, and material mode
   overrides.
 license: MIT
-compatibility: "meshy-dcc-core 0.18.37+, 3ds Max 2024+"
+compatibility: "meshy-dcc-core 0.4.3 or a later 0.4.x, 3ds Max 2024+"
 metadata:
   meshy-dcc:
     dcc: 3dsmax
@@ -125,7 +125,8 @@ one Physical Material, copied into the same folder, that replaces the file's
 materials on the imported nodes. A packed `metallic_roughness` texture is not
 split into channels here; it is reported and not used unless separate
 `metallic` and `roughness` textures come with it. The metallic, roughness,
-normal and height maps are opened with gamma 1.0, so they are read as data
-rather than colour (read from the MAXScript documentation; not checked in a
-real 3ds Max). When none of the listed textures can be copied, the file's own
-materials stay and the textures are reported as `missing_textures`.
+normal and height maps are read as data rather than colour, with OCIO colour
+management and in gamma mode. Their copies are in the subfolder `data`, because
+3ds Max keeps the first reading of a file. When none of the listed textures can
+be copied, the file's own materials stay and the textures are reported as
+`missing_textures`.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import struct
 import subprocess
@@ -32,9 +33,28 @@ class _Bitmap:
 
     def __init__(self, runtime, filename="", name="Map #1") -> None:
         runtime.bitmaps.append(self)
+        self.runtime = runtime
         self.handle = 1000 + len(runtime.bitmaps)
         self.filename = filename
         self.name = name
+
+    @property
+    def filename(self):
+        return self._filename
+
+    @filename.setter
+    def filename(self, path):
+        self._filename = path
+        self._bitmap = self.runtime.openBitmap(path) if path else None
+
+    @property
+    def bitmap(self):
+        return self._bitmap
+
+    @bitmap.setter
+    def bitmap(self, image):
+        self._bitmap = image
+        self._filename = image.filename
 
 
 class _Material:
@@ -63,6 +83,8 @@ class _Runtime:
         self._new_nodes = new_nodes
         self._importer_sets_rate = importer_sets_rate
         self.bitmaps = []
+        self.images = {}
+        self.ColorPipelineMgr = None  # As before 3ds Max 2024.
         self.user_props = {}
         self.images_dir = None
         self.on_import = None
@@ -77,8 +99,13 @@ class _Runtime:
     def classOf(self, _thing):  # noqa: N802 - pymxs naming.
         return "Editable_mesh"
 
-    def openBitMap(self, path, gamma=None):  # noqa: N802 - pymxs naming.
-        return ("bitmap", path, gamma)
+    def openBitmap(self, path, gamma=2.2, **color_space):  # noqa: N802 - pymxs naming.
+        """3ds Max reads a file once: opening it again in another way gives the first reading."""
+        assert self.ColorPipelineMgr or not color_space
+        image = types.SimpleNamespace(filename=path, read_as=(gamma, color_space.get("colorSpace", "sRGB")))
+        return self.images.setdefault(path, image)
+
+    openBitMap = openBitmap  # MAXScript names have no case.
 
     def getHandleByAnim(self, anim):  # noqa: N802 - pymxs naming.
         return anim.handle
@@ -477,20 +504,71 @@ def test_channel_textures_become_a_physical_material_on_the_imported_nodes(tmp_p
         ("emission", "emit_color_map"),
         ("height", "displacement_map"),
     ):
-        assert getattr(material, slot).filename == str(kept / "golem_{}.png".format(channel))
-        assert (kept / "golem_{}.png".format(channel)).read_bytes() == channel.encode()
-    assert material.bump_map.normal_map.filename == str(kept / "golem_normal.png")
+        path = Path(getattr(material, slot).filename)
+        assert kept in path.parents and path.name == "golem_{}.png".format(channel)
+        assert path.read_bytes() == channel.encode()
+    assert Path(material.bump_map.normal_map.filename).read_bytes() == b"normal"
     assert (material.bump_map_amt, material.emission) == (1.0, 1.0)
-    # Data maps are opened with gamma 1.0; colour maps keep 3ds Max's colour handling.
-    for bitmap, channel in (
-        (material.metalness_map, "metallic"),
-        (material.roughness_map, "roughness"),
-        (material.bump_map.normal_map, "normal"),
-        (material.displacement_map, "height"),
-    ):
-        assert bitmap.bitmap == ("bitmap", str(kept / "golem_{}.png".format(channel)), 1.0)
-    assert not hasattr(material.base_color_map, "bitmap")
-    assert not hasattr(material.emit_color_map, "bitmap")
+
+
+@pytest.mark.parametrize("in_the_file", [False, True], ids=["only listed", "also in the FBX"])
+@pytest.mark.parametrize(
+    ("pipeline", "data"),
+    [(types.SimpleNamespace(DataColorSpace="studio data"), (1.0, "studio data")), (None, (1.0, "sRGB"))],
+    ids=["color management", "3ds Max before 2024"],
+)
+def test_data_channels_are_read_as_data_and_nothing_else_is(tmp_path, runtime_factory, pipeline, data, in_the_file):
+    folder = _download(tmp_path)
+    golems = []
+    runtime = runtime_factory(golems)
+    runtime.images_dir = tmp_path / "project" / "sceneassets" / "images"
+    runtime.ColorPipelineMgr, settings = pipeline, copy.deepcopy(pipeline)
+    channels = ("base_color", "emission", "metallic", "roughness", "normal", "height")
+    textures = _textures(folder, *channels)
+    users = runtime.BitmapTexture(filename=textures["roughness"])
+    if in_the_file:
+        runtime.on_import = lambda: [runtime.BitmapTexture(filename=path) for path in textures.values()]
+    request = _standard_request(str(folder / "golem.fbx"), "fbx")
+    request["descriptor"]["extra"]["textures"] = textures
+
+    for handle in (7, 8):
+        golems[:] = [_Node("Golem", handle)]
+        first_new = len(runtime.bitmaps)
+        result = _executor.run_skill_script(SCRIPT, request)
+
+        assert result["success"] is True, result
+        material = golems[0].material
+        colour = [material.base_color_map, material.emit_color_map]
+        maps = [material.metalness_map, material.roughness_map, material.bump_map.normal_map, material.displacement_map]
+        assert [b.bitmap.read_as for b in colour] == [(2.2, "sRGB")] * 2
+        assert [b.bitmap.read_as for b in maps] == [data] * 4
+        others = [b for b in runtime.bitmaps[first_new:] if b not in colour + maps]
+        assert [b.bitmap.read_as for b in [users, *others]] == [(2.2, "sRGB")] * (1 + 6 * in_the_file)
+    assert runtime.ColorPipelineMgr == settings
+
+
+def test_a_data_texture_that_opens_only_as_colour_is_bound_and_reported(tmp_path, runtime_factory):
+    folder = _download(tmp_path)
+    golem = _Node("Golem", 7)
+    runtime = runtime_factory([golem])
+    runtime.images_dir = tmp_path / "project" / "sceneassets" / "images"
+    read = runtime.openBitmap
+
+    def refuse_data(path, **options):
+        if options:
+            raise RuntimeError("-- Runtime error")
+        return read(path)
+
+    runtime.openBitmap = runtime.openBitMap = refuse_data
+    request = _standard_request(str(folder / "golem.fbx"), "fbx")
+    request["descriptor"]["extra"]["textures"] = _textures(folder, "roughness")
+
+    result = _executor.run_skill_script(SCRIPT, request)
+
+    assert Path(golem.material.roughness_map.filename).read_bytes() == b"roughness"
+    assert ["Data texture(s) are read as colour"] == [
+        w["message"] for w in result["data"]["warnings"] if w["code"] == "unsupported_feature"
+    ]
 
 
 def test_a_packed_metallic_roughness_texture_is_reported_not_used(tmp_path, runtime_factory):

@@ -8,6 +8,7 @@
 - When an import with several animations fails halfway, everything it added is removed again.
 - Bones of an imported FBX no longer hide the model behind long white lines and large boxes. They show as small boxes without lines; what was in the scene before keeps its display.
 - A model whose texture file has the wrong ending, such as a JPEG named `.png`, no longer comes in grey. The copy in your project gets the right ending; your own file stays as it is.
+- Metallic, roughness, normal and height textures that come with a model are read as data. Before, 3ds Max read them as colour.
 - No false warning any more that a file with several animations might not be upright, also when your animation range starts after frame 0 or the last animation has no name.
 - The log no longer quotes 3ds Max's own error messages, which can contain names from your scene.
 - Requires Meshy DCC Core 0.4.3. The installer and the connector refuse an older one and say which version they need.

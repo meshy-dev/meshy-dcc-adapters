@@ -4,7 +4,7 @@ description: >-
   Domain skill - create, inspect, and adjust 3ds Max cameras, lights, and
   simple review lighting rigs.
 license: MIT
-compatibility: "meshy-dcc-core 0.17+, 3ds Max 2024+"
+compatibility: "meshy-dcc-core 0.4.3 or a later 0.4.x, 3ds Max 2024+"
 metadata:
   meshy-dcc:
     dcc: 3dsmax

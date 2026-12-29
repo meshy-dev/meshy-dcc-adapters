@@ -61,6 +61,7 @@ from meshy_dcc_3dsmax._fbx_upright import (
     read_fbx_scene,
     stand_up,
 )
+from meshy_dcc_3dsmax._renderer_materials import create_texture_bitmap
 from meshy_dcc_3dsmax._scene_utils import iter_scene_nodes
 from meshy_dcc_3dsmax.api import get_runtime
 
@@ -1162,7 +1163,10 @@ def _bind_texture_channels(
         if channel not in textures:
             continue
         try:
-            copies[channel] = _copy_out(textures[channel], target_dir())
+            # 3ds Max keeps the first reading of a file. Data gets its own copy, since the
+            # model's materials may read the same texture as colour.
+            folder = os.path.join(target_dir(), "data") if channel in _DATA_CHANNELS else target_dir()
+            copies[channel] = _copy_out(textures[channel], folder)
         except Exception as exc:  # noqa: BLE001 - reported, the import itself succeeded
             problems.append("{}: {}".format(channel, exc))
     warnings.extend(_missing_textures(problems))
@@ -1174,13 +1178,11 @@ def _bind_texture_channels(
     material.name = "{}_material".format(re.sub(r"[^A-Za-z0-9_]", "_", name))
     as_colour = []
     for channel, path in copies.items():
-        bitmap = runtime.BitmapTexture(filename=path)
-        if channel in _DATA_CHANNELS:
-            try:
-                # Data, not colour: read the file with gamma 1.0 instead of the 8-bit sRGB default.
-                bitmap.bitmap = runtime.openBitMap(path, gamma=1.0)
-            except Exception as exc:  # noqa: BLE001 - still bound, read as colour
-                as_colour.append("{}: {}".format(channel, exc))
+        try:
+            bitmap = create_texture_bitmap(runtime, path, channel)
+        except Exception as exc:  # noqa: BLE001 - still bound, read as colour
+            bitmap = runtime.BitmapTexture(filename=path)
+            as_colour.append("{}: {}".format(channel, exc))
         if channel == "normal":
             wrapper = runtime.Normal_Bump()
             wrapper.normal_map = bitmap

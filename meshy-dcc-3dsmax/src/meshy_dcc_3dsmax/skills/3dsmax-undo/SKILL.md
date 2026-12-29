@@ -4,7 +4,7 @@ description: >-
   Domain skill - reverse 3ds Max operations through the host undo and redo
   stack, and report which undo entry points the running host exposes.
 license: MIT
-compatibility: "meshy-dcc-core 0.17+, 3ds Max 2024+"
+compatibility: "meshy-dcc-core 0.4.3 or a later 0.4.x, 3ds Max 2024+"
 metadata:
   meshy-dcc:
     dcc: 3dsmax
