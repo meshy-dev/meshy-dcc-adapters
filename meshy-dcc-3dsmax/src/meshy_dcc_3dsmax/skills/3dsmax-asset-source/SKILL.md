@@ -6,7 +6,7 @@ description: >-
   entries; production sources can layer download helpers or remote resolution
   without changing the contract.
 license: MIT
-compatibility: "meshy-dcc-core 0.18.37+"
+compatibility: "meshy-dcc-core 0.4.3 or a later 0.4.x"
 metadata:
   meshy-dcc:
     dcc: 3dsmax

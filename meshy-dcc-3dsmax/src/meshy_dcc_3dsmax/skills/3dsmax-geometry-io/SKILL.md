@@ -5,7 +5,7 @@ description: >-
   and export operations in Autodesk 3ds Max. Use for FBX/OBJ/3DS import checks,
   FBX import, FBX export, OBJ export, and structured import/export stats.
 license: MIT
-compatibility: "meshy-dcc-core 0.17+, 3ds Max 2024+"
+compatibility: "meshy-dcc-core 0.4.3 or a later 0.4.x, 3ds Max 2024+"
 metadata:
   meshy-dcc:
     dcc: 3dsmax

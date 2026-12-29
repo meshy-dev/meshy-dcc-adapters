@@ -5,7 +5,7 @@ description: >-
   scene via the AssetDescriptor or MAXtoA USD procedural contracts. Use when
   the user wants external geometry or a renderable USD stage in the scene.
 license: MIT
-compatibility: "meshy-dcc-core 0.17+, 3ds Max 2024+"
+compatibility: "meshy-dcc-core 0.4.3 or a later 0.4.x, 3ds Max 2024+"
 metadata:
   meshy-dcc:
     dcc: 3dsmax
