@@ -33,25 +33,19 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - run: uv run --python 3.11 --no-project python -m unittest discover -s scripts -v
 
-      # The latest Core release once it has Linux files; until then the ones
-      # Core's own workflow built, named here by run and digest.
+      # A Core release, named here by tag and digest.
       - name: Meshy DCC Core for Linux
         env:
           GH_TOKEN: ${{ github.token }}
-          CORE_RUN: "51821585056"
+          CORE_TAG: v0.4.3
         run: |
           mkdir -p core
-          if gh release download --repo meshy-dev/meshy-dcc-core --dir core \
-              --pattern 'meshy_dcc_core-*-manylinux_2_28_x86_64.whl' &&
-             gh release download --repo meshy-dev/meshy-dcc-core --pattern meshy-dcc-linux-x86_64 --output core/meshy-dcc; then
-            exit 0
-          fi
-          rm -rf core/*
-          gh run download "$CORE_RUN" --repo meshy-dev/meshy-dcc-core --name release-linux-x86_64 --dir artifact
-          mv artifact/out/* core/
+          gh release download "$CORE_TAG" --repo meshy-dev/meshy-dcc-core --dir core \
+            --pattern 'meshy_dcc_core-*-manylinux_2_28_x86_64.whl'
+          gh release download "$CORE_TAG" --repo meshy-dev/meshy-dcc-core --pattern meshy-dcc-linux-x86_64 --output core/meshy-dcc
           shasum -a 256 -c <<'SUMS'
-          25b26c26e177ee9acfce1087726b6c0a6bcdf3f4d49daaa3f0309d3add5a9490  core/meshy-dcc
-          e2d44d87de880a8d7d54e9bcb8db25fd329d87f27124ec31dd240a16783d5fb3  core/meshy_dcc_core-0.4.3-cp38-abi3-manylinux_2_28_x86_64.whl
+          882d39e446883cc507a252af1c9250640e861314b811b818e16e43f0d1c0cd1a  core/meshy-dcc
+          9bd9b0f966ee8a41ae20701ab18e8ef816266d1c76454158c2bd69f66736ba78  core/meshy_dcc_core-0.4.3-cp38-abi3-manylinux_2_28_x86_64.whl
           SUMS
 
       - name: Build
