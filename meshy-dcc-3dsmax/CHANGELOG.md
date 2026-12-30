@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.8 (unreleased)
+## 0.1.8 (2026-12-30)
 
 - A model sent with several animations brings in all of them, not only the last. There is one skeleton and mesh, and one animation layer named after each animation. All of them start at frame 0, and the first one is on.
 - Ask your agent to switch to another animation: it changes the layers and the end of the timeline in one step. 3ds Max's Animation Layers toolbar works too; see "Models with several animations" in the README. When some bones do not follow a switch, which happens after the first animation layer was deleted in 3ds Max, the switch fails, tells you to undo that, and leaves the current animation on.

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.6 (Unreleased)
+## 0.1.6 (2026-12-30)
 
 - Linux x86_64 package, tested with the FreeCAD 1.1.4 AppImage and Debian's FreeCAD 1.0.
 - A FreeCAD AppImage works as the FreeCAD to use, and stopping a call ends everything the AppImage started.

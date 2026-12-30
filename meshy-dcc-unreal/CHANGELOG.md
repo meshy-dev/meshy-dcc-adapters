@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.7 (Unreleased)
+## 0.1.7 (2026-12-30)
 
 - A rigged FBX without animations is imported as a skeletal mesh. It became a static mesh and lost its skeleton.
 - Animations get the names they have in the file, such as `Walking` instead of `HeroWalking`, when the caller sends them.

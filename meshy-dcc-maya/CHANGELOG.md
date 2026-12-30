@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.8 (Unreleased)
+## 0.1.8 (2026-12-30)
 
 - An FBX with several animations brings in all of them: one skeleton, and for each animation a Time Editor clip with
   its name from the file. The first one plays, the others are muted. Before, only the last one arrived.

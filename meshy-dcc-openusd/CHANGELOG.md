@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.5 (Unreleased)
+## 0.1.5 (2026-12-30)
 
 - Linux x86_64 package, tested on Ubuntu 22.04 and started on Rocky Linux 8.
 
