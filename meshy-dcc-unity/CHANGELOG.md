@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.6 (Unreleased)
+## 0.1.6 (2026-12-30)
 
 - Linux x86_64 package. Installing, removing and the sidecar are tested, and the editor package compiles with
   Unity 6000.6.12f1; it is not tested in a running Editor on Linux.
@@ -45,7 +45,7 @@
 
 - Rebuilt on meshy-dcc-core 0.2.2: security fixes in the MCP server (rmcp 2.1) and Python bindings (PyO3 0.29), and tool calls whose deadline passes before they start are no longer run.
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-10-19)
 
 First Meshy release. Versions restart at 0.1.0 and are unrelated to the
 adapter this one was forked from.

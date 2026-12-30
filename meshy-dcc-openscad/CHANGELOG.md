@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.6 (Unreleased)
+## 0.1.6 (2026-12-30)
 
 - Linux x86_64 package, tested with Ubuntu's OpenSCAD 2021.01 and the 2026.10.31 snapshot AppImage.
 - A Snap OpenSCAD is refused with the reason, and an OpenSCAD that does not start is reported with its first line of output.

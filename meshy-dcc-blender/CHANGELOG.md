@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.7 (Unreleased)
+## 0.1.7 (2026-12-30)
 
 - Linux x86_64 package, tested with the Blender 4.5.18 and 5.2.6 archives from blender.org.
 - Importing a model with several animations reports which ones arrived, and warns when some are missing.

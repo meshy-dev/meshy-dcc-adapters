@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.7 (Unreleased)
+## 0.1.7 (2026-12-30)
 
 - Linux x86_64 package, tested with the Godot 4.4 and 4.8 downloads from godotengine.org.
 - On Linux, the installer also finds an official download in the usual folders, and Steam's Godot.
