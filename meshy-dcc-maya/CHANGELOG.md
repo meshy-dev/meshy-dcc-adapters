@@ -5,7 +5,8 @@
 - On Windows, importing an FBX from a long file path no longer makes Maya crash. The connector imports such a file from
   a short temporary copy, with the same result, and deletes the copy afterwards.
 - The textures of such a file stay where they would be without the copy. When their own paths are too long, they go to the
-  project's `sourceimages` folder.
+  project's `sourceimages` folder. A texture that fits in neither place is named in a warning.
+- Errors about such a file name the file you gave, not the copy.
 - When the copy cannot be made, for example on a full disk, the import stops with an error before Maya reads the file.
 - `open_scene` does not open an FBX from a path that long and says so.
 

@@ -11,6 +11,8 @@ from typing import Any, Dict
 # Import third-party modules
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
 
+from meshy_dcc_maya._long_path import openable
+
 _SUPPORTED_EXTENSIONS = {
     ".fbx": "fbx",
     ".obj": "obj",
@@ -54,7 +56,7 @@ def resolve_asset(path: str) -> Dict[str, Any]:
             )
 
         normalized = _normalize_path(path)
-        if not os.path.isfile(normalized):
+        if not os.path.isfile(openable(normalized)):
             return skill_error(
                 "Asset file not found",
                 "{} does not exist on disk".format(normalized),
@@ -76,7 +78,7 @@ def resolve_asset(path: str) -> Dict[str, Any]:
             "name": os.path.splitext(os.path.basename(normalized))[0],
             "path": normalized.replace("\\", "/"),
             "format": _SUPPORTED_EXTENSIONS[ext],
-            "size_bytes": os.path.getsize(normalized),
+            "size_bytes": os.path.getsize(openable(normalized)),
             "metadata": {},
         }
 

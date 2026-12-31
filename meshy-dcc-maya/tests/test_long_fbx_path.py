@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import errno
+import importlib
+import json
 import os
 import shutil
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 from unittest.mock import patch
 
 import pytest
@@ -16,12 +18,21 @@ from conftest import load_and_call_with_mel, maya_modules
 from fake_maya_scene import FakeScene, write_fbx
 from test_meshy_import import FakeCmds
 
-from meshy_dcc_maya import _long_path, meshy_import
+_long_path: Any = None
+meshy_import: Any = None
 
 SCENE_TOOL = "maya-import-to-scene/scripts/import_to_scene.py"
 TAKES = [("Walking", 1.0), ("我的动作", 2.5), ("Jump: high", 0.5)]
 #: Every tool that gives Maya an FBX file to import.
 ENTRIES = ["descriptor", "asset", "import_fbx", "import_file", "curves"]
+
+
+@pytest.fixture(autouse=True)
+def _modules() -> None:
+    """The modules that the skills import now. Other tests make Python load the package again."""
+    global _long_path, meshy_import
+    _long_path = importlib.import_module("meshy_dcc_maya._long_path")
+    meshy_import = importlib.import_module("meshy_dcc_maya.meshy_import")
 
 
 class MayaCrash(BaseException):
@@ -37,12 +48,17 @@ class Scene(FakeScene):
     beside: List[str] = []
     #: Where the importer unpacks textures, when it is not next to the FBX file.
     unpack_to = ""
+    #: What the importer says about the file it was given last, once it has read this many.
+    complaint: Optional[Callable[[str], BaseException]] = None
+    complains_after = 1
 
     def file(self, path: str, **kwargs: Any) -> None:
         self.given = getattr(self, "given", []) + [path]
         if _long_path.WINDOWS and _long_path.path_length(path) > _long_path.MAX_FBX_PATH:
             raise MayaCrash
         super().file(path, **kwargs)
+        if self.complaint and len(self.given) == self.complains_after:
+            raise self.complaint(path)
         folder, name = os.path.split(path)
         prefix = kwargs["namespace"] + ":" if kwargs.get("namespace") else ""
         for texture, data in self.embedded.items():
@@ -375,6 +391,46 @@ def test_a_loose_texture_on_a_path_that_is_too_long_goes_to_the_project(scene, t
     assert path.with_suffix(".fbm").exists() is read_only
 
 
+def test_temporary_textures_are_known_in_any_case(tmp_path, temp, monkeypatch):
+    monkeypatch.setattr(_long_path, "all_node_uuids", list)
+    path = Path(_fbx(tmp_path, 1, textures=["skin.png"]))
+    (path.parent / "skin.png").write_bytes(b"beside")
+
+    with _long_path.short_fbx(FakeScene(tmp_path), str(path)) as source:
+        copy = str(Path(source.path).parent / "skin.png").upper()
+        assert source._is_temporary(copy) and source._loose(copy) == (path.parent / "skin.png").as_posix()
+
+
+@pytest.mark.parametrize("kind", ["embedded", "loose"])
+@pytest.mark.parametrize("entry", ENTRIES)
+@pytest.mark.parametrize("project", ["read-only", "too long"])
+def test_a_texture_that_fits_nowhere_is_reported(scene, tmp_path, monkeypatch, kind, entry, project):
+    # One more than fits next to the FBX file.
+    path = Path(_fbx(tmp_path, 1, takes=TAKES[:1], textures=["maps/skin.png"]))
+    beside = path.with_suffix(".fbm") / "skin.png"
+    monkeypatch.setattr(_long_path, "MAX_TEXTURE_PATH", _long_path.path_length(str(beside)) + 3)
+    if project == "read-only":
+        (tmp_path / "project").write_bytes(b"no folder")
+    else:
+        scene.project = tmp_path / ("p" * 130)
+    if kind == "loose":
+        long = path.parent / ("m" * 40)
+        long.mkdir()
+        (long / "skin.png").write_bytes(b"beside")
+        write_fbx(path, TAKES[:1], [long.name + "/skin.png"])
+        scene.embedded, scene.beside = {}, [long.name + "/skin.png"]
+
+    result = _call(scene, entry, str(path))
+
+    assert result["success"] is True, result
+    assert len(_about_textures(result)) == 1
+    assert not beside.parent.exists() and not (tmp_path / ("p" * 130)).exists()
+    # The node says where the texture would have been, not where the deleted copy was.
+    (node,) = scene.textures().values()
+    assert node == ((path.parent / scene.beside[0]) if kind == "loose" else beside).as_posix()
+    assert Path(scene.given[0]).parent.name not in json.dumps(result)
+
+
 @pytest.mark.parametrize("separator", [": ", ":", ":\t", " :  ", ":\r\n\t"])
 def test_textures_of_an_ascii_file_are_found(scene, tmp_path, separator):
     path = _fbx(tmp_path, 1)
@@ -469,6 +525,72 @@ def test_a_failed_import_leaves_no_copy(scene, tmp_path, temp, entry):
     assert list(temp.iterdir()) == []
 
 
+def _prefixed(path: str) -> str:
+    return "\\\\?\\" + path.replace("/", "\\")
+
+
+#: Ways to write the path of a file that all mean the same on Windows.
+SPELLINGS = [str, str.upper, lambda path: path.replace("/", "\\"), lambda path: path.replace("/", "\\\\"), _prefixed]
+
+
+def _names_only(result: Dict[str, Any], original: str, given: str) -> None:
+    text = json.dumps(result, ensure_ascii=False)
+    assert Path(given).parent.name.lower() not in text.lower()
+    assert "Error reading file {} at 3".format(original) in text
+
+
+@pytest.mark.parametrize("spelling", SPELLINGS)
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError,
+        KeyboardInterrupt,
+        lambda text: OSError(errno.EIO, "I/O", text),
+        lambda text: OSError(errno.EIO, text),
+    ],
+)
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_an_error_of_maya_names_the_file_of_the_caller(scene, tmp_path, entry, error, spelling):
+    path = _fbx(tmp_path, 1)
+    scene.complaint = lambda given: error("Error reading file {} at 3".format(spelling(given)))
+
+    result = _call(scene, entry, path)
+
+    assert result["success"] is False
+    _names_only(result, path, scene.given[0])
+
+
+@pytest.mark.parametrize("length", [0, 1])
+@pytest.mark.parametrize("complains_after", [2, 3])
+def test_an_error_about_the_copy_of_a_take_names_the_file_of_the_caller(scene, tmp_path, length, complains_after):
+    path = _fbx(tmp_path, length)
+    scene.complains_after = complains_after
+    scene.complaint = lambda given: RuntimeError("Error reading file {} at 3".format(given))
+
+    _names_only(_call(scene, "descriptor", path), path, scene.given[-1])
+
+
+def test_errors_name_unpacked_textures_and_folders_of_the_caller(tmp_path, temp, monkeypatch):
+    monkeypatch.setattr(_long_path, "all_node_uuids", list)
+    parent = tmp_path / "in"
+    parent.mkdir()
+    path = Path(_fbx(parent, 1, textures=["../maps/skin.png"]))
+    (parent / "maps").mkdir()
+    (parent / "maps" / "skin.png").write_bytes(b"beside")
+
+    with _long_path.short_fbx(FakeScene(tmp_path), str(path)) as source:
+        folder = Path(source.path).parent
+        for given, original in (
+            (folder / "hero.fbm" / "a.png", path.with_suffix(".fbm") / "a.png"),
+            (folder, path.parent),
+            (folder.parent / "maps" / "skin.png", parent / "maps" / "skin.png"),
+            # Windows can write a folder in short, which is then without spaces.
+            ("C:/USERS~1/T/{}/d/hero.fbx".format(folder.parent.name), path),
+            (tmp_path / "other.fbx", tmp_path / "other.fbx"),
+        ):
+            assert source.original_names("in '{}'.".format(given)) == "in '{}'.".format(original)
+
+
 # ── the Meshy model tool, and opening ──────────────────────────────────────
 
 
@@ -518,6 +640,48 @@ def test_the_meshy_model_tool_reads_a_short_copy(tmp_path, temp):
     assert list(temp.iterdir()) == []
 
 
+@pytest.mark.parametrize("spelling", SPELLINGS)
+def test_the_meshy_model_tool_names_the_file_of_the_caller_in_errors(tmp_path, temp, monkeypatch, spelling):
+    path = _fbx(tmp_path, 1)
+    cmds = MeshyCmds()
+
+    def file(given, **_kwargs):
+        cmds.path = given
+        raise RuntimeError("Error reading file {} at 3".format(spelling(given)))
+
+    monkeypatch.setattr(cmds, "file", file)
+    with patch.dict(sys.modules, maya_modules(cmds, None)):
+        result = load_and_call_with_mel("meshy-maya/scripts/import_model.py", cmds, None, source_path=path)
+
+    _names_only(result, path, cmds.path)
+
+
+def test_the_meshy_model_tool_gives_file_nodes_plain_paths(tmp_path, temp, monkeypatch):
+    path = Path(_fbx(tmp_path, 1))
+    monkeypatch.setattr(_long_path, "MAX_TEXTURE_PATH", _long_path.MAX_FBX_PATH + 40)
+    monkeypatch.setattr(_long_path, "all_node_uuids", list)
+    problems: List[str] = []
+
+    with _long_path.short_fbx(MeshyCmds(), str(path)) as source:
+        assert source.keep_long("\\\\?\\C:\\maps\\skin.png", "hero", problems) == "C:/maps/skin.png"
+    assert problems == []
+
+
+def test_the_meshy_model_tool_reports_a_map_that_fits_nowhere(tmp_path, temp):
+    path = Path(_fbx(tmp_path, 1))
+    (path.parent / "hero.png").write_bytes(b"color")
+    cmds = MeshyCmds()
+    cmds.project = str(tmp_path / ("p" * 130))
+
+    with patch.dict(sys.modules, maya_modules(cmds, None)):
+        result = meshy_import.import_model(cmds, str(path))
+
+    assert result["success"], result
+    # The map next to the file, and the one inside it.
+    assert len(_about_textures(result)) == 2
+    assert not Path(cmds.project).exists()
+
+
 def test_the_meshy_model_tool_reports_a_failed_copy(tmp_path, temp, monkeypatch):
     path = _fbx(tmp_path, 1)
     monkeypatch.setattr(shutil, "copyfile", lambda *_: (_ for _ in ()).throw(OSError(errno.ENOSPC, "No space left")))
@@ -555,3 +719,16 @@ def test_only_an_fbx_is_looked_for_on_a_path_maya_cannot_open(tmp_path, monkeypa
 
     assert _long_path.is_file("long path", "FBX")
     assert not _long_path.is_file("long path", "OBJ")
+
+
+@pytest.mark.parametrize(
+    "script", ["maya-asset-source/scripts/resolve_asset.py", "maya-geometry/scripts/file_exists.py"]
+)
+def test_a_long_path_is_looked_up_in_the_form_that_python_can_open(tmp_path, monkeypatch, script):
+    path = tmp_path / "model"
+    path.write_bytes(b"model")
+    monkeypatch.setattr(_long_path, "openable", lambda _path: str(path))
+
+    context = load_and_call_with_mel(script, None, None, path="/long path/hero.fbx")["context"]
+
+    assert context.get("exists") is True or context["asset"]["size_bytes"] == 5

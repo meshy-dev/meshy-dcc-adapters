@@ -32,6 +32,7 @@ import logging
 import math
 import os
 import re
+import sys
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 # Import third-party modules
@@ -478,7 +479,7 @@ def _import_asset(  # noqa: PLR0913
     source_unit: Optional[str] = None,
     source_up_axis: Optional[str] = None,
     require_semantics: bool = False,
-    after_import: Optional[Callable[[Any, List[str], List[str]], List[ImportWarning]]] = None,
+    after_import: Optional[Callable[[Any, List[str], List[str], Optional[int]], List[ImportWarning]]] = None,
     animation: Optional[bool] = None,
     skeletal: bool = False,
     animation_names: Sequence[str] = (),
@@ -531,8 +532,8 @@ def _import_asset(  # noqa: PLR0913
         Refuse to import (instead of warning) when the source unit or up axis
         is undeclared for a format that cannot carry that metadata.
     after_import
-        Called with ``cmds``, the new nodes and their file nodes before anything is grouped or
-        moved; its warnings land in ``import_warnings``.
+        Called with ``cmds``, the new nodes, their file nodes and the longest path a texture may
+        have, if any, before anything is grouped or moved; its warnings land in ``import_warnings``.
     animation
         Whether an FBX file has animation to import. ``None`` when the caller
         does not know: Maya then brings in the last take the file has.
@@ -714,7 +715,9 @@ def _import_asset(  # noqa: PLR0913
             semantics["warnings"].extend(texture_problems)
         # Before grouping or parenting moves the new nodes away from these paths.
         new_files = snapshot.new_files(new_long)
-        import_warnings = after_import(cmds, new_long, new_files or []) if after_import is not None else []
+        import_warnings = (
+            after_import(cmds, new_long, new_files or [], source.texture_limit) if after_import is not None else []
+        )
         if new_files is None:
             import_warnings.append(
                 ImportWarning(
@@ -819,6 +822,8 @@ def _import_asset(  # noqa: PLR0913
         if snapshot is not None:
             snapshot.remove_new()
             _restore_scene_time_settings(cmds, time_before)
+            if source is not None:
+                source.blame_original(exc)
             reason = str(exc)
             return skill_error(
                 reason
@@ -842,7 +847,7 @@ def _import_asset(  # noqa: PLR0913
         return skill_error("Failed to import asset to scene", "import_failed", _meta=_error_meta(exc))
     finally:
         if source is not None:
-            source.close()
+            source.__exit__(*sys.exc_info())
 
 
 def _free_namespace(cmds: Any, namespace: str, merge: bool) -> str:
@@ -961,7 +966,7 @@ def _missing_textures(problems: List[str]) -> List[ImportWarning]:
     ]
 
 
-def _keep_file_textures(cmds: Any, files: List[str], target_dir: Callable[[], str]) -> List[ImportWarning]:
+def _keep_file_textures(cmds: Any, files: List[str], keep: Callable[[str], str]) -> List[ImportWarning]:
     """Copy every texture a new ``file`` node reads into the project and repoint the node."""
     problems = []
     for node in files:
@@ -970,14 +975,14 @@ def _keep_file_textures(cmds: Any, files: List[str], target_dir: Callable[[], st
         if not path:
             continue
         try:
-            cmds.setAttr(plug, copy_out(path, target_dir()), type="string")
+            cmds.setAttr(plug, keep(path), type="string")
         except Exception as exc:  # noqa: BLE001 - reported, the import itself succeeded
             problems.append("{}: {}".format(_short_name(node), exc))
     return _missing_textures(problems)
 
 
 def _bind_texture_channels(
-    cmds: Any, shapes: List[str], textures: Dict[str, str], name: str, target_dir: Callable[[], str]
+    cmds: Any, shapes: List[str], textures: Dict[str, str], name: str, keep: Callable[[str], str]
 ) -> List[ImportWarning]:
     """Build one standardSurface from the channel *textures* and assign it to *shapes*.
 
@@ -1004,7 +1009,7 @@ def _bind_texture_channels(
         if channel == "metallic_roughness" and {"metallic", "roughness"} <= set(textures):
             continue
         try:
-            copies[channel] = copy_out(textures[channel], target_dir())
+            copies[channel] = keep(textures[channel])
         except Exception as exc:  # noqa: BLE001 - reported, the import itself succeeded
             problems.append("{}: {}".format(channel, exc))
     warnings.extend(_missing_textures(problems))
@@ -1287,17 +1292,14 @@ def _import_descriptor(  # noqa: PLR0913
             options.setdefault("source_up_axis", desc.up_axis)
 
     textures = _channel_textures(desc) if _MATERIAL_MODES[mode] == "preserve" else {}
-    folder: List[str] = []
 
-    def target_dir() -> str:
-        if not folder:
-            folder.append(texture_dir(cmds, desc.asset_id))
-        return folder[0]
+    def check_import(cmds: Any, new_long: List[str], files: List[str], limit: Optional[int]) -> List[ImportWarning]:
+        def keep(path: str) -> str:
+            return copy_out(path, texture_dir(cmds, desc.asset_id), limit)
 
-    def check_import(cmds: Any, new_long: List[str], files: List[str]) -> List[ImportWarning]:
         # The nodes are in the scene by now, so an error here is a warning, not a failed import.
         try:
-            warnings = _keep_file_textures(cmds, files, target_dir)
+            warnings = _keep_file_textures(cmds, files, keep)
         except Exception as exc:  # noqa: BLE001
             warnings = [
                 ImportWarning(
@@ -1309,7 +1311,7 @@ def _import_descriptor(  # noqa: PLR0913
         if textures:
             try:
                 shapes = _get_mesh_shapes(cmds, new_long)
-                warnings.extend(_bind_texture_channels(cmds, shapes, textures, desc.asset_id, target_dir))
+                warnings.extend(_bind_texture_channels(cmds, shapes, textures, desc.asset_id, keep))
             except Exception as exc:  # noqa: BLE001
                 warnings.append(
                     ImportWarning(

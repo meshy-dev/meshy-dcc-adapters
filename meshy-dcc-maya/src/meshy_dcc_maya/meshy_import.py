@@ -261,7 +261,7 @@ def import_model(cmds: Any, source_path: str = "", name: str = "", textures: Opt
         with short_fbx(cmds, source_path, file_type) as source:
             cmds.file(source.path, i=True, type=file_type, ignoreVersion=True, mergeNamespacesOnClash=False, prompt=False)
             problems = source.keep_textures(name)
-            texture_files = {role: source.keep_long(path, name) for role, path in texture_files.items()}
+            texture_files = {role: source.keep_long(path, name, problems) for role, path in texture_files.items()}
         tops = [node for node in cmds.ls(assemblies=True, long=True) or [] if node not in before]
         if not tops:
             return skill_error(
