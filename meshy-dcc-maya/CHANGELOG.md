@@ -1,16 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.1.9 (2026-12-31)
 
-- On Windows, importing an FBX from a long file path no longer makes Maya crash. The connector imports such a file from
-  a short temporary copy, with the same result, and deletes the copy afterwards.
-- The textures of such a file stay where they would be without the copy. When their own paths are too long, they go to the
-  project's `sourceimages` folder. A texture that fits in neither place is named in a warning.
-- Errors about such a file name the file you gave, not the copy.
+These fixes are for Windows, where Maya can crash when it reads a file from a long path.
+
+- Importing an FBX from a long path no longer makes Maya crash. When the path is over 180 characters, the connector
+  imports a temporary copy from a short path, with the same result, and deletes the copy afterwards.
+- The textures of such an FBX stay where they would be without the copy. When their own paths are too long, they go to
+  the project's `sourceimages` folder. A texture that fits in neither place is named in a warning.
 - When the copy cannot be made, for example on a full disk, the import stops with an error before Maya reads the file.
-- `open_scene` does not open an FBX from a path that long and says so.
-- On Windows, an OBJ, USD or other file that is not an FBX no longer makes Maya crash when its path is long. Over 240
-  characters, every tool that gives Maya such a file to read stops first and asks you to move it to a shorter path.
+  Errors name the file you gave, not the copy.
+- `open_scene` does not open an FBX from a path that long. It asks you to import the file or to move it.
+- An OBJ, USD, Maya scene or other file that is not an FBX no longer makes Maya crash when its path is over 240
+  characters. The connector stops before Maya reads the file and asks you to move it, with the files it refers to, to a
+  shorter path.
+- `sync_usd_revision` checks the path before it copies anything, and names the setting that makes the path shorter.
 
 ## 0.1.8 (2026-12-30)
 

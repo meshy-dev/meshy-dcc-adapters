@@ -34,7 +34,7 @@ from pathlib import Path
 
 MOD_NAME = "meshy_dcc_maya"
 MOD_FILE = MOD_NAME + ".mod"
-MODULE_VERSION = "0.1.8"
+MODULE_VERSION = "0.1.9"
 MIN_CORE_VERSION = "0.4.3"  # as in pyproject.toml
 MODULE_DIR = Path(os.path.abspath(__file__)).parents[2]  # abspath folds the launcher's "bin/.."
 REQUIRED = (
