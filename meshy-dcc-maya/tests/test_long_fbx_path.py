@@ -355,19 +355,24 @@ def test_textures_go_to_the_project_when_the_folder_of_the_file_cannot_be_writte
     assert list(scene.textures().values()) == [(tmp_path / "project/sourceimages/hero/skin.png").as_posix()]
 
 
-def test_a_loose_texture_on_a_path_that_is_too_long_goes_to_the_project(scene, tmp_path, monkeypatch):
+@pytest.mark.parametrize("read_only", [False, True])
+def test_a_loose_texture_on_a_path_that_is_too_long_goes_to_the_project(scene, tmp_path, monkeypatch, read_only):
     monkeypatch.setattr(_long_path, "MAX_TEXTURE_PATH", _long_path.MAX_FBX_PATH + 40)
     reference = "maps/" + "m" * 50 + "/skin.png"
     path = Path(_fbx(tmp_path, 1, takes=TAKES[:1], textures=[reference]))
     (path.parent / reference).parent.mkdir(parents=True)
     (path.parent / reference).write_bytes(b"beside")
     scene.embedded, scene.beside = {}, [reference]
+    if read_only:
+        (tmp_path / "project").write_bytes(b"no folder")
 
     result = _call(scene, "import_fbx", str(path))
 
     assert result["success"] is True, result
-    assert list(scene.textures().values()) == [(tmp_path / "project/sourceimages/hero/skin.png").as_posix()]
-    assert not path.with_suffix(".fbm").exists()
+    # Next to the FBX file only when the project takes nothing.
+    folder = path.with_suffix(".fbm") if read_only else tmp_path / "project/sourceimages/hero"
+    assert list(scene.textures().values()) == [(folder / "skin.png").as_posix()]
+    assert path.with_suffix(".fbm").exists() is read_only
 
 
 @pytest.mark.parametrize("separator", [": ", ":", ":\t", " :  ", ":\r\n\t"])

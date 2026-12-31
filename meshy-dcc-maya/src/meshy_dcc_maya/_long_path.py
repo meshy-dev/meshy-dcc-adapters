@@ -250,17 +250,20 @@ class FbxSource:
     def _kept(self, path: str, name: str) -> str:
         inside = path.replace("\\", "/").rpartition(os.path.basename(self._folder) + "/")[2]
         original = self._beside.get(posixpath.normpath(inside).lower())
+        places = [os.path.splitext(self._original)[0] + ".fbm", texture_dir(self._cmds, name or self._stem())]
         # The importer may have unpacked another one over the copy.
         if original and filecmp.cmp(openable(path), openable(original), shallow=False):
-            return original if path_length(original) <= MAX_TEXTURE_PATH else self._in_project(path, name)
-        unpacked = os.path.splitext(self._original)[0] + ".fbm"
+            if path_length(original) <= MAX_TEXTURE_PATH:
+                return original
+            places.reverse()
         # Room for the number that a texture gets when there is another one of its name.
-        if path_length(os.path.join(unpacked, os.path.basename(path))) <= MAX_TEXTURE_PATH - 4:
-            try:
-                return copy_out(path, unpacked).replace("\\", "/")
-            except OSError as exc:
-                logger.info("Could not put a texture next to the FBX file: %s", type(exc).__name__)
-        return self._in_project(path, name)
+        fits = path_length(os.path.join(places[0], os.path.basename(path))) <= MAX_TEXTURE_PATH - 4
+        try:
+            if fits:
+                return copy_out(path, places[0]).replace("\\", "/")
+        except OSError as exc:
+            logger.info("Could not keep a texture where it belongs: %s", type(exc).__name__)
+        return copy_out(path, places[1]).replace("\\", "/")
 
     def _in_project(self, path: str, name: str) -> str:
         return copy_out(path, texture_dir(self._cmds, name or self._stem())).replace("\\", "/")
