@@ -166,23 +166,23 @@ def test_other_systems_read_a_long_path_in_place(scene, tmp_path, monkeypatch, e
     assert scene.given == [path]
 
 
-def test_length_counts_the_absolute_path_the_way_that_gives_more(monkeypatch, tmp_path):
+def test_length_counts_the_utf16_units_of_the_absolute_path(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     here = len(os.getcwd()) + 1
     assert _long_path.path_length("a.fbx") == here + 5
-    # Three bytes in UTF-8 and one UTF-16 unit each.
-    assert _long_path.path_length("模型.fbx") == here + 10
-    # Four bytes and two units.
-    assert _long_path.path_length("🐉.fbx") == here + 8
-    assert _long_path.path_length("\udc80.fbx") == here + 7
+    assert _long_path.path_length("模型.fbx") == here + 6
+    # Two units.
+    assert _long_path.path_length("🐉.fbx") == here + 6
+    assert _long_path.path_length("\udc80.fbx") == here + 5
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
 def test_a_long_chinese_file_name_never_reaches_maya(scene, tmp_path, temp, entry):
-    # More characters than macOS and Linux allow in one name go to the folder.
+    # The name of the folder is long too, as macOS and Linux allow no more in the name of the file.
     name = "可爱的卡通小猫战士角色模型" * 4 + "かわいい猫한국어"
-    path = write_fbx(tmp_path / (name + ".fbx"), TAKES)
-    assert len(path) < _long_path.MAX_FBX_PATH < _long_path.path_length(path)
+    (tmp_path / name).mkdir()
+    path = write_fbx(tmp_path / name / (name + ".fbx"), TAKES)
+    assert _long_path.path_length(path) > _long_path.MAX_FBX_PATH
 
     result = _call(scene, entry, path)
 
@@ -396,6 +396,20 @@ def test_a_texture_that_cannot_be_kept_is_reported(scene, tmp_path, entry):
 
     assert result["success"] is True, result
     assert len(_about_textures(result)) == 1
+
+
+def test_a_standard_import_keeps_textures_that_maya_unpacks_to_the_temporary_folder(scene, tmp_path, temp):
+    # Maya does so for some paths that are long but do not crash it.
+    scene.unpack_to = str(temp)
+    path = _fbx(tmp_path, 0, takes=TAKES[:1])
+
+    result = _call(scene, "descriptor", path)
+
+    assert result["success"] is True and scene.given == [path]
+    assert _about_textures(result) == []
+    (kept,) = scene.textures().values()
+    assert Path(kept) == tmp_path / "project" / "sourceimages" / "Hero" / "skin.png"
+    assert Path(kept).read_bytes() == b"embedded"
 
 
 # ── failures ───────────────────────────────────────────────────────────────

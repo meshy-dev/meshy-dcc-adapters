@@ -1,7 +1,7 @@
 """Import FBX files whose path is too long for Maya on Windows.
 
-There Maya crashes while it imports an FBX file with textures from a long
-path. :func:`short_fbx` gives the importer a temporary copy on a short path
+There Maya crashes while it imports an FBX file from a long path.
+:func:`short_fbx` gives the importer a temporary copy on a short path
 instead, next to copies of the loose textures the file refers to::
 
     with short_fbx(cmds, path) as source:
@@ -55,12 +55,11 @@ class LongPathError(RuntimeError):
 
 
 def _length(text: str) -> int:
-    # Windows counts UTF-16 units. Whether Maya counts those or UTF-8 bytes is not known.
-    return max(len(text.encode("utf-16-le", "surrogatepass")) // 2, len(text.encode("utf-8", "surrogatepass")))
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
 def path_length(path: str) -> int:
-    """The length of the absolute path in UTF-16 units or UTF-8 bytes, whichever is more."""
+    """The length of the absolute path in UTF-16 units, which is how Windows counts."""
     return _length(os.path.abspath(path))
 
 
