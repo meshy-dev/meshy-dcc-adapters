@@ -83,6 +83,11 @@ def openable(path: str) -> str:
     return extended_path(path) if os.name == "nt" and is_too_long(path) else path
 
 
+def is_file(path: str, file_type: str = "FBX") -> bool:
+    """Whether there is a file at *path*. Only for an FBX does it matter that Python can open longer paths than Maya."""
+    return os.path.isfile(openable(path) if file_type == "FBX" else path)
+
+
 def check_temporary_folder(*names: str) -> None:
     """Raise when Maya could not read an FBX file at *names* in the temporary folder."""
     if is_too_long(os.path.join(tempfile.gettempdir(), *names)):

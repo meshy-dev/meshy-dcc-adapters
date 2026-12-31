@@ -476,3 +476,12 @@ def test_other_formats_are_read_in_place(scene, tmp_path):
 
     with _long_path.short_fbx(scene, str(path), "mayaAscii") as source:
         assert source.path == str(path)
+
+
+def test_only_an_fbx_is_looked_for_on_a_path_maya_cannot_open(tmp_path, monkeypatch):
+    path = tmp_path / "model"
+    monkeypatch.setattr(_long_path, "openable", lambda _path: str(path))
+    path.write_bytes(b"model")
+
+    assert _long_path.is_file("long path", "FBX")
+    assert not _long_path.is_file("long path", "OBJ")

@@ -9,7 +9,7 @@ import os
 # Import local modules
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
 
-from meshy_dcc_maya._long_path import is_too_long, openable
+from meshy_dcc_maya._long_path import is_too_long
 
 
 def open_scene(file_path: str, force: bool = False, safe_dirty_check: bool = True) -> dict:
@@ -28,7 +28,17 @@ def open_scene(file_path: str, force: bool = False, safe_dirty_check: bool = Tru
     try:
         import maya.cmds as cmds  # noqa: PLC0415
 
-        if not os.path.exists(openable(file_path)):
+        if file_path.lower().endswith(".fbx") and is_too_long(file_path):
+            return skill_error(
+                "The FBX file's path is too long for Maya",
+                "Maya can crash when it opens an FBX file from a path this long.",
+                possible_solutions=[
+                    "Import the file with import_to_scene.",
+                    "Move the file to a shorter path and open it there.",
+                ],
+                file_path=file_path,
+            )
+        if not os.path.exists(file_path):
             return skill_error(
                 "Scene file does not exist",
                 "No file found at {}".format(file_path),
@@ -45,16 +55,6 @@ def open_scene(file_path: str, force: bool = False, safe_dirty_check: bool = Tru
                 ],
                 file_path=file_path,
                 scene_modified=True,
-            )
-        if file_path.lower().endswith(".fbx") and is_too_long(file_path):
-            return skill_error(
-                "The FBX file's path is too long for Maya",
-                "Maya can crash when it opens an FBX file from a path this long.",
-                possible_solutions=[
-                    "Import the file with import_to_scene.",
-                    "Move the file to a shorter path and open it there.",
-                ],
-                file_path=file_path,
             )
         cmds.file(file_path, open=True, force=force)
         return skill_success(

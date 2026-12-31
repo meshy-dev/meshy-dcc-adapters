@@ -59,7 +59,7 @@ from meshy_dcc_maya._fbx_rig import (
     set_data_texture_spaces,
     without_animation_names,
 )
-from meshy_dcc_maya._long_path import FbxSource, LongPathError, copy_out, openable, short_fbx, texture_dir
+from meshy_dcc_maya._long_path import FbxSource, LongPathError, copy_out, is_file, openable, short_fbx, texture_dir
 from meshy_dcc_maya.meshy_import import node_name
 
 logger = logging.getLogger(__name__)
@@ -575,7 +575,7 @@ def _import_asset(  # noqa: PLR0913
             )
 
         normalized = _normalize_path(path)
-        if not os.path.isfile(openable(normalized)):
+        if not is_file(normalized, _FORMAT_TYPE[fmt]):
             return skill_error(
                 "Asset file not found",
                 "file_not_found",

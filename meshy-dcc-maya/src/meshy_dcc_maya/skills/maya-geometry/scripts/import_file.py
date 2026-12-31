@@ -10,7 +10,7 @@ from typing import Any, List, Optional
 # Import local modules
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
 
-from meshy_dcc_maya._long_path import LongPathError, openable, short_fbx
+from meshy_dcc_maya._long_path import LongPathError, is_file, short_fbx
 
 _PLUGIN_BY_EXTENSION = {
     ".abc": ("AbcImport",),
@@ -76,7 +76,8 @@ def import_file(
         if not file_path:
             return skill_error("Missing file_path", "file_path is required")
         normalized = _normalize_path(file_path)
-        if not os.path.isfile(openable(normalized)):
+        file_type = _FILE_TYPE_BY_EXTENSION.get(os.path.splitext(normalized)[1].lower())
+        if not is_file(normalized, file_type or ""):
             return skill_error("File not found", "{} does not exist on disk".format(normalized), file_path=normalized)
 
         required_plugins = _required_plugins(normalized)
@@ -93,7 +94,6 @@ def import_file(
         kwargs = {"i": True, "prompt": False}  # type: dict
         # Select the known import translator explicitly. USD uses native
         # import, not a proxy stage.
-        file_type = _FILE_TYPE_BY_EXTENSION.get(os.path.splitext(normalized)[1].lower())
         if file_type:
             kwargs["type"] = file_type
         if namespace:

@@ -9,7 +9,7 @@ from typing import Optional
 # Import local modules
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
 
-from meshy_dcc_maya._long_path import LongPathError, openable, short_fbx
+from meshy_dcc_maya._long_path import LongPathError, is_file, short_fbx
 
 
 def import_animation_curves(
@@ -35,7 +35,8 @@ def import_animation_curves(
 
         import maya.cmds as cmds  # noqa: PLC0415
 
-        if not os.path.isfile(openable(file_path)):
+        file_type = os.path.splitext(file_path)[1][1:].upper()
+        if not is_file(file_path, file_type):
             return skill_error(
                 "File not found: {}".format(file_path),
                 "Cannot import animation curves: path does not exist",
@@ -50,7 +51,7 @@ def import_animation_curves(
         }  # type: Dict
 
         try:
-            with short_fbx(cmds, file_path, os.path.splitext(file_path)[1][1:].upper()) as source:
+            with short_fbx(cmds, file_path, file_type) as source:
                 cmds.file(source.path, **import_kwargs)
                 problems = source.keep_textures()
         except LongPathError as exc:
