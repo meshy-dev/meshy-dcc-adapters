@@ -83,15 +83,23 @@ def default_prefs_root(environ: Optional[Mapping[str, str]] = None) -> Optional[
 
 def _before_r23(install: str) -> bool:
     match = _OLD_RELEASE.search(install)
-    return bool(match) and int(match.group("release")) < 23
+    return match is not None and int(match.group("release")) < 23
 
 
-def is_gui_prefs_folder(path: Path) -> bool:
+def is_gui_prefs_folder(path: Path, wanted: Optional[str] = None) -> bool:
     """A Cinema 4D GUI preferences folder: ``<install>_<8 hex>`` with Cinema 4D's own layout."""
-    if path.is_symlink() or not path.is_dir() or not _PREFS_NAME.match(path.name):
+    match = _PREFS_NAME.fullmatch(path.name)
+    if not match or path.is_symlink() or not path.is_dir():
         return False
-    if not (path / "prefs").is_dir():
+    install = match.group("install")
+    if _before_r23(install) or not (path / "prefs").is_dir():
         return False
+    # On first launch Cinema 4D can create just prefs. For a custom install
+    # name, require either an explicit match or the established GUI layout.
+    if wanted is not None:
+        return install.casefold() == wanted.casefold()
+    if re.search(r"\bCinema 4D\b", install, re.I):
+        return True
     return (path / "plugins").is_dir() or (path / "library").is_dir()
 
 
@@ -126,19 +134,8 @@ def discover_plugin_dirs(
     root = default_prefs_root(source)
     if root is None or not root.is_dir():
         return []
-    folders = sorted(
-        item
-        for item in root.iterdir()
-        if is_gui_prefs_folder(item)
-        and not _before_r23(_PREFS_NAME.match(item.name).group("install"))  # type: ignore[union-attr]
-    )
-    if dcc_path is not None:
-        wanted = install_folder_name(dcc_path).casefold()
-        folders = [
-            item
-            for item in folders
-            if _PREFS_NAME.match(item.name).group("install").casefold() == wanted  # type: ignore[union-attr]
-        ]
+    wanted = install_folder_name(dcc_path) if dcc_path is not None else None
+    folders = sorted(item for item in root.iterdir() if is_gui_prefs_folder(item, wanted))
     return [item / "plugins" for item in folders]
 
 
