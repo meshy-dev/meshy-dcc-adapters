@@ -251,8 +251,8 @@ class FbxSource:
         inside = path.replace("\\", "/").rpartition(os.path.basename(self._folder) + "/")[2]
         original = self._beside.get(posixpath.normpath(inside).lower())
         # The importer may have unpacked another one over the copy.
-        if original and path_length(original) <= MAX_TEXTURE_PATH and filecmp.cmp(path, original, shallow=False):
-            return original
+        if original and filecmp.cmp(openable(path), openable(original), shallow=False):
+            return original if path_length(original) <= MAX_TEXTURE_PATH else self._in_project(path, name)
         unpacked = os.path.splitext(self._original)[0] + ".fbm"
         # Room for the number that a texture gets when there is another one of its name.
         if path_length(os.path.join(unpacked, os.path.basename(path))) <= MAX_TEXTURE_PATH - 4:

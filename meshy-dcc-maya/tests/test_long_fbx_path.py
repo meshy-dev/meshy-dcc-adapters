@@ -355,6 +355,21 @@ def test_textures_go_to_the_project_when_the_folder_of_the_file_cannot_be_writte
     assert list(scene.textures().values()) == [(tmp_path / "project/sourceimages/hero/skin.png").as_posix()]
 
 
+def test_a_loose_texture_on_a_path_that_is_too_long_goes_to_the_project(scene, tmp_path, monkeypatch):
+    monkeypatch.setattr(_long_path, "MAX_TEXTURE_PATH", _long_path.MAX_FBX_PATH + 40)
+    reference = "maps/" + "m" * 50 + "/skin.png"
+    path = Path(_fbx(tmp_path, 1, takes=TAKES[:1], textures=[reference]))
+    (path.parent / reference).parent.mkdir(parents=True)
+    (path.parent / reference).write_bytes(b"beside")
+    scene.embedded, scene.beside = {}, [reference]
+
+    result = _call(scene, "import_fbx", str(path))
+
+    assert result["success"] is True, result
+    assert list(scene.textures().values()) == [(tmp_path / "project/sourceimages/hero/skin.png").as_posix()]
+    assert not path.with_suffix(".fbm").exists()
+
+
 @pytest.mark.parametrize("separator", [": ", ":", ":\t", " :  ", ":\r\n\t"])
 def test_textures_of_an_ascii_file_are_found(scene, tmp_path, separator):
     path = _fbx(tmp_path, 1)
