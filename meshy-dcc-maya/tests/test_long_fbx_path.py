@@ -73,6 +73,8 @@ def temp(tmp_path, monkeypatch) -> Path:
     monkeypatch.setattr(tempfile, "tempdir", str(folder))
     monkeypatch.setattr(_long_path, "WINDOWS", True)
     monkeypatch.setattr(_long_path, "MAX_FBX_PATH", _long_path.path_length(str(tmp_path)) + 110)
+    # Textures next to a model on a long path are too long as well, unless a test says otherwise.
+    monkeypatch.setattr(_long_path, "MAX_TEXTURE_PATH", _long_path.MAX_FBX_PATH)
     return folder
 
 
@@ -127,8 +129,8 @@ def _without_paths(scene: Scene) -> Dict[str, Any]:
 # ── when a copy is made ────────────────────────────────────────────────────
 
 
-def test_the_limit_is_between_what_works_and_what_crashes():
-    assert 50 < _long_path.MAX_FBX_PATH < 251
+def test_the_limit_leaves_room_for_textures_below_the_length_that_crashes():
+    assert _long_path.MAX_FBX_PATH + len("fbm/") + 60 < 249
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
@@ -320,6 +322,37 @@ def test_textures_beside_the_file_are_found_and_kept(scene, tmp_path, entry, ref
     else:
         # Where the file node of a short path points to.
         assert kept == texture.as_posix()
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_textures_are_where_a_short_path_has_them_when_they_fit(scene, tmp_path, monkeypatch, entry):
+    monkeypatch.setattr(_long_path, "MAX_TEXTURE_PATH", _long_path.MAX_FBX_PATH + 40)
+    path = Path(_fbx(tmp_path, 1, takes=TAKES[:1], textures=["loose.png"]))
+    (path.parent / "loose.png").write_bytes(b"beside")
+    scene.beside = ["loose.png"]
+
+    result = _call(scene, entry, str(path))
+
+    assert result["success"] is True, result
+    assert _about_textures(result) == []
+    folder = tmp_path / "project" / "sourceimages" / "Hero"
+    expected = [path.with_suffix(".fbm") / "skin.png", path.parent / "loose.png"]
+    if entry == "descriptor":
+        expected = [folder / "skin.png", folder / "loose.png"]
+    assert list(scene.textures().values()) == [texture.as_posix() for texture in expected]
+    assert [texture.read_bytes() for texture in expected] == [b"embedded", b"beside"]
+
+
+def test_textures_go_to_the_project_when_the_folder_of_the_file_cannot_be_written(scene, tmp_path, monkeypatch):
+    monkeypatch.setattr(_long_path, "MAX_TEXTURE_PATH", _long_path.MAX_FBX_PATH + 40)
+    path = Path(_fbx(tmp_path, 1, takes=TAKES[:1]))
+    # Something else has the name of the folder.
+    path.with_suffix(".fbm").write_bytes(b"")
+
+    result = _call(scene, "import_fbx", str(path))
+
+    assert result["success"] is True, result
+    assert list(scene.textures().values()) == [(tmp_path / "project/sourceimages/hero/skin.png").as_posix()]
 
 
 @pytest.mark.parametrize("separator", [": ", ":", ":\t", " :  ", ":\r\n\t"])

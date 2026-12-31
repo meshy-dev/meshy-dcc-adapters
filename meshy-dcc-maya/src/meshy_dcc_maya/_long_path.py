@@ -31,9 +31,13 @@ logger = logging.getLogger(__name__)
 
 WINDOWS = os.name == "nt"
 
-#: The longest FBX path Maya gets to read, as :func:`path_length` counts. A file
-#: that Maya imports from a path of 50 characters crashes it on one of 251.
-MAX_FBX_PATH = 240
+#: The longest FBX path Maya gets to read, as :func:`path_length` counts. Maya 2027
+#: imports a file from a path of 247 characters and crashes on one of 249. This
+#: leaves room for the names of the textures it unpacks next to the file.
+MAX_FBX_PATH = 180
+
+#: The longest path of a texture that a file node gets: what Windows allows without a prefix.
+MAX_TEXTURE_PATH = 259
 
 #: How much of the file's name the copy keeps.
 _MAX_STEM = 64
@@ -198,10 +202,10 @@ class FbxSource:
     def keep_textures(self, name: str = "") -> List[str]:
         """Point new file nodes away from the temporary files; return what went wrong.
 
-        A loose texture is used from where it is, as it would be without the
-        copy. What the importer unpacked goes to the project's folder for the
-        textures of *name*, because next to the FBX file its path is too long.
-        Without a *name* the folder is called like the file.
+        They end up where they would without the copy: a loose texture is used
+        from where it is, and what the importer unpacked goes next to the FBX
+        file. Where that path is too long or the folder cannot be written, they
+        go to the project's folder for the textures of *name*, or of the file.
         """
         if self._nodes is None:
             return []
@@ -225,7 +229,7 @@ class FbxSource:
     def keep_long(self, path: str, name: str) -> str:
         """*path*, or its copy in the project when it is as long as what Maya cannot read."""
         try:
-            return self._in_project(path, name) if self._folder and is_too_long(path) else path
+            return self._in_project(path, name) if self._folder and path_length(path) > MAX_TEXTURE_PATH else path
         except OSError as exc:
             logger.warning("Could not copy a texture to the project: %s", type(exc).__name__)
             return path
@@ -247,8 +251,15 @@ class FbxSource:
         inside = path.replace("\\", "/").rpartition(os.path.basename(self._folder) + "/")[2]
         original = self._beside.get(posixpath.normpath(inside).lower())
         # The importer may have unpacked another one over the copy.
-        if original and not is_too_long(original) and filecmp.cmp(path, original, shallow=False):
+        if original and path_length(original) <= MAX_TEXTURE_PATH and filecmp.cmp(path, original, shallow=False):
             return original
+        unpacked = os.path.splitext(self._original)[0] + ".fbm"
+        # Room for the number that a texture gets when there is another one of its name.
+        if path_length(os.path.join(unpacked, os.path.basename(path))) <= MAX_TEXTURE_PATH - 4:
+            try:
+                return copy_out(path, unpacked).replace("\\", "/")
+            except OSError as exc:
+                logger.info("Could not put a texture next to the FBX file: %s", type(exc).__name__)
         return self._in_project(path, name)
 
     def _in_project(self, path: str, name: str) -> str:
