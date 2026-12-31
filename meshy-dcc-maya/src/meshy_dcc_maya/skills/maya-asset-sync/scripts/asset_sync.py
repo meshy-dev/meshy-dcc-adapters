@@ -852,6 +852,13 @@ def _usd_rig_evidence(path: Path) -> Dict[str, int]:
     return {"skeletons": skeletons, "animations": animations, "skinned_prims": skinned_prims}
 
 
+def _materialized_path(head: Any, root: Path, subfolder: str) -> Path:
+    """Where the store's ``materialize`` puts the file of *head*."""
+    folder = (root / subfolder.strip().replace("\\", "/")).resolve()
+    digest = head.digest[len("sha256:") :]
+    return folder / "{}_r{}_{}.{}".format(head.asset_id, head.revision, digest[:12], head.format)
+
+
 def sync_usd_revision(
     channel_id: str,
     asset_id: str,
@@ -882,7 +889,10 @@ def sync_usd_revision(
             return skill_error("Asset has not been published", "No head exists for the requested channel and asset")
         if head.format not in _USD_FORMATS:
             return skill_error("Unsupported revision format", "Maya Asset Sync currently requires USD")
-        path = store.materialize(head, _configured_root("MESHY_DCC_MAYA_ASSET_SYNC_CONSUMER_ROOT"), subfolder=subfolder)
+        consumer_root = _configured_root("MESHY_DCC_MAYA_ASSET_SYNC_CONSUMER_ROOT")
+        # Before anything is written. The name that Core writes under first has 14 characters more:
+        # at most 254 for a path that passes, and Windows allows 259.
+        path = _materialized_path(head, consumer_root, subfolder)
         too_long = refusal(
             str(path),
             advice="Set MESHY_DCC_MAYA_ASSET_SYNC_CONSUMER_ROOT to a shorter folder, or pass a shorter subfolder",
@@ -890,6 +900,7 @@ def sync_usd_revision(
         )
         if too_long:
             return too_long
+        path = store.materialize(head, consumer_root, subfolder=subfolder)
         source_rig = _usd_rig_evidence(path)
         if rig_expectation in ("skeleton", "skinned") and not source_rig["skeletons"]:
             return skill_error(

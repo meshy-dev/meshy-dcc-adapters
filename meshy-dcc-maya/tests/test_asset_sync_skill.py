@@ -685,6 +685,7 @@ def test_public_sync_rejects_missing_required_controller_evidence(monkeypatch, t
     module = _module()
 
     class Head:
+        asset_id = "honeybee"
         format = "usdc"
         metadata = {}
         digest = "digest"

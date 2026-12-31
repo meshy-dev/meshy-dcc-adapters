@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Callable, Dict
 from unittest.mock import MagicMock, patch
 
@@ -156,31 +157,75 @@ def test_an_assembly_can_name_a_node_or_a_file_of_the_project(windows, tmp_path)
     assert _representation("Locator")(cmds, "a/" * 100)["success"] is True
 
 
+@pytest.mark.parametrize("call", [REFERENCE, _representation("Scene")], ids=["reference", "representation"])
+def test_other_systems_are_not_asked_for_the_project(monkeypatch, call):
+    monkeypatch.setattr(_long_path, "WINDOWS", False)
+    cmds = MagicMock()
+
+    assert call(cmds, "scenes/town.ma")["success"] is True
+    cmds.workspace.assert_not_called()
+
+
+@pytest.mark.parametrize("call", [IMPORT_FILE, CURVES, OPEN, MODEL, _descriptor, _asset])
+def test_no_path_is_a_missing_file_however_long_the_current_folder_is(monkeypatch, call):
+    monkeypatch.setattr(_long_path, "WINDOWS", True)
+    monkeypatch.setattr(_long_path, "MAX_FILE_PATH", 1)
+    cmds = MagicMock()
+
+    result = call(cmds, "")
+
+    assert result["success"] is False
+    assert result["error"] != "path_too_long"
+    assert _reads(cmds) == 0
+
+
 @pytest.mark.parametrize("mode", ["native", "usd_proxy"])
-@pytest.mark.parametrize("extra", [0, 1])
-def test_asset_sync_stops_before_usd_is_read(windows, tmp_path, monkeypatch, mode, extra):
+@pytest.mark.parametrize("length", [240, 241, 246, 251, 300])
+def test_asset_sync_writes_nothing_when_the_path_would_be_too_long(tmp_path, monkeypatch, mode, length):
     module = importlib.import_module("test_asset_sync_skill")._module()
-    path = Path(_file(tmp_path, extra, ".usdc"))
-    head = SimpleNamespace(format="usdc", metadata={}, digest="d", revision=1, to_dict=dict)
-    store = MagicMock()
-    store.return_value.read_head.return_value = head
-    store.return_value.materialize.return_value = path
+    store, consumer = tmp_path.resolve() / "store", tmp_path.resolve() / "consumer"
+    source = tmp_path / "source.usdc"
+    source.write_bytes(b"model")
+    head = module._core_types()[0](store).publish(
+        source, channel_id="main", asset_id="hero", format="usdc", mime="model/vnd.usdc", expected_head_revision=0
+    )
+    name = "hero_r1_{}.usdc".format(head.digest[len("sha256:") :][:12])
+    subfolder = "f" * (length - len(str(consumer / "x" / name)) + 1)
+    path = consumer / subfolder / name
+    assert _long_path.path_length(str(path)) == length
+    make = tempfile.mkstemp
+
+    def make_on_windows(suffix, prefix, dir):
+        if len(os.path.join(dir, prefix + "x" * 8 + suffix)) > 259:
+            raise FileNotFoundError(dir)
+        return make(suffix, prefix, dir)
+
     read = MagicMock(side_effect=ValueError("read"))
-    monkeypatch.setattr(module, "_core_types", lambda: (store, None, None))
-    monkeypatch.setattr(module, "_configured_root", lambda _name: tmp_path)
+    monkeypatch.setattr(_long_path, "WINDOWS", True)
+    monkeypatch.setattr(tempfile, "mkstemp", make_on_windows)
     monkeypatch.setattr(module, "_usd_rig_evidence", read)
+    monkeypatch.setenv("MESHY_DCC_ASSET_SYNC_ROOT", str(store))
+    monkeypatch.setenv("MESHY_DCC_MAYA_ASSET_SYNC_CONSUMER_ROOT", str(consumer))
+    before = sorted(tmp_path.rglob("*"))
     cmds = MagicMock()
 
     with patch.dict(sys.modules, maya_modules(cmds, None)):
-        result = module.sync_usd_revision("main", "hero", editability_mode=mode)
+        result = module.sync_usd_revision("main", "hero", editability_mode=mode, subfolder=subfolder)
 
     assert result["success"] is False
-    assert (result["error"] == "path_too_long") is bool(extra) and read.called is not bool(extra)
     cmds.mayaUSDImport.assert_not_called()
-    if extra:
-        # The caller gave no path.
-        assert str(path) not in json.dumps(result)
-        assert "MESHY_DCC_MAYA_ASSET_SYNC_CONSUMER_ROOT" in json.dumps(result)
+    if length == 240:
+        # The copy has a longer name while it is written. That fits too, and USD gets the file.
+        read.assert_called_once_with(path)
+        assert path.read_bytes() == b"model"
+        return
+    assert result["error"] == "path_too_long"
+    assert sorted(tmp_path.rglob("*")) == before
+    read.assert_not_called()
+    # The caller gave no path.
+    assert str(consumer) not in json.dumps(result)
+    assert result["context"]["materialized_name"] == name
+    assert "MESHY_DCC_MAYA_ASSET_SYNC_CONSUMER_ROOT" in json.dumps(result)
 
 
 @pytest.mark.parametrize("preferred", [None, "fbx"])

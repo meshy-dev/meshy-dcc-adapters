@@ -109,8 +109,11 @@ def is_file(path: str, file_type: str = "FBX") -> bool:
 
 
 def refusal(file: str, file_type: str = "", advice: str = "", **context: Any) -> Optional[Dict[str, Any]]:
-    """The error for a model or scene *file* that Maya must not read, or nothing. An FBX has :func:`short_fbx`."""
-    if not WINDOWS or file_type == "FBX" or path_length(plain_path(file)) <= MAX_FILE_PATH:
+    """The error for a model or scene *file* that Maya must not read, or nothing. An FBX has :func:`short_fbx`.
+
+    No path at all is not too long: the caller reports the missing file.
+    """
+    if not WINDOWS or not file or file_type == "FBX" or path_length(plain_path(file)) <= MAX_FILE_PATH:
         return None
     return skill_error(
         "The file's path is too long for Maya. Move the file, with the files it refers to, to a shorter path.",
@@ -121,7 +124,12 @@ def refusal(file: str, file_type: str = "", advice: str = "", **context: Any) ->
 
 
 def project_path(cmds: Any, path: str) -> str:
-    """The absolute path of a file that Maya looks for in the project when *path* is relative."""
+    """The absolute path of a file that Maya looks for in the project when *path* is relative.
+
+    Other systems than Windows have no limit to check it against, so there Maya is not asked.
+    """
+    if not WINDOWS:
+        return path
     path = os.path.expandvars(path)
     return path if os.path.isabs(path) else str(cmds.workspace(expandName=path))
 
