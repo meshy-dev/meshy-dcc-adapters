@@ -11,6 +11,8 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, 
 
 from meshy_dcc_core.skill import skill_error, skill_exception, skill_success
 
+from meshy_dcc_maya._long_path import refusal
+
 _USD_FORMATS = {
     "usd": "model/vnd.usd",
     "usda": "model/vnd.usda",
@@ -881,6 +883,13 @@ def sync_usd_revision(
         if head.format not in _USD_FORMATS:
             return skill_error("Unsupported revision format", "Maya Asset Sync currently requires USD")
         path = store.materialize(head, _configured_root("MESHY_DCC_MAYA_ASSET_SYNC_CONSUMER_ROOT"), subfolder=subfolder)
+        too_long = refusal(
+            str(path),
+            advice="Set MESHY_DCC_MAYA_ASSET_SYNC_CONSUMER_ROOT to a shorter folder, or pass a shorter subfolder",
+            materialized_name=path.name,
+        )
+        if too_long:
+            return too_long
         source_rig = _usd_rig_evidence(path)
         if rig_expectation in ("skeleton", "skinned") and not source_rig["skeletons"]:
             return skill_error(

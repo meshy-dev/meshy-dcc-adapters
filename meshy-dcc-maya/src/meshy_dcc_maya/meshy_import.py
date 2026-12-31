@@ -33,7 +33,7 @@ from typing import Any, Dict, List, Optional
 
 from meshy_dcc_core.skill import skill_error, skill_success
 
-from meshy_dcc_maya._long_path import LongPathError, is_file, short_fbx
+from meshy_dcc_maya._long_path import LongPathError, is_file, refusal, short_fbx
 
 MODEL_TYPES = {".fbx": ("fbxmaya", "FBX"), ".obj": ("objExport", "OBJ")}
 TEXTURE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".tga", ".tif", ".tiff", ".exr")
@@ -228,6 +228,9 @@ def _scene(cmds: Any) -> Dict[str, Any]:
 def import_model(cmds: Any, source_path: str = "", name: str = "", textures: Optional[Dict[str, str]] = None) -> dict:
     """Import one Meshy FBX or OBJ under a new group ``name``, rebuild its PBR material, read it back."""
     extension = os.path.splitext(source_path)[1].lower()
+    too_long = refusal(source_path, extension[1:].upper(), source_path=source_path)
+    if too_long:
+        return too_long
     if not os.path.isabs(source_path) or not is_file(source_path, extension[1:].upper()):
         return skill_error("source_path must be an existing absolute file", "Not a file: {!r}".format(source_path))
     if extension not in MODEL_TYPES:

@@ -9,7 +9,7 @@ from typing import Optional
 # Import local modules
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
 
-from meshy_dcc_maya._long_path import LongPathError, is_file, short_fbx
+from meshy_dcc_maya._long_path import LongPathError, is_file, refusal, short_fbx
 
 
 def import_animation_curves(
@@ -36,6 +36,9 @@ def import_animation_curves(
         import maya.cmds as cmds  # noqa: PLC0415
 
         file_type = os.path.splitext(file_path)[1][1:].upper()
+        too_long = refusal(file_path, file_type, file_path=file_path)
+        if too_long:
+            return too_long
         if not is_file(file_path, file_type):
             return skill_error(
                 "File not found: {}".format(file_path),

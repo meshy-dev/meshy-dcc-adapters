@@ -1,7 +1,10 @@
-"""Import FBX files whose path is too long for Maya on Windows.
+"""Keep Maya on Windows from reading files whose path is too long for it.
 
-There Maya crashes while it imports an FBX file from a long path.
-:func:`short_fbx` gives the importer a temporary copy on a short path
+There Maya crashes while it reads a model or a scene from a long path.
+:func:`refusal` is the answer to that for any file but an FBX: the files that
+an OBJ or a USD refers to are found from where it is, so it cannot be moved.
+
+For an FBX, :func:`short_fbx` gives the importer a temporary copy on a short path
 instead, next to copies of the loose textures the file refers to::
 
     with short_fbx(cmds, path) as source:
@@ -25,6 +28,8 @@ import shutil
 import tempfile
 from typing import Any, Dict, List, Optional, Set
 
+from meshy_dcc_core.skill import skill_error
+
 from meshy_dcc_maya._mutation import all_node_uuids, node_uuid
 
 logger = logging.getLogger(__name__)
@@ -37,6 +42,10 @@ WINDOWS = os.name == "nt"
 #: imports a file from a path of 247 characters and crashes on one of 249. This
 #: leaves room for the names of the textures it unpacks next to the file.
 MAX_FBX_PATH = 180
+
+#: The longest path of any other file that Maya gets to read. It has crashed on
+#: an OBJ and a USD at 251 characters.
+MAX_FILE_PATH = 240
 
 #: The longest path of a texture that a file node gets: what Windows allows without a prefix.
 MAX_TEXTURE_PATH = 259
@@ -97,6 +106,24 @@ def openable(path: str) -> str:
 def is_file(path: str, file_type: str = "FBX") -> bool:
     """Whether there is a file at *path*. Only for an FBX does it matter that Python can open longer paths than Maya."""
     return os.path.isfile(openable(path) if file_type == "FBX" else path)
+
+
+def refusal(file: str, file_type: str = "", advice: str = "", **context: Any) -> Optional[Dict[str, Any]]:
+    """The error for a model or scene *file* that Maya must not read, or nothing. An FBX has :func:`short_fbx`."""
+    if not WINDOWS or file_type == "FBX" or path_length(plain_path(file)) <= MAX_FILE_PATH:
+        return None
+    return skill_error(
+        "The file's path is too long for Maya. Move the file, with the files it refers to, to a shorter path.",
+        "path_too_long",
+        possible_solutions=[advice or "Keep the whole path within {} characters".format(MAX_FILE_PATH)],
+        **context,
+    )
+
+
+def project_path(cmds: Any, path: str) -> str:
+    """The absolute path of a file that Maya looks for in the project when *path* is relative."""
+    path = os.path.expandvars(path)
+    return path if os.path.isabs(path) else str(cmds.workspace(expandName=path))
 
 
 def check_temporary_folder(*names: str) -> None:
