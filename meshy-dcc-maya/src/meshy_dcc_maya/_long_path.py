@@ -134,19 +134,20 @@ def copy_out(source: str, target_dir: str, limit: Optional[int] = None) -> str:
     """
     if not os.path.isfile(openable(source)):
         raise FileNotFoundError("no file at {}".format(source))
-    # Room for the number that a file gets when there is another one of its name.
-    if limit is not None and path_length(os.path.join(target_dir, os.path.basename(source))) > limit - 4:
-        raise OSError("the path would be too long in {}".format(target_dir))
-    if not os.path.isdir(target_dir):
-        os.makedirs(target_dir)
     stem, suffix = os.path.splitext(os.path.basename(source))
     target = os.path.join(target_dir, stem + suffix)
     index = 1
-    while os.path.exists(target):
+    while True:
+        if limit is not None and path_length(target) > limit:
+            raise OSError("the path would be too long in {}".format(target_dir))
+        if not os.path.exists(target):
+            break
         if filecmp.cmp(openable(source), target, shallow=False):
             return target
         target = os.path.join(target_dir, "{}_{}{}".format(stem, index, suffix))
         index += 1
+    if not os.path.isdir(target_dir):
+        os.makedirs(target_dir)
     shutil.copy2(openable(source), target)
     return target
 

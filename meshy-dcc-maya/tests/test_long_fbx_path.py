@@ -401,14 +401,30 @@ def test_temporary_textures_are_known_in_any_case(tmp_path, temp, monkeypatch):
         assert source._is_temporary(copy) and source._loose(copy) == (path.parent / "skin.png").as_posix()
 
 
+def test_the_limit_counts_the_name_a_texture_gets(tmp_path):
+    source, folder = tmp_path / "skin.png", tmp_path / "kept"
+    source.write_bytes(b"one")
+    limit = _long_path.path_length(str(folder / "skin.png"))
+
+    with pytest.raises(OSError, match="too long"):
+        _long_path.copy_out(str(source), str(folder), limit - 1)
+    assert not folder.exists()
+    assert _long_path.copy_out(str(source), str(folder), limit) == str(folder / "skin.png")
+    # The same again takes no other name, and another one of its name does.
+    assert _long_path.copy_out(str(source), str(folder), limit) == str(folder / "skin.png")
+    source.write_bytes(b"two")
+    with pytest.raises(OSError, match="too long"):
+        _long_path.copy_out(str(source), str(folder), limit + 1)
+    assert _long_path.copy_out(str(source), str(folder), limit + 2) == str(folder / "skin_1.png")
+
+
 @pytest.mark.parametrize("kind", ["embedded", "loose"])
 @pytest.mark.parametrize("entry", ENTRIES)
 @pytest.mark.parametrize("project", ["read-only", "too long"])
 def test_a_texture_that_fits_nowhere_is_reported(scene, tmp_path, monkeypatch, kind, entry, project):
-    # One more than fits next to the FBX file.
     path = Path(_fbx(tmp_path, 1, takes=TAKES[:1], textures=["maps/skin.png"]))
     beside = path.with_suffix(".fbm") / "skin.png"
-    monkeypatch.setattr(_long_path, "MAX_TEXTURE_PATH", _long_path.path_length(str(beside)) + 3)
+    monkeypatch.setattr(_long_path, "MAX_TEXTURE_PATH", _long_path.path_length(str(beside)) - 1)
     if project == "read-only":
         (tmp_path / "project").write_bytes(b"no folder")
     else:
