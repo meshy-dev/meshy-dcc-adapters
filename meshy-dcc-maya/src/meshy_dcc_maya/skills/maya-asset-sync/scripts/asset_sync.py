@@ -854,7 +854,10 @@ def _usd_rig_evidence(path: Path) -> Dict[str, int]:
 
 def _materialized_path(head: Any, root: Path, subfolder: str) -> Path:
     """Where the store's ``materialize`` puts the file of *head*."""
-    folder = (root / subfolder.strip().replace("\\", "/")).resolve()
+    folder = Path(os.path.abspath(root / subfolder.strip().replace("\\", "/")))
+    # The store refuses any other folder. It must not be looked at: on a share, Windows would sign in to the server.
+    if root in folder.parents:
+        folder = folder.resolve()
     digest = head.digest[len("sha256:") :]
     return folder / "{}_r{}_{}.{}".format(head.asset_id, head.revision, digest[:12], head.format)
 

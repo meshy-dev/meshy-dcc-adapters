@@ -179,9 +179,8 @@ def test_no_path_is_a_missing_file_however_long_the_current_folder_is(monkeypatc
     assert _reads(cmds) == 0
 
 
-@pytest.mark.parametrize("mode", ["native", "usd_proxy"])
-@pytest.mark.parametrize("length", [240, 241, 246, 251, 300])
-def test_asset_sync_writes_nothing_when_the_path_would_be_too_long(tmp_path, monkeypatch, mode, length):
+def _published(tmp_path: Path, monkeypatch: Any) -> Any:
+    """The Asset Sync module on Windows with a real store: also the consumer's folder and the name of the file there."""
     module = importlib.import_module("test_asset_sync_skill")._module()
     store, consumer = tmp_path.resolve() / "store", tmp_path.resolve() / "consumer"
     source = tmp_path / "source.usdc"
@@ -189,7 +188,22 @@ def test_asset_sync_writes_nothing_when_the_path_would_be_too_long(tmp_path, mon
     head = module._core_types()[0](store).publish(
         source, channel_id="main", asset_id="hero", format="usdc", mime="model/vnd.usdc", expected_head_revision=0
     )
-    name = "hero_r1_{}.usdc".format(head.digest[len("sha256:") :][:12])
+    monkeypatch.setattr(_long_path, "WINDOWS", True)
+    monkeypatch.setattr(module, "_usd_rig_evidence", MagicMock(side_effect=ValueError("read")))
+    monkeypatch.setenv("MESHY_DCC_ASSET_SYNC_ROOT", str(store))
+    monkeypatch.setenv("MESHY_DCC_MAYA_ASSET_SYNC_CONSUMER_ROOT", str(consumer))
+    return module, consumer, "hero_r1_{}.usdc".format(head.digest[len("sha256:") :][:12])
+
+
+def _sync(module: Any, cmds: Any, **settings: Any) -> Dict[str, Any]:
+    with patch.dict(sys.modules, maya_modules(cmds, None)):
+        return module.sync_usd_revision("main", "hero", **settings)
+
+
+@pytest.mark.parametrize("mode", ["native", "usd_proxy"])
+@pytest.mark.parametrize("length", [240, 241, 246, 251, 300])
+def test_asset_sync_writes_nothing_when_the_path_would_be_too_long(tmp_path, monkeypatch, mode, length):
+    module, consumer, name = _published(tmp_path, monkeypatch)
     subfolder = "f" * (length - len(str(consumer / "x" / name)) + 1)
     path = consumer / subfolder / name
     assert _long_path.path_length(str(path)) == length
@@ -200,32 +214,55 @@ def test_asset_sync_writes_nothing_when_the_path_would_be_too_long(tmp_path, mon
             raise FileNotFoundError(dir)
         return make(suffix, prefix, dir)
 
-    read = MagicMock(side_effect=ValueError("read"))
-    monkeypatch.setattr(_long_path, "WINDOWS", True)
     monkeypatch.setattr(tempfile, "mkstemp", make_on_windows)
-    monkeypatch.setattr(module, "_usd_rig_evidence", read)
-    monkeypatch.setenv("MESHY_DCC_ASSET_SYNC_ROOT", str(store))
-    monkeypatch.setenv("MESHY_DCC_MAYA_ASSET_SYNC_CONSUMER_ROOT", str(consumer))
     before = sorted(tmp_path.rglob("*"))
     cmds = MagicMock()
 
-    with patch.dict(sys.modules, maya_modules(cmds, None)):
-        result = module.sync_usd_revision("main", "hero", editability_mode=mode, subfolder=subfolder)
+    result = _sync(module, cmds, editability_mode=mode, subfolder=subfolder)
 
     assert result["success"] is False
     cmds.mayaUSDImport.assert_not_called()
     if length == 240:
         # The copy has a longer name while it is written. That fits too, and USD gets the file.
-        read.assert_called_once_with(path)
+        module._usd_rig_evidence.assert_called_once_with(path)
         assert path.read_bytes() == b"model"
         return
     assert result["error"] == "path_too_long"
     assert sorted(tmp_path.rglob("*")) == before
-    read.assert_not_called()
+    module._usd_rig_evidence.assert_not_called()
     # The caller gave no path.
     assert str(consumer) not in json.dumps(result)
     assert result["context"]["materialized_name"] == name
     assert "MESHY_DCC_MAYA_ASSET_SYNC_CONSUMER_ROOT" in json.dumps(result)
+
+
+@pytest.mark.parametrize("subfolder", ["//server/share", "\\\\server\\share", "a/../../b"])
+def test_asset_sync_does_not_look_outside_its_folder(tmp_path, monkeypatch, subfolder):
+    module, consumer, _name = _published(tmp_path, monkeypatch)
+    resolve, resolved = Path.resolve, []
+
+    def record(path, *args, **kwargs):
+        resolved.append(path)
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", record)
+
+    result = _sync(module, MagicMock(), subfolder=subfolder)
+
+    # Looking at a share makes Windows sign in to its server.
+    assert resolved and not [path for path in resolved if str(path).startswith("//") or ".." in path.parts]
+    assert result["success"] is False and "subfolder" in json.dumps(result)
+    assert not consumer.exists()
+
+
+def test_asset_sync_measures_the_folder_a_link_leads_to(tmp_path, monkeypatch):
+    module, consumer, _name = _published(tmp_path, monkeypatch)
+    (consumer / ("d" * 200)).mkdir(parents=True)
+    (consumer / "link").symlink_to(consumer / ("d" * 200), target_is_directory=True)
+    before = sorted(tmp_path.rglob("*"))
+
+    assert _sync(module, MagicMock(), subfolder="link")["error"] == "path_too_long"
+    assert sorted(tmp_path.rglob("*")) == before
 
 
 @pytest.mark.parametrize("preferred", [None, "fbx"])
