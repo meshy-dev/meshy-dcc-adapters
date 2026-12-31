@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional, Sequence
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
 
 from meshy_dcc_maya._fbx_rig import SceneSnapshot, TakeSelectionError, fbx_import_settings, set_data_texture_spaces
+from meshy_dcc_maya._long_path import LongPathError, openable, short_fbx
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +114,7 @@ def import_fbx(  # noqa: PLR0913 — public skill contract
             )
 
         normalized = _normalize_path(path)
-        if not os.path.exists(normalized):
+        if not os.path.exists(openable(normalized)):
             return skill_error(
                 "FBX file not found",
                 "{} does not exist on disk".format(normalized),
@@ -151,9 +152,11 @@ def import_fbx(  # noqa: PLR0913 — public skill contract
             import_kwargs["mergeNamespacesOnClash"] = bool(merge_namespaces)
 
         try:
-            with fbx_import_settings(mel, animation=True, take_index=take, generate_log=generate_log):
-                cmds.file(normalized, **import_kwargs)
-        except TakeSelectionError as exc:
+            with short_fbx(cmds, normalized) as source:
+                with fbx_import_settings(mel, animation=True, take_index=take, generate_log=generate_log):
+                    cmds.file(source.path, **import_kwargs)
+                problems = source.keep_textures()
+        except (LongPathError, TakeSelectionError) as exc:
             return skill_error(str(exc), "import_failed", path=normalized)
         except RuntimeError as exc:
             return skill_exception(
@@ -184,11 +187,12 @@ def import_fbx(  # noqa: PLR0913 — public skill contract
         return skill_success(
             "Imported FBX",
             path=normalized,
-            size_bytes=os.path.getsize(normalized),
+            size_bytes=os.path.getsize(openable(normalized)),
             namespace=namespace,
             imported_short_names=new_short,
             imported_long_names=new_long,
             top_level_groups=top_level,
+            **({"warnings": problems} if problems else {}),
             prompt="Use maya_scene__find_by_pattern or get_selection to inspect the imported hierarchy.",
         )
     except ImportError:

@@ -45,8 +45,8 @@ RIG = (
 CURVES = (("|Rig|root|hips", "translateY", "animCurveTL"), ("|Rig|root|hips|mixamorig:Spine", "rotateX", "animCurveTA"))
 
 
-def write_fbx(path: Path, takes: Sequence[Tuple[str, float]]) -> str:
-    """A binary FBX file with only what names its takes: (name, seconds)."""
+def write_fbx(path: Path, takes: Sequence[Tuple[str, float]], textures: Sequence[str] = ()) -> str:
+    """A binary FBX file with only what names its takes, (name, seconds), and the textures it refers to."""
 
     def string(value: bytes) -> bytes:
         return b"S" + struct.pack("<I", len(value)) + value
@@ -77,6 +77,9 @@ def write_fbx(path: Path, takes: Sequence[Tuple[str, float]]) -> str:
         objects.append((b"AnimationStack", [number(stack), string(title), string(b"")], [times(stop)]))
         objects.append((b"AnimationLayer", [number(layer), string(b"L\x00\x01AnimLayer"), string(b"")], ()))
         connections.append((b"C", [string(b"OO"), number(layer), number(stack)], ()))
+    for index, texture in enumerate(textures):
+        names = [(kind, [string(texture.encode("utf-8"))], ()) for kind in (b"FileName", b"RelativeFilename")]
+        objects.append((b"Texture", [number(300 + index), string(b"T\x00\x01Texture"), string(b"")], names))
     node(b"Objects", (), objects or [(b"Model", [number(1)], ())])
     node(b"Connections", (), connections or [(b"C", [string(b"OO"), number(1), number(0)], ())])
     path.write_bytes(bytes(out) + bytes(13) + bytes(16))

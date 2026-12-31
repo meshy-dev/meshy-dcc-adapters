@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Se
 
 from meshy_dcc_core.fbx_takes import FbxParseError, FbxTake, list_takes, split_takes
 
+from meshy_dcc_maya._long_path import check_temporary_folder
 from meshy_dcc_maya._mutation import all_node_uuids, node_uuid
 
 logger = logging.getLogger(__name__)
@@ -346,6 +347,9 @@ def import_rig(  # noqa: PLR0913
     here or later, the caller removes what is in the scene with *snapshot*.
     """
     several = animation and len(takes) > 1
+    if several:
+        # What split_takes calls the copies, before Maya has read anything.
+        check_temporary_folder("meshy_dcc_takes_12345678", "take_001_12345678.fbx")
     # The skeleton comes without animation first, and the takes go onto it afterwards.
     with fbx_import_settings(mel, False) if several else contextlib.nullcontext():
         space, nodes = _read_apart(cmds, read_file, path)

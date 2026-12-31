@@ -33,6 +33,8 @@ from typing import Any, Dict, List, Optional
 
 from meshy_dcc_core.skill import skill_error, skill_success
 
+from meshy_dcc_maya._long_path import LongPathError, is_file, short_fbx
+
 MODEL_TYPES = {".fbx": ("fbxmaya", "FBX"), ".obj": ("objExport", "OBJ")}
 TEXTURE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".tga", ".tif", ".tiff", ".exr")
 MESHY_SUFFIXES = {
@@ -73,12 +75,12 @@ def node_name(raw: str) -> str:
 
 def meshy_texture_set(source_path: str) -> Dict[str, str]:
     """The Meshy maps next to ``source_path``: ``<stem>.png``, ``<stem>_normal.png`` and so on."""
-    stem = os.path.splitext(source_path)[0]
+    stem, model_type = os.path.splitext(source_path)
     found = {}
     for role, suffix in MESHY_SUFFIXES.items():
         for extension in (".png", ".jpg", ".jpeg"):
             candidate = stem + suffix + extension
-            if os.path.isfile(candidate):
+            if is_file(candidate, model_type[1:].upper()):
                 found[role] = candidate
                 break
     return found
@@ -225,9 +227,9 @@ def _scene(cmds: Any) -> Dict[str, Any]:
 
 def import_model(cmds: Any, source_path: str = "", name: str = "", textures: Optional[Dict[str, str]] = None) -> dict:
     """Import one Meshy FBX or OBJ under a new group ``name``, rebuild its PBR material, read it back."""
-    if not os.path.isabs(source_path) or not os.path.isfile(source_path):
-        return skill_error("source_path must be an existing absolute file", "Not a file: {!r}".format(source_path))
     extension = os.path.splitext(source_path)[1].lower()
+    if not os.path.isabs(source_path) or not is_file(source_path, extension[1:].upper()):
+        return skill_error("source_path must be an existing absolute file", "Not a file: {!r}".format(source_path))
     if extension not in MODEL_TYPES:
         return skill_error(
             "Unsupported model format {!r}".format(extension),
@@ -238,7 +240,7 @@ def import_model(cmds: Any, source_path: str = "", name: str = "", textures: Opt
     if unknown:
         return skill_error("Unknown texture roles {}".format(unknown), "Use {}".format(", ".join(MESHY_SUFFIXES)))
     for role, path in texture_files.items():
-        if not os.path.isabs(path) or not os.path.isfile(path) or not path.lower().endswith(TEXTURE_EXTENSIONS):
+        if not os.path.isabs(path) or not is_file(path, extension[1:].upper()) or not path.lower().endswith(TEXTURE_EXTENSIONS):
             return skill_error("textures.{} must be an existing absolute image".format(role), "Not usable: {!r}".format(path))
     if not texture_files:
         texture_files = meshy_texture_set(source_path)
@@ -256,7 +258,10 @@ def import_model(cmds: Any, source_path: str = "", name: str = "", textures: Opt
     cmds.undoInfo(openChunk=True, chunkName="Meshy import " + name)
     try:
         before = set(cmds.ls(assemblies=True, long=True) or [])
-        cmds.file(source_path, i=True, type=file_type, ignoreVersion=True, mergeNamespacesOnClash=False, prompt=False)
+        with short_fbx(cmds, source_path, file_type) as source:
+            cmds.file(source.path, i=True, type=file_type, ignoreVersion=True, mergeNamespacesOnClash=False, prompt=False)
+            problems = source.keep_textures(name)
+            texture_files = {role: source.keep_long(path, name, problems) for role, path in texture_files.items()}
         tops = [node for node in cmds.ls(assemblies=True, long=True) or [] if node not in before]
         if not tops:
             return skill_error(
@@ -276,6 +281,8 @@ def import_model(cmds: Any, source_path: str = "", name: str = "", textures: Opt
             material = build_standard_surface(cmds, name, texture_files)
             cmds.sets(meshes, edit=True, forceElement=material["shading_group"])
             material["textures"] = texture_files
+    except LongPathError as exc:
+        return skill_error(str(exc), "import_failed")
     finally:
         cmds.undoInfo(closeChunk=True)
     return skill_success(
@@ -285,6 +292,7 @@ def import_model(cmds: Any, source_path: str = "", name: str = "", textures: Opt
         group=group,
         pbr=material,
         model=model_info(cmds, group),
+        **({"warnings": problems} if problems else {}),
         **_scene(cmds),
     )
 
