@@ -322,11 +322,14 @@ def test_textures_beside_the_file_are_found_and_kept(scene, tmp_path, entry, ref
         assert kept == texture.as_posix()
 
 
-def test_textures_of_an_ascii_file_are_found(scene, tmp_path):
+@pytest.mark.parametrize("separator", [": ", ":", ":\t", " :  ", ":\r\n\t"])
+def test_textures_of_an_ascii_file_are_found(scene, tmp_path, separator):
     path = _fbx(tmp_path, 1)
-    Path(path).write_text('; FBX 7.4.0 project file\n\t\tRelativeFilename: "skin.png"\n', encoding="utf-8")
-    (Path(path).parent / "skin.png").write_bytes(b"beside")
-    scene.embedded, scene.beside = {}, ["skin.png"]
+    text = '; FBX 7.4.0 project file\n\t\tRelativeFilename{}"maps/skin.png"\n'.format(separator)
+    Path(path).write_bytes(text.encode("utf-8"))
+    (Path(path).parent / "maps").mkdir()
+    (Path(path).parent / "maps" / "skin.png").write_bytes(b"beside")
+    scene.embedded, scene.beside = {}, ["maps/skin.png"]
 
     assert _call(scene, "import_fbx", path)["success"] is True
     assert [Path(kept).read_bytes() for kept in scene.textures().values()] == [b"beside"]

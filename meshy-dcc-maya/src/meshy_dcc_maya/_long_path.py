@@ -40,7 +40,8 @@ _MAX_STEM = 64
 
 #: The names of texture files in a binary and in an ASCII FBX file.
 _FILE_NAMES = re.compile(
-    rb'(?:\x10RelativeFilename|\x08File[Nn]ame)S(?P<length>.{4})|(?:RelativeFilename|File[Nn]ame): "(?P<text>[^"\r\n]+)"',
+    rb"(?:\x10RelativeFilename|\x08File[Nn]ame)S(?P<length>.{4})"
+    rb'|(?:RelativeFilename|File[Nn]ame)\s*:\s*"(?P<text>[^"\r\n]+)"',
     re.DOTALL,
 )
 
