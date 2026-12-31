@@ -10,7 +10,7 @@ from typing import Any, List, Optional
 # Import local modules
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
 
-from meshy_dcc_maya._long_path import LongPathError, is_file, short_fbx
+from meshy_dcc_maya._long_path import LongPathError, is_file, refusal, short_fbx
 
 _PLUGIN_BY_EXTENSION = {
     ".abc": ("AbcImport",),
@@ -77,6 +77,9 @@ def import_file(
             return skill_error("Missing file_path", "file_path is required")
         normalized = _normalize_path(file_path)
         file_type = _FILE_TYPE_BY_EXTENSION.get(os.path.splitext(normalized)[1].lower())
+        too_long = refusal(normalized, file_type or "", file_path=normalized)
+        if too_long:
+            return too_long
         if not is_file(normalized, file_type or ""):
             return skill_error("File not found", "{} does not exist on disk".format(normalized), file_path=normalized)
 

@@ -9,7 +9,7 @@ import os
 # Import local modules
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
 
-from meshy_dcc_maya._long_path import is_too_long
+from meshy_dcc_maya._long_path import is_too_long, refusal
 
 
 def open_scene(file_path: str, force: bool = False, safe_dirty_check: bool = True) -> dict:
@@ -38,6 +38,9 @@ def open_scene(file_path: str, force: bool = False, safe_dirty_check: bool = Tru
                 ],
                 file_path=file_path,
             )
+        too_long = refusal(file_path, file_path=file_path)
+        if too_long:
+            return too_long
         if not os.path.exists(file_path):
             return skill_error(
                 "Scene file does not exist",

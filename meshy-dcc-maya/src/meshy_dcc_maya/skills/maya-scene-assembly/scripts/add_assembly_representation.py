@@ -9,6 +9,7 @@ from typing import Optional
 # Import local modules
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
 
+from meshy_dcc_maya._long_path import project_path, refusal
 from meshy_dcc_maya.api import validate_node_exists
 
 _VALID_TYPES = {"Locator", "Cache", "GPU", "Scene"}
@@ -44,6 +45,11 @@ def add_assembly_representation(
         err = validate_node_exists(cmds, assembly)
         if err:
             return err
+
+        if file_path and rep_type != "Locator":
+            too_long = refusal(project_path(cmds, file_path), file_path=file_path)
+            if too_long:
+                return too_long
 
         kwargs = {"input": assembly, "type": rep_type}
         if rep_name:

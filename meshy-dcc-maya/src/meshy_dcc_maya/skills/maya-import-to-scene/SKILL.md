@@ -76,7 +76,9 @@ writes geometry into the current scene, returning an
   that cannot be copied is reported as `missing_textures`.
 - On Windows, Maya can crash while it reads an FBX file from a long path, so
   such a file is imported from a short temporary copy. The result still has
-  the path you gave.
+  the path you gave. Any other format on a path over 240 characters is
+  refused with `path_too_long`: move it, with the files it refers to, to a
+  shorter path.
 - With `as_authored`, the textures in `descriptor.extra.textures`
   (`base_color`, `metallic`, `roughness`, `metallic_roughness` with roughness
   in green and metallic in blue, `normal`, `emission`, `height`) become one

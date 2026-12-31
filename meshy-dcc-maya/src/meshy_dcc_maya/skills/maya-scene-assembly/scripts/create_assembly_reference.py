@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 # Import built-in modules
+import re
 from typing import Optional
 
 # Import local modules
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
+
+from meshy_dcc_maya._long_path import project_path, refusal
 
 
 def create_assembly_reference(
@@ -34,6 +37,12 @@ def create_assembly_reference(
 
     try:
         import maya.cmds as cmds  # noqa: PLC0415
+
+        # A node has no dot or slash in its name.
+        if re.search(r"[./\\]", definition):
+            too_long = refusal(project_path(cmds, definition), definition=definition)
+            if too_long:
+                return too_long
 
         ref_name = name or "assemblyReference1"
         ref_node = cmds.assembly(name=ref_name, type="assemblyReference")

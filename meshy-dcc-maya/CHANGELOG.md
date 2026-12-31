@@ -9,6 +9,8 @@
 - Errors about such a file name the file you gave, not the copy.
 - When the copy cannot be made, for example on a full disk, the import stops with an error before Maya reads the file.
 - `open_scene` does not open an FBX from a path that long and says so.
+- On Windows, an OBJ, USD or other file that is not an FBX no longer makes Maya crash when its path is long. Over 240
+  characters, every tool that gives Maya such a file to read stops first and asks you to move it to a shorter path.
 
 ## 0.1.8 (2026-12-30)
 
