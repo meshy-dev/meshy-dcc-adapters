@@ -1,0 +1,478 @@
+"""FBX files on paths that make Maya on Windows crash go through a short temporary copy."""
+
+from __future__ import annotations
+
+import errno
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List
+from unittest.mock import patch
+
+import pytest
+from conftest import load_and_call_with_mel, maya_modules
+from fake_maya_scene import FakeScene, write_fbx
+from test_meshy_import import FakeCmds
+
+from meshy_dcc_maya import _long_path, meshy_import
+
+SCENE_TOOL = "maya-import-to-scene/scripts/import_to_scene.py"
+TAKES = [("Walking", 1.0), ("我的动作", 2.5), ("Jump: high", 0.5)]
+#: Every tool that gives Maya an FBX file to import.
+ENTRIES = ["descriptor", "asset", "import_fbx", "import_file", "curves"]
+
+
+class MayaCrash(BaseException):
+    """Nothing in the process gets to handle this."""
+
+
+class Scene(FakeScene):
+    """A scene whose importer crashes on a long path, and unpacks and finds textures as Maya does."""
+
+    #: Textures inside the FBX file, by name.
+    embedded: Dict[str, bytes] = {"skin.png": b"embedded"}
+    #: Textures the FBX file refers to, relative to itself.
+    beside: List[str] = []
+    #: Where the importer unpacks textures, when it is not next to the FBX file.
+    unpack_to = ""
+
+    def file(self, path: str, **kwargs: Any) -> None:
+        self.given = getattr(self, "given", []) + [path]
+        if _long_path.WINDOWS and _long_path.path_length(path) > _long_path.MAX_FBX_PATH:
+            raise MayaCrash
+        super().file(path, **kwargs)
+        folder, name = os.path.split(path)
+        prefix = kwargs["namespace"] + ":" if kwargs.get("namespace") else ""
+        for texture, data in self.embedded.items():
+            unpacked = Path(self.unpack_to or folder, os.path.splitext(name)[0] + ".fbm", texture)
+            unpacked.parent.mkdir(exist_ok=True)
+            unpacked.write_bytes(data)
+            self._add(prefix + "embedded", "file", fileTextureName=unpacked.as_posix())
+        for texture in self.beside:
+            found = Path(folder, texture)
+            assert found.is_file(), "the importer cannot find " + texture
+            self._add(prefix + "beside", "file", fileTextureName=found.as_posix())
+
+    def listConnections(self, plug: str, **kwargs: Any) -> Any:
+        return super().listConnections(plug, **kwargs) if "." in plug else None
+
+    def group(self, nodes: Any, name: str, world: bool) -> str:
+        return self.parent(nodes, self.createNode("transform", name))[0]
+
+    def textures(self) -> Dict[str, str]:
+        return {n["name"]: n["fileTextureName"] for n in self.nodes.values() if n["type"] == "file"}
+
+
+@pytest.fixture
+def temp(tmp_path, monkeypatch) -> Path:
+    """Windows, with a limit that leaves room for the test's own folder."""
+    folder = tmp_path / "t"
+    folder.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+    monkeypatch.setattr(_long_path, "WINDOWS", True)
+    monkeypatch.setattr(_long_path, "MAX_FBX_PATH", _long_path.path_length(str(tmp_path)) + 110)
+    return folder
+
+
+@pytest.fixture
+def scene(tmp_path, temp) -> Scene:
+    return Scene(tmp_path / "project")
+
+
+def _fbx(tmp_path: Path, length: int, takes=TAKES, textures=(), name: str = "hero") -> str:
+    """An FBX file with *length* characters more in its path than Maya survives."""
+    room = _long_path.MAX_FBX_PATH + length - _long_path.path_length(str(tmp_path / name)) - len("/.fbx")
+    folder = tmp_path / ("f" * room)
+    folder.mkdir()
+    path = write_fbx(folder / (name + ".fbx"), takes, textures)
+    assert _long_path.path_length(path) == _long_path.MAX_FBX_PATH + length
+    return path
+
+
+def _call(scene: Any, entry: str, path: str, **extra: Any) -> Dict[str, Any]:
+    if entry == "descriptor":
+        extra = extra or {"skeletal": True, "animation": True, "animation_names": [name for name, _ in TAKES]}
+        request: Dict[str, Any] = {
+            "descriptor": {"asset_id": "Hero", "variants": [{"local_path": path, "format": "fbx"}]},
+            "extra": extra,
+        }
+        return load_and_call_with_mel(SCENE_TOOL, scene, scene.mel, **request)
+    if entry == "asset":
+        return load_and_call_with_mel(SCENE_TOOL, scene, scene.mel, asset={"path": path, "format": "fbx"})
+    if entry == "curves":
+        script = "maya-animation/scripts/import_animation_curves.py"
+        scene.mel.settings["FBXImportMode"] = "add"
+        return load_and_call_with_mel(script, scene, scene.mel, file_path=path)
+    key = {"import_fbx": "path", "import_file": "file_path"}[entry]
+    if entry == "import_file":
+        # This tool imports with the settings the user has.
+        scene.mel.settings["FBXImportMode"] = "add"
+    return load_and_call_with_mel("maya-geometry/scripts/{}.py".format(entry), scene, scene.mel, **{key: path})
+
+
+def _about_textures(result: Dict[str, Any]) -> List[Any]:
+    return [warning for warning in result["context"].get("warnings", []) if "texture" in str(warning)]
+
+
+def _without_paths(scene: Scene) -> Dict[str, Any]:
+    """The scene, but for where its textures are and the random part of names."""
+    state = scene.state()
+    for node in state["nodes"].values():
+        node.pop("fileTextureName", None)
+    return state
+
+
+# ── when a copy is made ────────────────────────────────────────────────────
+
+
+def test_the_limit_is_between_what_works_and_what_crashes():
+    assert 50 < _long_path.MAX_FBX_PATH < 251
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_a_long_path_never_reaches_maya(scene, tmp_path, temp, entry):
+    path = _fbx(tmp_path, 1)
+
+    result = _call(scene, entry, path)
+
+    assert result["success"] is True, result
+    assert scene.given and path not in scene.given
+    assert list(temp.iterdir()) == []
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_a_path_that_just_fits_is_read_in_place(scene, tmp_path, monkeypatch, entry):
+    path = _fbx(tmp_path, 0, takes=TAKES[:1])
+    monkeypatch.setattr(shutil, "copyfile", None)
+
+    result = _call(scene, entry, path, animation=True)
+
+    assert result["success"] is True, result
+    assert scene.given == [path]
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_other_systems_read_a_long_path_in_place(scene, tmp_path, monkeypatch, entry):
+    path = _fbx(tmp_path, 60, takes=TAKES[:1])
+    monkeypatch.setattr(_long_path, "WINDOWS", False)
+
+    result = _call(scene, entry, path, animation=True)
+
+    assert result["success"] is True, result
+    assert scene.given == [path]
+
+
+def test_length_counts_the_absolute_path_the_way_that_gives_more(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    here = len(os.getcwd()) + 1
+    assert _long_path.path_length("a.fbx") == here + 5
+    # Three bytes in UTF-8 and one UTF-16 unit each.
+    assert _long_path.path_length("模型.fbx") == here + 10
+    # Four bytes and two units.
+    assert _long_path.path_length("🐉.fbx") == here + 8
+    assert _long_path.path_length("\udc80.fbx") == here + 7
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_a_long_chinese_file_name_never_reaches_maya(scene, tmp_path, temp, entry):
+    # More characters than macOS and Linux allow in one name go to the folder.
+    name = "可爱的卡通小猫战士角色模型" * 4 + "かわいい猫한국어"
+    path = write_fbx(tmp_path / (name + ".fbx"), TAKES)
+    assert len(path) < _long_path.MAX_FBX_PATH < _long_path.path_length(path)
+
+    result = _call(scene, entry, path)
+
+    assert result["success"] is True, result
+    assert path not in scene.given
+    assert all(_long_path.path_length(given) < _long_path.MAX_FBX_PATH for given in scene.given)
+    if entry in ("import_file", "curves"):
+        assert result["context"]["file_path"] == path
+    # Nothing in the scene is called after the copy.
+    assert not any("meshy_" in str(name) for name in scene.ls(long=True))
+    assert list(temp.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "path, extended",
+    [
+        ("C:/a/b.fbx", "\\\\?\\C:\\a\\b.fbx"),
+        ("C:/a/../b.fbx", "\\\\?\\C:\\b.fbx"),
+        ("\\\\?\\C:\\a\\b.fbx", "\\\\?\\C:\\a\\b.fbx"),
+        ("//?/C:/a/b.fbx", "\\\\?\\C:\\a\\b.fbx"),
+        ("//server/share/b.fbx", "\\\\?\\UNC\\server\\share\\b.fbx"),
+        ("//?/UNC/server/share/b.fbx", "\\\\?\\UNC\\server\\share\\b.fbx"),
+    ],
+)
+def test_long_windows_paths_are_opened_with_the_prefix(path, extended):
+    assert _long_path.extended_path(path) == extended
+
+
+@pytest.mark.parametrize(
+    "path, plain",
+    [
+        ("//?/C:/a/b.fbx", "C:/a/b.fbx"),
+        ("\\\\?\\UNC\\server\\share\\b.fbx", "//server/share/b.fbx"),
+        ("//server/share/b.fbx", "//server/share/b.fbx"),
+        ("C:\\a\\b.fbx", "C:/a/b.fbx"),
+    ],
+)
+def test_nodes_get_paths_without_the_prefix(path, plain):
+    assert _long_path.plain_path(path) == plain
+
+
+# ── the same scene ─────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "takes, extra",
+    [
+        (TAKES, {"skeletal": True, "animation": True, "animation_names": [name for name, _ in TAKES]}),
+        (TAKES[:1], {"animation": True}),
+        (TAKES[:1], {"skeletal": True, "animation": False, "animation_names": []}),
+        ([], {"skeletal": False}),
+    ],
+    ids=["several", "one", "rig", "static"],
+)
+def test_the_scene_and_the_result_are_those_of_a_short_path(tmp_path, temp, takes, extra):
+    results, scenes = [], []
+    for length in (0, 1):
+        folder = tmp_path / str(length)
+        folder.mkdir()
+        scene = Scene(tmp_path / "project")
+        scene.embedded = {}
+        results.append(_call(scene, "descriptor", _fbx(folder, length, takes), **extra))
+        scenes.append(scene)
+
+    assert len(scenes[0].given) == len(scenes[1].given)
+    assert results[0] == results[1]
+    assert _without_paths(scenes[0]) == _without_paths(scenes[1])
+    assert results[1]["success"] is True
+
+
+def test_the_result_has_the_path_the_caller_gave(scene, tmp_path):
+    path = _fbx(tmp_path, 1)
+
+    for entry, key in (
+        ("asset", "path"),
+        ("import_fbx", "path"),
+        ("import_file", "file_path"),
+        ("curves", "file_path"),
+    ):
+        assert _call(scene, entry, path)["context"][key] == path
+
+
+@pytest.mark.parametrize("name", ["hero", "h" * 80, "模" * 60, "🐉" * 60], ids=len)
+def test_the_copy_keeps_the_name_of_the_file_as_far_as_it_fits(tmp_path, temp, monkeypatch, name):
+    path = tmp_path / "models" / ("d" * 105)
+    path.mkdir(parents=True)
+    path = path / (name + ".fbx")
+    path.write_bytes(b"fbx")
+
+    monkeypatch.setattr(_long_path, "all_node_uuids", list)
+    with _long_path.short_fbx(FakeScene(tmp_path), str(path)) as source:
+        stem = Path(source.path).stem
+        assert source.path != str(path)
+        assert path.stem.startswith(stem) and stem
+        assert _long_path.path_length(source.path) <= _long_path.MAX_FBX_PATH
+        assert stem == name or len(name) >= 60
+
+
+# ── textures ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("unpacks_to_temp", [False, True])
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_embedded_textures_stay_in_the_project(scene, tmp_path, temp, entry, unpacks_to_temp):
+    scene.unpack_to = str(temp) if unpacks_to_temp else ""
+    mine = scene._add("mine", "file", fileTextureName=(temp / "hero.fbm" / "mine.png").as_posix())
+
+    result = _call(scene, entry, _fbx(tmp_path, 1, takes=TAKES[:1]))
+
+    assert result["success"] is True, result
+    textures = scene.textures()
+    assert textures.pop("mine") == scene.nodes[mine]["fileTextureName"]
+    folder = "Hero" if entry == "descriptor" else "hero"
+    assert list(textures.values()) == [(tmp_path / "project" / "sourceimages" / folder / "skin.png").as_posix()]
+    assert Path(textures["embedded"]).read_bytes() == b"embedded"
+    assert _about_textures(result) == []
+
+
+@pytest.mark.parametrize("reference", ["skin.png", "maps/skin.png", "../maps/skin.png", "..\\..\\maps\\皮肤.png"])
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_textures_beside_the_file_are_found_and_kept(scene, tmp_path, entry, reference):
+    parent = tmp_path / "in"
+    parent.mkdir()
+    path = _fbx(parent, 1, takes=TAKES[:1], textures=[reference])
+    scene.embedded, scene.beside = {}, [reference.replace("\\", "/")]
+    texture = Path(os.path.normpath(os.path.join(os.path.dirname(path), scene.beside[0])))
+    texture.parent.mkdir(exist_ok=True)
+    texture.write_bytes(b"beside")
+
+    result = _call(scene, entry, path)
+
+    assert result["success"] is True, result
+    (kept,) = scene.textures().values()
+    assert Path(kept).read_bytes() == b"beside"
+    if entry == "descriptor" or _long_path.path_length(str(texture)) > _long_path.MAX_FBX_PATH:
+        assert Path(kept).parent.parent == tmp_path / "project" / "sourceimages"
+    else:
+        # Where the file node of a short path points to.
+        assert kept == texture.as_posix()
+
+
+def test_textures_of_an_ascii_file_are_found(scene, tmp_path):
+    path = _fbx(tmp_path, 1)
+    Path(path).write_text('; FBX 7.4.0 project file\n\t\tRelativeFilename: "skin.png"\n', encoding="utf-8")
+    (Path(path).parent / "skin.png").write_bytes(b"beside")
+    scene.embedded, scene.beside = {}, ["skin.png"]
+
+    assert _call(scene, "import_fbx", path)["success"] is True
+    assert [Path(kept).read_bytes() for kept in scene.textures().values()] == [b"beside"]
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_a_texture_that_cannot_be_kept_is_reported(scene, tmp_path, entry):
+    (tmp_path / "project").write_bytes(b"no folder")
+
+    result = _call(scene, entry, _fbx(tmp_path, 1, takes=TAKES[:1]))
+
+    assert result["success"] is True, result
+    assert len(_about_textures(result)) == 1
+
+
+# ── failures ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+@pytest.mark.parametrize("error", [errno.ENOSPC, errno.EACCES])
+def test_a_failed_copy_is_an_error_before_maya_reads_anything(scene, tmp_path, temp, monkeypatch, entry, error):
+    path, before = _fbx(tmp_path, 1), scene.state()["nodes"]
+
+    def copyfile(_source: str, target: str) -> None:
+        Path(target).write_bytes(b"half")
+        raise OSError(error, os.strerror(error))
+
+    monkeypatch.setattr(shutil, "copyfile", copyfile)
+    result = _call(scene, entry, path)
+
+    assert result["success"] is False
+    assert "path is too long" in result["message"] and os.strerror(error) in result["message"]
+    assert "file" not in scene.calls and scene.state()["nodes"] == before
+    assert list(temp.iterdir()) == []
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_a_temporary_folder_that_is_too_long_is_an_error(scene, tmp_path, monkeypatch, entry):
+    path, folder = _fbx(tmp_path, 1), tmp_path / ("t" * 105)
+    folder.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+
+    result = _call(scene, entry, path)
+
+    assert result["success"] is False
+    assert "temporary folder" in result["message"]
+    assert "file" not in scene.calls
+    assert list(folder.iterdir()) == []
+
+
+def test_takes_are_not_split_into_a_folder_that_is_too_long(scene, tmp_path, monkeypatch):
+    folder = tmp_path / ("t" * 80)
+    folder.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+
+    result = _call(scene, "descriptor", write_fbx(tmp_path / "a.fbx", TAKES))
+
+    assert result["success"] is False
+    assert "temporary folder" in result["message"]
+    assert "file" not in scene.calls
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_a_failed_import_leaves_no_copy(scene, tmp_path, temp, entry):
+    scene.fail["file"] = 1
+
+    result = _call(scene, entry, _fbx(tmp_path, 1))
+
+    assert result["success"] is False
+    assert list(temp.iterdir()) == []
+
+
+# ── the Meshy model tool, and opening ──────────────────────────────────────
+
+
+class MeshyCmds(FakeCmds):
+    project = ""
+    path = ""
+
+    def file(self, path=None, i=False, **kwargs):
+        if i:
+            self.path = path
+            assert _long_path.path_length(path) <= _long_path.MAX_FBX_PATH
+            unpacked = Path(path).with_suffix(".fbm") / "skin.png"
+            unpacked.parent.mkdir()
+            unpacked.write_bytes(b"embedded")
+            self.types["skin"] = "file"
+            self.attrs["skin.fileTextureName"] = unpacked.as_posix()
+        return super().file(path, i=i, **kwargs)
+
+    def ls(self, *names, type=None, uuid=False, **kwargs):
+        if uuid:
+            return list(names[0] if isinstance(names[0], list) else names)
+        if type or names:
+            return [name for name, kind in self.types.items() if kind == type]
+        return super().ls(**kwargs)
+
+    def workspace(self, **kwargs):
+        return self.project if kwargs.get("rootDirectory") else "sourceimages"
+
+
+def test_the_meshy_model_tool_reads_a_short_copy(tmp_path, temp):
+    path = Path(_fbx(tmp_path, 1))
+    (path.parent / "hero.png").write_bytes(b"color")
+    (path.parent / "hero_roughness.png").write_bytes(b"rough")
+    cmds = MeshyCmds()
+    cmds.project = str(tmp_path / "project")
+
+    with patch.dict(sys.modules, maya_modules(cmds, None)):
+        result = meshy_import.import_model(cmds, str(path))
+
+    assert result["success"], result
+    assert result["message"] == "Imported hero.fbx as hero with a standardSurface from 2 map(s)"
+    images = tmp_path / "project" / "sourceimages" / "hero"
+    assert cmds.attrs["skin.fileTextureName"] == (images / "skin.png").as_posix()
+    # Next to the model, these are on paths at least as long.
+    assert cmds.attrs["hero_base_color.fileTextureName"] == (images / "hero.png").as_posix()
+    assert cmds.attrs["hero_roughness.fileTextureName"] == (images / "hero_roughness.png").as_posix()
+    assert list(temp.iterdir()) == []
+
+
+def test_the_meshy_model_tool_reports_a_failed_copy(tmp_path, temp, monkeypatch):
+    path = _fbx(tmp_path, 1)
+    monkeypatch.setattr(shutil, "copyfile", lambda *_: (_ for _ in ()).throw(OSError(errno.ENOSPC, "No space left")))
+    cmds = MeshyCmds()
+
+    with patch.dict(sys.modules, maya_modules(cmds, None)):
+        result = meshy_import.import_model(cmds, path)
+
+    assert not result["success"] and "No space left" in result["message"]
+    assert cmds.path == "" and cmds.chunks[-1] == {"closeChunk": True}
+    assert list(temp.iterdir()) == []
+
+
+def test_an_fbx_on_a_long_path_is_not_opened(scene, tmp_path):
+    script = "maya-scene/scripts/open_scene.py"
+
+    result = load_and_call_with_mel(script, scene, scene.mel, file_path=_fbx(tmp_path, 1), force=True)
+
+    assert result["success"] is False and "too long" in result["message"]
+    assert "file" not in scene.calls
+
+
+def test_other_formats_are_read_in_place(scene, tmp_path):
+    path = Path(_fbx(tmp_path, 40)).with_suffix(".ma")
+    path.write_bytes(b"//Maya ASCII")
+
+    with _long_path.short_fbx(scene, str(path), "mayaAscii") as source:
+        assert source.path == str(path)

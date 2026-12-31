@@ -10,6 +10,8 @@ from typing import Any, List, Optional
 # Import local modules
 from meshy_dcc_core.skill import skill_entry, skill_error, skill_exception, skill_success
 
+from meshy_dcc_maya._long_path import LongPathError, openable, short_fbx
+
 _PLUGIN_BY_EXTENSION = {
     ".abc": ("AbcImport",),
     ".fbx": ("fbxmaya",),
@@ -74,7 +76,7 @@ def import_file(
         if not file_path:
             return skill_error("Missing file_path", "file_path is required")
         normalized = _normalize_path(file_path)
-        if not os.path.isfile(normalized):
+        if not os.path.isfile(openable(normalized)):
             return skill_error("File not found", "{} does not exist on disk".format(normalized), file_path=normalized)
 
         required_plugins = _required_plugins(normalized)
@@ -99,7 +101,12 @@ def import_file(
         if merge_namespaces:
             kwargs["mergeNamespacesOnClash"] = True
 
-        imported = list(cmds.file(normalized, returnNewNodes=True, **kwargs) or [])
+        try:
+            with short_fbx(cmds, normalized, file_type or "") as source:
+                imported = list(cmds.file(source.path, returnNewNodes=True, **kwargs) or [])
+                problems = source.keep_textures()
+        except LongPathError as exc:
+            return skill_error(str(exc), "import_failed", file_path=normalized)
         returned_nodes = imported if include_all_nodes else imported[:_DEFAULT_IMPORTED_NODE_LIMIT]
         return skill_success(
             "Imported {} node(s) from {}".format(len(imported), normalized),
@@ -112,6 +119,7 @@ def import_file(
             required_plugins=required_plugins,
             loaded_plugins=loaded_plugins,
             file_type=kwargs.get("type", "auto"),
+            **({"warnings": problems} if problems else {}),
             prompt="Use get_scene_info or list_objects to inspect imported nodes.",
         )
     except ImportError:

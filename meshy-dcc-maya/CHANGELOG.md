@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- On Windows, importing an FBX with textures from a long file path no longer makes Maya crash. The connector imports
+  such a file from a short temporary copy, with the same result, and deletes the copy afterwards.
+- Textures inside such a file go to the project's `sourceimages` folder. Loose textures next to it are found as before.
+- When the copy cannot be made, for example on a full disk, the import stops with an error before Maya reads the file.
+- `open_scene` does not open an FBX from a path that long and says so.
+
 ## 0.1.8 (2026-12-30)
 
 - An FBX with several animations brings in all of them: one skeleton, and for each animation a Time Editor clip with

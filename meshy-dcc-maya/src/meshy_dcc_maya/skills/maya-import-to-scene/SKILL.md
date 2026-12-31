@@ -74,6 +74,9 @@ writes geometry into the current scene, returning an
   FBX importer extracts into a `.fbm` folder, is copied into
   `<project>/sourceimages/<asset_id>/` and the node repointed. A texture
   that cannot be copied is reported as `missing_textures`.
+- On Windows, Maya can crash while it reads an FBX file from a long path, so
+  such a file is imported from a short temporary copy. The result still has
+  the path you gave.
 - With `as_authored`, the textures in `descriptor.extra.textures`
   (`base_color`, `metallic`, `roughness`, `metallic_roughness` with roughness
   in green and metallic in blue, `normal`, `emission`, `height`) become one

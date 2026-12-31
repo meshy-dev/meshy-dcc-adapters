@@ -28,12 +28,10 @@ material on the imported meshes when ``material_mode`` is ``as_authored``.
 from __future__ import annotations
 
 # Import built-in modules
-import filecmp
 import logging
 import math
 import os
 import re
-import shutil
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 # Import third-party modules
@@ -61,6 +59,7 @@ from meshy_dcc_maya._fbx_rig import (
     set_data_texture_spaces,
     without_animation_names,
 )
+from meshy_dcc_maya._long_path import FbxSource, LongPathError, copy_out, openable, short_fbx, texture_dir
 from meshy_dcc_maya.meshy_import import node_name
 
 logger = logging.getLogger(__name__)
@@ -137,6 +136,10 @@ def _normalize_path(path: str) -> str:
 def _ensure_plugin(cmds: Any, plugin_name: str) -> None:
     if not cmds.pluginInfo(plugin_name, query=True, loaded=True):
         cmds.loadPlugin(plugin_name)
+
+
+def _stem(path: str) -> str:
+    return os.path.splitext(os.path.basename(path))[0]
 
 
 def _short_name(node: str) -> str:
@@ -547,6 +550,7 @@ def _import_asset(  # noqa: PLR0913
         Success envelope with ``context`` holding an ``ImportToSceneResult``.
     """
     snapshot: Optional[SceneSnapshot] = None
+    source: Optional[FbxSource] = None
     try:
         import maya.cmds as cmds  # noqa: PLC0415
 
@@ -571,7 +575,7 @@ def _import_asset(  # noqa: PLR0913
             )
 
         normalized = _normalize_path(path)
-        if not os.path.isfile(normalized):
+        if not os.path.isfile(openable(normalized)):
             return skill_error(
                 "Asset file not found",
                 "file_not_found",
@@ -662,18 +666,19 @@ def _import_asset(  # noqa: PLR0913
             finally:
                 time_warnings.append(_restore_scene_time_settings(cmds, time_before) or "")
 
-        takes = file_takes(normalized) if fmt == "fbx" and animation else []
+        source = short_fbx(cmds, normalized, file_type)
+        takes = file_takes(source.path) if fmt == "fbx" and animation else []
         animations: Optional[List[str]] = []
         renamed_bones = 0
         if fmt != "fbx":
-            read_file(normalized)
+            read_file(source.path)
         else:
             with fbx_import_settings(mel, animation is not False):
                 if animation or skeletal:
                     animations, renamed_bones = import_rig(
                         cmds,
                         mel,
-                        normalized,
+                        source.path,
                         read_file,
                         snapshot=snapshot,
                         animation=animation is not False,
@@ -682,7 +687,7 @@ def _import_asset(  # noqa: PLR0913
                         namespace=_free_namespace(cmds, namespace, merge_namespaces) if namespace else "",
                     )
                 else:
-                    read_file(normalized)
+                    read_file(source.path)
             if animation is False and not delete_animation(cmds, snapshot.new_nodes()):
                 semantics["warnings"].append("Maya could not remove all imported animation curves.")
         # The Time Editor steps come after the last file is read.
@@ -704,6 +709,9 @@ def _import_asset(  # noqa: PLR0913
             )
         new_short = sorted({_short_name(n) for n in new_long})
         top_nodes = _top_level_transforms(new_long, cmds)
+        texture_problems = source.keep_textures(asset.get("id") or "")
+        if after_import is None:
+            semantics["warnings"].extend(texture_problems)
         # Before grouping or parenting moves the new nodes away from these paths.
         new_files = snapshot.new_files(new_long)
         import_warnings = after_import(cmds, new_long, new_files or []) if after_import is not None else []
@@ -766,13 +774,13 @@ def _import_asset(  # noqa: PLR0913
         # ------------------------------------------------------------------
         result: Dict[str, Any] = {
             "asset_id": asset.get("id", ""),
-            "asset_name": asset.get("name", os.path.splitext(os.path.basename(normalized))[0]),
+            "asset_name": asset.get("name", _stem(normalized)),
             "path": normalized,
             "format": fmt,
             "imported_short_names": new_short,
             "imported_long_names": new_long,
             "top_level_groups": top_level_groups,
-            "size_bytes": os.path.getsize(normalized),
+            "size_bytes": os.path.getsize(openable(normalized)),
             "axis_conversion": resolved_axis_conversion,
             "unit_scale": resolved_unit_scale,
             "material_mode": material_mode,
@@ -814,11 +822,13 @@ def _import_asset(  # noqa: PLR0913
             reason = str(exc)
             return skill_error(
                 reason
-                if isinstance(exc, TakeSelectionError)
+                if isinstance(exc, (LongPathError, TakeSelectionError))
                 else "The file could not be imported, so nothing was added to the scene",
                 "import_failed",
                 _meta=_error_meta(exc),
-                host_message=without_animation_names(reason, normalized, animation_names) if fmt == "fbx" else reason,
+                host_message=without_animation_names(reason, openable(normalized), animation_names)
+                if fmt == "fbx"
+                else reason,
                 path=normalized,
                 format=fmt,
             )
@@ -830,6 +840,9 @@ def _import_asset(  # noqa: PLR0913
                 possible_solutions=["Run inside Maya or mayapy"],
             )
         return skill_error("Failed to import asset to scene", "import_failed", _meta=_error_meta(exc))
+    finally:
+        if source is not None:
+            source.close()
 
 
 def _free_namespace(cmds: Any, namespace: str, merge: bool) -> str:
@@ -936,31 +949,6 @@ _TEXTURE_CHANNELS: Dict[str, bool] = {
 }
 
 
-def _texture_dir(cmds: Any, asset_id: str) -> str:
-    """``<project>/sourceimages/<asset>``: where an import keeps its textures."""
-    root = cmds.workspace(query=True, rootDirectory=True) or ""
-    rule = cmds.workspace(fileRuleEntry="sourceImages") or "sourceimages"
-    return os.path.join(root, rule, re.sub(r"[^A-Za-z0-9_.-]", "_", asset_id))
-
-
-def _copy_out(source: str, target_dir: str) -> str:
-    """Copy *source* into *target_dir*, reusing an identical copy, and return the copy's path."""
-    if not os.path.isfile(source):
-        raise FileNotFoundError("no file at {}".format(source))
-    if not os.path.isdir(target_dir):
-        os.makedirs(target_dir)
-    stem, suffix = os.path.splitext(os.path.basename(source))
-    target = os.path.join(target_dir, stem + suffix)
-    index = 1
-    while os.path.exists(target):
-        if filecmp.cmp(source, target, shallow=False):
-            return target
-        target = os.path.join(target_dir, "{}_{}{}".format(stem, index, suffix))
-        index += 1
-    shutil.copy2(source, target)
-    return target
-
-
 def _missing_textures(problems: List[str]) -> List[ImportWarning]:
     if not problems:
         return []
@@ -982,7 +970,7 @@ def _keep_file_textures(cmds: Any, files: List[str], target_dir: Callable[[], st
         if not path:
             continue
         try:
-            cmds.setAttr(plug, _copy_out(path, target_dir()), type="string")
+            cmds.setAttr(plug, copy_out(path, target_dir()), type="string")
         except Exception as exc:  # noqa: BLE001 - reported, the import itself succeeded
             problems.append("{}: {}".format(_short_name(node), exc))
     return _missing_textures(problems)
@@ -1016,7 +1004,7 @@ def _bind_texture_channels(
         if channel == "metallic_roughness" and {"metallic", "roughness"} <= set(textures):
             continue
         try:
-            copies[channel] = _copy_out(textures[channel], target_dir())
+            copies[channel] = copy_out(textures[channel], target_dir())
         except Exception as exc:  # noqa: BLE001 - reported, the import itself succeeded
             problems.append("{}: {}".format(channel, exc))
     warnings.extend(_missing_textures(problems))
@@ -1303,7 +1291,7 @@ def _import_descriptor(  # noqa: PLR0913
 
     def target_dir() -> str:
         if not folder:
-            folder.append(_texture_dir(cmds, desc.asset_id))
+            folder.append(texture_dir(cmds, desc.asset_id))
         return folder[0]
 
     def check_import(cmds: Any, new_long: List[str], files: List[str]) -> List[ImportWarning]:
@@ -1340,7 +1328,7 @@ def _import_descriptor(  # noqa: PLR0913
                     )
                 )
                 return warnings
-            if not curves and has_animation_keys(_normalize_path(variant.local_path)):
+            if not curves and has_animation_keys(openable(_normalize_path(variant.local_path))):
                 warnings.append(
                     ImportWarning(
                         code=ImportWarningCode.ANIMATION_STRIPPED,
